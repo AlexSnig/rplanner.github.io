@@ -1,0 +1,16 @@
+{
+  "name": "rplanner-electrical",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node tools/server.mjs",
+    "mcp": "node tools/mcp.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "playwright test",
+    "check": "npm test && npm run test:browser"
+  },
+  "dependencies": { "@modelcontextprotocol/sdk": "1.32.2" },
+  "devDependencies": { "@playwright/test": "1.65.2" }
+}
