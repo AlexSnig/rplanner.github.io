@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -8,13 +9,19 @@ import { CATALOG, diagnostics } from '../electrical/model.mjs';
 import { renderPlan } from '../electrical/render.mjs';
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const WORKSPACE_ID = createHash('sha256').update(ROOT).digest('hex').slice(0, 16);
+export const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+// Fingerprint of the code a running server executes. The MCP adapter compares it to detect a server left running from older code.
+const SERVER_CODE = ['package.json', 'tools/server.mjs', 'tools/store.mjs', 'electrical/model.mjs', 'electrical/render.mjs'];
+export const CODE_VERSION = SERVER_CODE.reduce((hash, file) => hash.update(readFileSync(join(ROOT, file))), createHash('sha256')).digest('hex').slice(0, 16);
+export const VIEW_MODES = ['plan', 'wiring'];
 const MAX_BODY = 16_000_000;
 const assets = new Map([['index.html','text/html'],['styles.css','text/css'],['app.mjs','text/javascript'],['model.mjs','text/javascript'],['render.mjs','text/javascript']]);
-export async function startServer({ port = 4319, directory = join(ROOT, '.rplanner') } = {}) {
+// launchedBy 'mcp' marks a background server started by tools/mcp.mjs; only such a server accepts POST /api/shutdown.
+export async function startServer({ port = 4319, directory = join(ROOT, '.rplanner'), launchedBy = 'manual', codeVersion = CODE_VERSION, onShutdown } = {}) {
   const store = await new ProjectStore(directory).open();
   const clients = new Set();
-  const send = (response, status, value, type = 'application/json') => {
-    response.writeHead(status, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  const send = (response, status, value, type = 'application/json', headers = {}) => {
+    response.writeHead(status, { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
     response.end(type === 'application/json' ? JSON.stringify(value) : value);
   };
   const server = createServer(async (request, response) => {
@@ -27,11 +34,17 @@ export async function startServer({ port = 4319, directory = join(ROOT, '.rplann
       if (request.headers['sec-fetch-site'] === 'cross-site') return send(response, 403, { error: 'Cross-site request refused' });
       const url = new URL(request.url, `http://${request.headers.host}`);
       if (request.method === 'GET') {
-        if (url.pathname === '/api/health') return send(response, 200, { app: 'rplanner-electrical', workspaceId: WORKSPACE_ID, version: '0.1.0' });
+        if (url.pathname === '/api/health') return send(response, 200, { app: 'rplanner-electrical', workspaceId: WORKSPACE_ID, version: VERSION, codeVersion, launchedBy });
         if (url.pathname === '/api/state') return send(response, 200, store.get());
         if (url.pathname === '/api/catalog') return send(response, 200, CATALOG);
         if (url.pathname === '/api/diagnostics') return send(response, 200, diagnostics(store.get().project));
-        if (url.pathname === '/api/view') return send(response, 200, renderPlan(store.get().project, { floorId: url.searchParams.get('floorId') || undefined, mode: url.searchParams.get('mode') || 'plan', grid: false }), 'image/svg+xml');
+        if (url.pathname === '/api/view') {
+          const { project } = store.get();
+          const floorId = url.searchParams.get('floorId') || project.floors[0].id;
+          const mode = url.searchParams.get('mode') || 'plan';
+          if (!VIEW_MODES.includes(mode)) return send(response, 400, { error: `mode: очікується ${VIEW_MODES.join(' або ')}` });
+          return send(response, 200, renderPlan(project, { floorId, mode, grid: false }), 'image/svg+xml', { 'X-RPlanner-Floor': floorId });
+        }
         if (url.pathname === '/api/events') {
           response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
           response.write(`data: ${store.get().revision}\n\n`); clients.add(response);
@@ -54,6 +67,12 @@ export async function startServer({ port = 4319, directory = join(ROOT, '.rplann
         chunks.push(chunk);
       }
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (url.pathname === '/api/shutdown') {
+        if (launchedBy !== 'mcp' || !onShutdown) return send(response, 403, { error: 'Сервер запущено вручну. Зупиніть його в терміналі (Ctrl+C).' });
+        if (body?.workspaceId !== WORKSPACE_ID) return send(response, 403, { error: 'Інший робочий простір' });
+        send(response, 202, { stopping: true });
+        setImmediate(onShutdown); return;
+      }
       let state;
       if (url.pathname === '/api/commands') state = await store.apply(body.expectedRevision, body.commands);
       else if (url.pathname === '/api/history') state = await store.history(body.expectedRevision, body.action);
@@ -72,7 +91,10 @@ export async function startServer({ port = 4319, directory = join(ROOT, '.rplann
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.RPLANNER_PORT ?? 4319);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('RPLANNER_PORT must be 1024–65535');
-  const app = await startServer({ port, directory: process.env.RPLANNER_DATA_DIR || undefined });
+  const launchedBy = process.env.RPLANNER_LAUNCHED_BY === 'mcp' ? 'mcp' : 'manual';
+  let app;
+  const stop = () => { void app.close().then(() => process.exit(0)); };
+  app = await startServer({ port, directory: process.env.RPLANNER_DATA_DIR || undefined, launchedBy, onShutdown: stop });
   console.error(`Електроплан: http://127.0.0.1:${port}/electrical/`);
-  for (const signal of ['SIGINT','SIGTERM']) process.once(signal, () => { void app.close().then(() => process.exit(0)); });
+  for (const signal of ['SIGINT','SIGTERM']) process.once(signal, stop);
 }

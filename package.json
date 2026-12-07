@@ -1,9 +1,11 @@
 {
   "name": "rplanner-electrical",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node tools/server.mjs",
     "mcp": "node tools/mcp.mjs",
@@ -11,6 +13,12 @@
     "test:browser": "playwright test",
     "check": "npm test && npm run test:browser"
   },
-  "dependencies": { "@modelcontextprotocol/sdk": "1.32.2" },
-  "devDependencies": { "@playwright/test": "1.65.2" }
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "playwright": "1.65.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2"
+  }
 }

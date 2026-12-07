@@ -25,7 +25,8 @@ export class ProjectStore {
   }
   #enqueue(expectedRevision, operation) {
     const result = this.#queue.then(async () => {
-      if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== this.#state.revision) throw Object.assign(new Error('Проєкт уже змінився. Оновіть стан і повторіть дію.'), { status: 409 });
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw Object.assign(new Error('expectedRevision: потрібне ціле число ≥ 0 — поточна ревізія з GET /api/state або rplanner_get_project.'), { status: 400 });
+      if (expectedRevision !== this.#state.revision) throw Object.assign(new Error('Проєкт уже змінився. Оновіть стан і повторіть дію.'), { status: 409 });
       const { project, past, future } = operation();
       validateProject(project);
       const next = { project, revision: this.#state.revision + 1 };

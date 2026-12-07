@@ -100,7 +100,9 @@ test('JSON export and import preserve the document, photos and shared undo',asyn
   await open(page,app);
   const photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN1cAAAAASUVORK5CYII=';
   const before=result(await app.client.callTool({name:'rplanner_get_project'}));
-  const source=result(await app.client.callTool({name:'rplanner_apply_commands',arguments:{expectedRevision:before.revision,commands:[{op:'update',collection:'devices',id:'socket-1',value:{notes:'Фото розетки',photos:[photo]}}]}}));
+  const changed=result(await app.client.callTool({name:'rplanner_apply_commands',arguments:{expectedRevision:before.revision,commands:[{op:'update',collection:'devices',id:'socket-1',value:{notes:'Фото розетки',photos:[photo]}}]}}));
+  expect(changed.updated).toEqual(['socket-1']);expect(changed).not.toHaveProperty('project');
+  const source=result(await app.client.callTool({name:'rplanner_get_project',arguments:{includeMedia:true}}));
   await expect.poll(()=>page.evaluate(()=>window.rplanner.getState().revision)).toBe(source.revision);
   const downloaded=page.waitForEvent('download');await page.locator('#export-json').click();
   const stream=await(await downloaded).createReadStream();const chunks=[];
@@ -110,7 +112,7 @@ test('JSON export and import preserve the document, photos and shared undo',asyn
   page.once('dialog',(dialog)=>dialog.accept());
   await page.locator('#import-file').setInputFiles({name:'saved-project.json',mimeType:'application/json',buffer});
   await expect(page.locator('#project-title')).toHaveText(source.project.name);
-  const imported=result(await app.client.callTool({name:'rplanner_get_project'}));expect(imported.project).toEqual(source.project);
+  const imported=result(await app.client.callTool({name:'rplanner_get_project',arguments:{includeMedia:true}}));expect(imported.project).toEqual(source.project);
   await page.getByRole('button',{name:'Скасувати',exact:true}).click();
   await expect(page.locator('#project-title')).toHaveText('Тимчасова назва');
 });

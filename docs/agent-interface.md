@@ -6,16 +6,20 @@
 
 | Інструмент | Дія |
 | --- | --- |
-| `rplanner_get_project` | Повний документ, revision, canUndo/canRedo |
-| `rplanner_get_catalog` | Типи обладнання, колекції, одиниці |
-| `rplanner_apply_commands` | Атомарний пакет змін з expectedRevision |
-| `rplanner_history` | Спільне undo/redo з expectedRevision |
-| `rplanner_import_project` | Заміна документа з перевіркою та можливістю undo |
+| `rplanner_get_project` | Документ, revision, canUndo/canRedo. Фото й підкладки за замовчуванням пропущено (`photoCount`, `imageOmitted`, `mediaOmitted: true`); `includeMedia: true` повертає їх повністю |
+| `rplanner_get_catalog` | Типи обладнання, колекції, статуси, позначення жил, одиниці |
+| `rplanner_apply_commands` | Атомарний пакет змін з expectedRevision. Повертає ревізію, ID доданих/змінених/видалених елементів і кількість елементів, а не документ |
+| `rplanner_history` | Спільне undo/redo з expectedRevision; повертає ревізію та кількість елементів |
+| `rplanner_import_project` | Заміна документа з перевіркою та можливістю undo. Документ, прочитаний без фото, не приймається |
 | `rplanner_validate` | Структура, непідключені пристрої, непризначені кола |
-| `rplanner_get_view` | SVG з того самого рендерера, що в редакторі |
+| `rplanner_get_view` | SVG з того самого рендерера, що в редакторі, як ресурс `rplanner://view/{floorId}/{mode}` |
 | `rplanner_capture_view` | PNG відкритого у headless Chromium редактора без створення файла |
 
-Ресурси: `rplanner://guide` — опис полів і приклади; `rplanner://project` — актуальний документ. Фото потрапляють у документ як data URLs, тому повний стан великих документів може бути об'ємним.
+Ресурси: `rplanner://guide` — опис полів і приклади; `rplanner://project` — точний актуальний стан разом із фото (може займати мегабайти); шаблон `rplanner://view/{floorId}/{mode}` — SVG поверху, `mode` = `plan` або `wiring`.
+
+Інструменти мають назви для інтерфейсу клієнта, підказки `readOnlyHint`/`destructiveHint` і JSON-схеми входу та виходу (`structuredContent` дублює текстовий JSON). Аргументи перевіряються за схемою до виконання: помилка повертається як результат з `isError` і поясненням, що саме не так. Сервер також передає клієнту короткі інструкції щодо порядку роботи.
+
+Перший виклик сам запускає локальний сервер у фоні (на Windows — без вікна консолі). Якщо фоновий сервер, запущений раніше через MCP, виконує старішу версію коду (після оновлення репозиторію), MCP коректно зупиняє його й запускає новий; документ зберігається, історія undo очищується. Сервер, запущений вручну (`npm start`), MCP не зупиняє, а просить перезапустити його.
 
 ## HTTP: той самий інтерфейс без MCP
 
@@ -23,15 +27,16 @@
 
 | Метод / шлях | Тіло або результат |
 | --- | --- |
-| `GET /api/health` | app, version, workspaceId |
+| `GET /api/health` | app, version, workspaceId, codeVersion (відбиток серверного коду), launchedBy (`mcp` або `manual`) |
 | `GET /api/state` | project, revision, canUndo, canRedo |
 | `GET /api/catalog` | Каталог |
 | `POST /api/commands` | `{expectedRevision, commands}` |
 | `POST /api/import` | `{expectedRevision, project}` |
 | `POST /api/history` | `{expectedRevision, action: "undo" або "redo"}` |
 | `GET /api/diagnostics` | Структурні зауваження |
-| `GET /api/view?floorId=floor-1&mode=plan` | SVG; mode може бути wiring |
+| `GET /api/view?floorId=floor-1&mode=plan` | SVG; mode — `plan` або `wiring` (інше — 400); заголовок `X-RPlanner-Floor` містить ID поверху |
 | `GET /api/events` | SSE з новою ревізією; перечитайте `/api/state` |
+| `POST /api/shutdown` | `{workspaceId}`; лише для сервера, запущеного через MCP (інакше 403). Використовується MCP для перезапуску застарілого фонового сервера |
 
 POST потребує `Content-Type: application/json`. Сервер відхиляє сторонній Origin/Host і не надає доступу до довільних файлів чи виконання коду. Без автентифікації він призначений лише для довірених процесів того самого локального користувача; до мережі не прив'язується.
 
@@ -50,7 +55,7 @@ POST потребує `Content-Type: application/json`. Сервер відхи�
 
 `add.value.id` можна не задавати — буде UUID. Для передбачуваних зв'язків у пакеті краще задати ID явно. `update` приймає `id` та лише змінені поля у `value`. `remove` приймає `id`. `project.update` змінює назву проєкту.
 
-Конфлікт ревізії — HTTP 409 / MCP isError. Перечитайте стан і погодьте зміни з новою версією; автоматично підмінювати expectedRevision і повторювати старий пакет не можна. Невалідний пакет не змінює ні документ, ні ревізію.
+Відсутня або некоректна ревізія (не ціле число ≥ 0) — HTTP 400 / MCP isError з поясненням. Конфлікт ревізії — HTTP 409 / MCP isError. Перечитайте стан і погодьте зміни з новою версією; автоматично підмінювати expectedRevision і повторювати старий пакет не можна. Невалідний пакет не змінює ні документ, ні ревізію.
 
 ## Формат документа
 
