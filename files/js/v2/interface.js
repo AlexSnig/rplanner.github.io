@@ -391,6 +391,24 @@ function remove_planner_track(ind = false)
 	}
 }
 
+let wiring_summary_pending = false;
+const wiring_length_format = new Intl.NumberFormat('ru-RU', {
+	minimumFractionDigits: 2,
+	maximumFractionDigits: 2
+});
+
+function schedule_wiring_summary() {
+	if (plan !== 'cables' || wiring_summary_pending) return;
+	wiring_summary_pending = true;
+	requestAnimationFrame(function() {
+		wiring_summary_pending = false;
+		const lines = cables_socket.db;
+		const total_length = lines.reduce((sum, line) => sum + line.length, 0);
+		$("#wiring_line_count").text(lines.length);
+		$("#wiring_total_length").text(wiring_length_format.format(total_length));
+	});
+}
+
 function deactivate_current_tool_menuitem(toolname = false)
 {
 	if (!toolname) $(".tools_item.active").removeClass('active');

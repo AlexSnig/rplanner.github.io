@@ -27,7 +27,7 @@
         <script src="files/min/jquery-3.1.1.min.js" charset="utf-8" type="text/javascript"></script>
 
 			<link href="files/css/planner.css?5555555555" rel="stylesheet" type="text/css" />
-				<link href="files/css/planner_ui.css?5555555555" rel="stylesheet" type="text/css" />
+				<link href="files/css/planner_ui.css?5555555558" rel="stylesheet" type="text/css" />
 		<link href="files/css/mobile.css?5555555555" rel="stylesheet" type="text/css" />
 		<script src="files/js/jquery.slimscroll.js" type="text/javascript"></script>
 
@@ -64,11 +64,12 @@
 <script>window.l10n = new Object();</script>
 <script src="files/js/v2/planner.l10n.js?5555555555"></script>
 
- <script src="files/js/v2/2.2/app.min.js?5555555555"></script>
+<script src="files/js/v2/lighting-controls.js?5555555558"></script>
+ <script src="files/js/v2/2.2/app.min.js?5555555558"></script>
 
 
 <!--<script src="files/js/saveSvgAsPng.js"></script>-->
-<script src="files/js/v2/interface.js?5555555555"></script>
+<script src="files/js/v2/interface.js?5555555556"></script>
 
 <!-- добавленно печать -->
 <script type="text/javascript" src="print/print.min.js"></script>
@@ -342,7 +343,7 @@
             				<div class="tools_item    light_switch_through_double show_on_light_connections   has_description "      id="plannertool_light_switch_through_double" onclick="select_tool('light_switch_through_double');">2-клавишный проходной выключатель<div class="tools_item_about" data-text="Выключатель, предназначенный для включения одного источника освещения из двух точек квартиры."></div><div class="tools_item_about" data-text="Выключатель, предназначенный для включения одного источника освещения из двух точек квартиры." data-image=""></div></div>
             				<div class="tools_item    light_switch_cross show_on_light_connections   has_description "      id="plannertool_light_switch_cross" onclick="select_tool('light_switch_cross');">1-клавишный перекрестный выключатель<div class="tools_item_about" data-text="Выключатель, предназначенный для включения одного источника освещения из трех и более точек квартиры."></div><div class="tools_item_about" data-text="Выключатель, предназначенный для включения одного источника освещения из трех и более точек квартиры." data-image=""></div></div>
             				<div class="tools_item    light_switch_cross_double show_on_light_connections   has_description "      id="plannertool_light_switch_cross_double" onclick="select_tool('light_switch_cross_double');">2-клавишный перекрестный выключатель<div class="tools_item_about" data-text="Выключатель, предназначенный для включения одного источника освещения из трех и более точек квартиры."></div><div class="tools_item_about" data-text="Выключатель, предназначенный для включения одного источника освещения из трех и более точек квартиры." data-image=""></div></div>
-            				<div class="tools_item    wire show_on_light_connections   "      id="plannertool_cable" onclick="select_tool('cable');">Соединительный провод</div>
+                            <div class="tools_item    wire show_on_light_connections   "      id="plannertool_cable" onclick="select_tool('cable');">Привязать освещение</div>
             				<div class="tools_item     show_on_hydroisolation   "    data-tool-props='{&quot;cover_type&quot;: &quot;floor_finish&quot;, &quot;variant&quot;: &quot;plitka&quot;}' data-tool="area_cover_floor_finish" id="plannertool_hydro_smearing" onclick="select_tool('hydro_smearing');">Обмазочная гидроизоляция<em style="background:#26a8e5;"></em></div>
             				<div class="tools_item     show_on_hydroisolation   "    data-tool-props='{&quot;cover_type&quot;: &quot;floor_finish&quot;, &quot;variant&quot;: &quot;plitka&quot;}' data-tool="area_cover_floor_finish" id="plannertool_hydro_rolling" onclick="select_tool('hydro_rolling');">Рулонная гидроизоляция<em style="background:#31bb1e;"></em></div>
             				<div class="tools_item     show_on_hydroisolation   "    data-tool-props='{&quot;cover_type&quot;: &quot;floor_finish&quot;, &quot;variant&quot;: &quot;plitka&quot;}' data-tool="area_cover_floor_finish" id="plannertool_hydro_melting" onclick="select_tool('hydro_melting');">Наплавляемая гидроизоляция<em style="background:#e52626;"></em></div>
@@ -1807,8 +1808,25 @@
 
     <div class="canvas no-select" id="canvas">
 
+        <div id="wiring_summary" class="display_none display_block_on_cables" role="status">
+            <div>Всего линий <strong id="wiring_line_count">0</strong></div>
+            <div>Общая длина <strong><span id="wiring_total_length">0,00</span> м</strong></div>
+        </div>
 
-
+        <button type="button" id="show_light_controls" class="display_none display_block_on_light">Связи с выключателями</button>
+        <aside id="light_controls" class="display_none display_block_on_light_connections" aria-label="Связи с выключателями">
+            <label for="light_control_group">Группы освещения</label>
+            <select id="light_control_group"><option value="">Все группы</option></select>
+            <label id="light_control_color_row" for="light_control_color" hidden>
+                Цвет группы <input type="color" id="light_control_color">
+            </label>
+            <p id="light_control_status" role="status"></p>
+            <button type="button" id="start_light_binding">Привязать освещение</button>
+            <div class="light_binding_help">
+                <p id="light_binding_instruction"></p>
+                <button type="button" id="finish_light_binding">Готово</button>
+            </div>
+        </aside>
 
 <div class="planner_ui_guide clean" id="planner_ui_guide_walls">Начните рисовать стены</div>
 
@@ -2949,7 +2967,7 @@
             </div>
             <div class="contextmenu_item icons"><em>Действия:</em>
                 <div class="contextmenu_item_icon delete" action="delete">
-                    <span style="margin-left: -29px">Удалить</span>
+                    <span style="margin-left: -29px">Удалить связь</span>
                 </div>
             </div>
         </div>
