@@ -7397,6 +7397,95 @@ a.pointer {
   -moz-animation: cssload-spin 575ms infinite linear;
 }
 
+#wiring_summary {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  z-index: 5;
+  padding: 8px 12px;
+  background: #fff;
+  color: #333;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
+  font-size: 13px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+#wiring_summary > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+#light_controls,
+#show_light_controls {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  z-index: 5;
+  box-sizing: border-box;
+  background: #fff;
+  color: #333;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
+  font-size: 13px;
+  line-height: 1.4;
+}
+#light_controls {
+  width: 222px;
+  max-width: calc(100% - 72px);
+  padding: 12px;
+}
+#light_controls label {
+  display: block;
+  font-weight: 700;
+}
+#light_controls select {
+  width: 100%;
+  margin-top: 6px;
+  font: inherit;
+}
+#light_controls #light_control_color_row:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-weight: normal;
+}
+#light_controls #light_control_color_row[hidden] { display: none; }
+#light_control_color {
+  box-sizing: border-box;
+  width: 38px;
+  height: 24px;
+  padding: 1px;
+  cursor: pointer;
+}
+#light_controls p { margin: 6px 0 8px; }
+#light_controls button,
+#show_light_controls {
+  padding: 5px 9px;
+  border: 1px solid #8c9c9e;
+  border-radius: 3px;
+  background: #fff;
+  color: #165b73;
+  cursor: pointer;
+  font-family: inherit;
+}
+#light_controls button:hover,
+#show_light_controls:hover { background: #edf5f7; }
+#light_controls .light_binding_help,
+#planner_container:has(#plannertool_cable.active) #start_light_binding,
+#planner_container:has(#plannertool_cable.active) #light_control_status { display: none; }
+#planner_container:has(#plannertool_cable.active) .light_binding_help { display: block; }
+#main_svg .control_focused [is_cable_line] {
+  stroke-width: 2.5;
+}
+#main_svg [cable_line_id]:hover + [is_cable_line],
+#main_svg [is_cable_line]:hover { stroke-width: 3; }
+#main_svg .control_muted [is_cable_line] { opacity: 0.25; }
+#planner_container:not(:has(.tools_item.active, .footer_bar_tool.active)) #light_control_marks [data-control-group] {
+  pointer-events: all;
+  cursor: pointer;
+}
+#planner_container:has(#plannertool_cable.active) #main_svg [cable_line_id] { pointer-events: none; }
 #box_cables_socket_wrapper {
   position: absolute;
   top: 0;
