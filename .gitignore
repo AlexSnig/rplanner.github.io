@@ -1,0 +1,5 @@
+node_modules/
+.rplanner/
+test-results/
+playwright-report/
+.DS_Store

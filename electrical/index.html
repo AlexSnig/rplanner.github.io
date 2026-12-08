@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#244c40"><meta name="description" content="Особистий редактор планів електрики з локальним збереженням і керуванням через MCP.">
+  <title>Електроплан — RPlanner</title><link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="./"><span class="brand-mark">↯</span><span>Електроплан<small>ОСОБИСТА МАЙСТЕРНЯ</small></span></a>
+    <div class="section-label">ПРОЄКТ <span class="badge">01</span></div>
+    <button id="project-title" class="project-title" title="Перейменувати проєкт">Завантаження…</button>
+    <div class="floor-row"><select id="floor" aria-label="Поверх"></select><button id="add-floor" title="Додати поверх" aria-label="Додати поверх">+</button></div>
+    <div class="section-label spaced">ІНСТРУМЕНТИ <kbd>Esc</kbd></div>
+    <div class="tool-list">
+      <button data-tool="select" class="active"><span>↖</span>Вибір і переміщення<kbd>V</kbd></button>
+      <button data-tool="wall"><span>⌜</span>Намалювати стіну<kbd>W</kbd></button>
+      <button data-tool="cable"><span>⌁</span>З’єднати кабелем<kbd>C</kbd></button>
+    </div>
+    <div class="section-label spaced">ОБЛАДНАННЯ</div><div id="catalog" class="catalog"></div>
+    <div id="circuits-heading" class="section-label spaced">ЕЛЕКТРИЧНІ КОЛА<button id="add-circuit" class="text-button" aria-label="Додати коло">+</button></div>
+    <div id="circuits" class="circuits"></div>
+    <div class="sidebar-bottom"><span class="connection-dot"></span><span id="connection">Підключення…</span><small id="connection-detail">Дані залишаються у вас</small></div>
+  </aside>
+  <main>
+    <header class="topbar"><div><div class="eyebrow">РОБОЧИЙ ПРОСТІР / ЕЛЕКТРИКА</div><h1>План, у якому все на місці<span>.</span></h1></div><div class="top-actions"><button id="import">Імпортувати</button><button id="export-json" class="primary">↓ Зберегти JSON</button></div></header>
+    <div class="workspace-bar"><div class="tabs"><button id="plan-tab" class="active">▧ План поверху</button><button id="wiring-tab">⌁ Схема з’єднань</button></div><div class="history"><button id="undo" title="Скасувати · Ctrl+Z" aria-label="Скасувати">↶</button><button id="redo" title="Повторити · Ctrl+Shift+Z" aria-label="Повторити">↷</button><span class="divider"></span><button id="grid" class="active" title="Сітка" aria-label="Сітка">▦</button><button id="zoom-out" aria-label="Зменшити">−</button><span id="zoom-value">100%</span><button id="zoom-in" aria-label="Збільшити">+</button></div></div>
+    <div class="workspace">
+      <section class="drawing-panel"><div class="drawing-heading"><span id="drawing-label"></span><span class="local-badge">● <span id="saved">Збережено</span></span></div><div id="viewport"><div id="stage"></div></div><div class="canvas-footer"><span id="hint">Виберіть елемент, щоб переглянути його властивості</span><span>Одиниці: мм · крок 50</span></div></section>
+      <aside class="inspector"><div class="section-label">ВЛАСТИВОСТІ <span>☷</span></div><div id="inspector-content"></div></aside>
+    </div>
+    <footer class="bottom-bar"><div id="stats"></div><div><button id="export-svg" class="text-button">Експорт SVG</button><button id="print" class="text-button">Друк / PDF</button><button id="new-project" class="text-button">Новий проєкт</button></div></footer>
+  </main>
+  <input id="import-file" type="file" accept="application/json,.json" hidden><input id="background-file" type="file" accept="image/png,image/jpeg,image/webp" hidden><input id="photo-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="./app.mjs"></script>
+</body></html>
