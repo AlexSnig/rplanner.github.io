@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
+import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -39,4 +40,47 @@ test('disk save, stale tab, bad data, old-client protection and project history'
   assert.equal((await save('1', empty.data, {parent_id: 1})).status, 200);
   const history = JSON.parse(await readFile(join(dir, 'history', 'project-1.plan')));
   assert.deepEqual(history.plan, plan);
+});
+
+test('agent relay: only the editor page is a tab, only local processes give commands', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'rplanner-test-'));
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../tools/server.mjs', import.meta.url))], {
+    env: {...process.env, RPLANNER_PORT: '0', RPLANNER_STATE_DIR: dir},
+  });
+  t.after(async () => {
+    if (server.exitCode === null) { server.kill(); await once(server, 'exit'); }
+    await rm(dir, {recursive: true, force: true});
+  });
+  const base = (await once(server.stderr, 'data')).toString().match(/http:\S+/)[0] + 'agent/';
+  // fetch() overwrites Sec-Fetch-* headers, so speak HTTP directly.
+  const http = (method, path, headers = {}, body) => new Promise((resolve, reject) => {
+    const req = request(base + path, {method, headers}, resolve);
+    req.on('error', reject);
+    req.end(body && JSON.stringify(body));
+  });
+  const read = async res => { let text = ''; for await (const chunk of res) text += chunk; return JSON.parse(text); };
+  const json = {'Content-Type': 'application/json'}, editor = {'Sec-Fetch-Site': 'same-origin'};
+
+  assert.equal((await http('POST', 'call', json, {command: 'x'})).statusCode, 503);
+  for (const headers of [{...json, Origin: 'http://evil.example'}, {...json, ...editor}, {...json, 'Sec-Fetch-Site': 'same-site'}]) {
+    assert.equal((await http('POST', 'call', headers, {command: 'x'})).statusCode, 403);
+  }
+  assert.equal((await http('GET', 'events')).statusCode, 403);
+  assert.equal((await http('GET', 'events', {'Sec-Fetch-Site': 'cross-site'})).statusCode, 403);
+  assert.equal((await http('POST', 'call', {'Content-Type': 'text/plain'}, {command: 'x'})).statusCode, 415);
+
+  const events = await http('GET', 'events', editor);
+  events.setEncoding('utf8');
+  const next = async () => JSON.parse((await once(events, 'data'))[0].match(/data: (.*)/)[1]);
+  const {id: tab} = await next();
+  assert.deepEqual((await read(await http('GET', 'tabs'))).map(({id}) => id), [tab]);
+  const reply = http('POST', 'call', json, {command: 'echo', args: {a: 1}});
+  const {id, command, args} = await next();
+  assert.deepEqual([command, args], ['echo', {a: 1}]);
+  await http('POST', 'result', {...json, ...editor}, {tab, id, result: {ok: true}});
+  assert.deepEqual(await read(await reply), {result: {ok: true}});
+  const lost = http('POST', 'call', json, {command: 'echo'});
+  await next();
+  events.destroy();
+  assert.equal((await lost).statusCode, 503);
 });

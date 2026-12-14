@@ -9604,6 +9604,18 @@ form.pre_form .pre_input select::-ms-expand {
   cursor: pointer;
 }
 #local_project.failed { color: #a02d23; border-color: #d19690; background: #fff8f6; }
+#agent_access {
+  font: 600 12px/1.3 "Open Sans", sans-serif;
+  margin: 6px 4px 0;
+  padding: 6px 10px;
+  color: #5b6b73;
+  border: 1px solid #cfd8dc;
+  background: #fff;
+  border-radius: 3px;
+  vertical-align: top;
+  cursor: pointer;
+}
+#agent_access[aria-pressed="true"] { color: #2c5f8a; border-color: #b9d2e6; background: #f4f9fd; }
 
 #compact_sheet, #toggle_equipment { display: none; }
 #light_controls #light_control_keys label { display: flex; margin-top: 6px; }

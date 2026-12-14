@@ -1,0 +1,223 @@
+// Runs agent commands in this tab. The commands themselves live in agent-commands.js.
+const agentBridge = (() => {
+    const STORAGE_KEY = 'agent_access';
+    // Counters and logs that move while the drawing itself stays the same.
+    const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
+    // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later.
+    const DERIVED = ['polygons_layout'];
+    // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
+    let rolledBack = null;
+    let stream, tab, button, pointerDown = false, queue = Promise.resolve();
+
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    function drawingOf(document) {
+        const drawing = {...document};
+        for (const key of VOLATILE) delete drawing[key];
+        return drawing;
+    }
+
+    // The revision depends on content only, so it survives a page reload.
+    function revisionOf(document) {
+        const text = JSON.stringify(drawingOf(document), (key, value) => DERIVED.includes(key) ? undefined : value);
+        let a = 0xdeadbeef, b = 0x41c6ce57;
+        for (let i = 0; i < text.length; i++) {
+            const code = text.charCodeAt(i);
+            a = Math.imul(a ^ code, 2654435761);
+            b = Math.imul(b ^ code, 1597334677);
+        }
+        return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+    }
+
+    function copy() {
+        return JSON.parse(JSON.stringify(project.copy()));
+    }
+
+    // The same steps as the native undo, without changing the sheet or the view.
+    const graphics = () => Object.values(layers).flatMap(layer => layer?.node ? [...layer.node.children] : []);
+
+    // "known" are the nodes that existed before a failed command. Objects that broke while being drawn
+    // are no longer reachable through the core, so their graphics are removed here.
+    function restore(document, known) {
+        const view = svg.viewbox();
+        project.delete('partially');
+        if (known) for (const node of graphics()) if (!known.has(node)) node.remove();
+        project.restore(JSON.parse(JSON.stringify(document)), true);
+        if (Array.isArray(document.drawings)) window.drawings = document.drawings;
+        manager_lining.project_update_length();
+        project.draw({rooms: 1});
+        svg.viewbox({x: view.x, y: view.y, width: view.width, height: view.height});
+        grid.update();
+    }
+
+    function assertIdle() {
+        const field = document.activeElement;
+        const typing = field?.matches('textarea, [contenteditable="true"], input:not([type="checkbox"]):not([type="color"])') && field.offsetParent;
+        if (pointerDown || typing || window.drawing || manager_lining.get_all_lining().some(lining => lining.source_id)) {
+            throw new Error('The user is in the middle of an edit in this tab. Retry in a few seconds.');
+        }
+    }
+
+    async function settled(timeout = 10000) {
+        const deadline = Date.now() + timeout;
+        // The undo flag alone is not enough: the core also clears it on a 5 s timer left by an earlier undo.
+        const loading = () => getComputedStyle(document.getElementById('fog')).display !== 'none';
+        while (window.undo_redo_process || loading() || document.querySelector('#planner_container.plan_change')) {
+            if (Date.now() > deadline) throw new Error('The editor is still switching sheets. Retry in a few seconds.');
+            await pause(25);
+        }
+    }
+
+    function activeSheet() {
+        return rename_plan(plan) || plan;
+    }
+
+    async function showSheet(sheet) {
+        if (activeSheet() === sheet) return;
+        const tabs = document.querySelectorAll(`#groups_navi .groups_navi_item[data-plan="${CSS.escape(sheet)}"]`);
+        if (!tabs.length) throw new Error(`Unknown sheet "${sheet}". get_overview lists the sheets.`);
+        // Two sheets have a visible tab that goes through "create_walls" on timers, and a hidden one that opens them.
+        if (tabs.length > 1) await showSheet('create_walls');
+        const tab = tabs[tabs.length - 1];
+        await settled();
+        tab.click();
+        await settled();
+        if (activeSheet() !== sheet) throw new Error(`The editor did not open the sheet "${sheet}".`);
+    }
+
+    // The core reports problems through these functions and carries on, so collect them.
+    async function watch(work) {
+        const notices = [], failures = [];
+        const native = {show: warning.show, error: window.send_error_js, signal: window.send_warning_signals};
+        warning.show = function(color, text) {
+            if (typeof text === 'string') notices.push(text.replace(/<[^>]+>/g, ' ').trim());
+            return native.show.apply(this, arguments);
+        };
+        window.send_error_js = function(name, message) { failures.push(name + ': ' + message); };
+        window.send_warning_signals = function(type, title, detail) { notices.push(String(title || '') + String(detail || '')); };
+        try {
+            return {result: await work(notices), notices, failures};
+        } finally {
+            warning.show = native.show;
+            window.send_error_js = native.error;
+            window.send_warning_signals = native.signal;
+        }
+    }
+
+    function difference(before, after) {
+        const changes = {created: {}, updated: {}, deleted: {}};
+        const add = (kind, name, id) => (changes[kind][name] ||= []).push(id);
+        for (const name of agentCommands.collections) {
+            const old = before[name] || {}, now = after[name] || {};
+            for (const id of Object.keys(now)) {
+                if (!old[id]) add('created', name, id);
+                else if (JSON.stringify(old[id]) !== JSON.stringify(now[id])) add('updated', name, id);
+            }
+            for (const id of Object.keys(old)) if (!now[id]) add('deleted', name, id);
+        }
+        return changes;
+    }
+
+    // One command is one undo step. Anything that goes wrong restores the previous drawing.
+    async function edit(command, args) {
+        assertIdle();
+        const sheet = activeSheet();
+        const initial = copy();
+        const current = revisionOf(initial);
+        if (args.revision !== current && !(rolledBack?.now === current && rolledBack.was === args.revision)) {
+            throw new Error('The project has changed since this revision. Read it again and repeat the edit on the current state.');
+        }
+        tool_deactivate();
+        if (command.sheet) await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet);
+        const before = copy(), known = new Set(graphics());
+        window.no_local_save = true;
+        let outcome, after;
+        try {
+            outcome = await watch(notices => command.run(args, agentBridge, notices));
+            if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
+            project.draw({rooms: 1});
+            after = copy();
+        } catch (error) {
+            manager_lining.hide_temporary_line();
+            tool_deactivate();
+            restore(before, known);
+            window.no_local_save = false;
+            if (activeSheet() !== sheet) await showSheet(sheet);
+            rolledBack = {was: args.revision, now: revisionOf(copy())};
+            throw error;
+        }
+        tool_deactivate();
+        window.no_local_save = false;
+        project.localSave();
+        command.committed?.();
+        const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
+        if (outcome.notices.length) reply.notices = [...new Set(outcome.notices)];
+        return reply;
+    }
+
+    async function execute(name, args) {
+        const command = agentCommands.get(name);
+        if (!command) throw new Error(`This tab does not know the command "${name}". Reload the editor page.`);
+        if (!window.project_loaded) throw new Error('The editor is still loading the project. Retry in a few seconds.');
+        await settled();
+        if (command.kind === 'edit') return edit(command, args);
+        if (command.kind === 'view') assertIdle();
+        const result = await command.run(args, agentBridge);
+        return command.kind === 'view' ? {...result, revision: revisionOf(copy())} : result;
+    }
+
+    function post(body) {
+        return fetch('/agent/result', {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({tab, ...body})
+        });
+    }
+
+    function label(text, on) {
+        button.textContent = text;
+        button.setAttribute('aria-pressed', String(on));
+    }
+
+    function connect() {
+        stream = new EventSource('/agent/events');
+        stream.addEventListener('connected', event => {
+            tab = JSON.parse(event.data).id;
+            label('Агент · ' + tab, true);
+        });
+        stream.addEventListener('call', event => {
+            const {id, command, args} = JSON.parse(event.data);
+            // Commands run one at a time, in the order they arrive.
+            queue = queue.then(async () => {
+                label('Агент работает…', true);
+                try {
+                    await post({id, result: await execute(command, args)});
+                } catch (error) {
+                    await post({id, error: error?.message || String(error)});
+                }
+                if (stream) label('Агент · ' + tab, true);
+            }).catch(console.error);
+        });
+        stream.onerror = () => label('Агент: нет связи', false);
+    }
+
+    function disconnect() {
+        stream?.close();
+        stream = null;
+        label('Агент выключен', false);
+    }
+
+    $(() => {
+        if (!['127.0.0.1', 'localhost'].includes(location.hostname)) return;
+        button = document.getElementById('agent_access');
+        button.hidden = false;
+        button.onclick = () => {
+            if (stream) disconnect(); else connect();
+            localStorage.setItem(STORAGE_KEY, stream ? 'on' : 'off');
+        };
+        for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'blur']) {
+            window.addEventListener(type, () => { pointerDown = type === 'pointerdown'; }, true);
+        }
+        if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
+    });
+
+    return {copy, revisionOf, restore, showSheet, activeSheet, settled};
+})();
