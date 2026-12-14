@@ -4314,6 +4314,30 @@ form.pre_form .pre_input input[type='text'].email_errored {
     50% 50% no-repeat;
   background-size: 100% 100%;
 }
+#footer_bar_tools .footer_bar_tool.wiring_lights {
+  display: none;
+}
+#wiring_lights {
+  position: absolute;
+  inset: 0;
+  z-index: 21;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #666;
+  cursor: pointer;
+}
+#wiring_lights svg {
+  position: absolute;
+  top: 5px;
+  left: 14px;
+}
+#wiring_lights[aria-pressed="true"] svg {
+  fill: #ffe598;
+}
+#wiring_lights:hover {
+  color: #222;
+}
 #footer_bar_tools .footer_bar_tool.switch.furniture:after {
   background: transparent url(../../images/design/v2/ui/v2/switch_furniture.png)
     50% 50% no-repeat;
@@ -7415,6 +7439,38 @@ a.pointer {
   display: flex;
   justify-content: space-between;
   gap: 16px;
+}
+#wiring_light_help {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid #ddd;
+  pointer-events: auto;
+}
+#wiring_light_help summary {
+  cursor: pointer;
+  color: #175e8e;
+}
+#wiring_light_help p {
+  width: min(244px, 60vw);
+  margin-top: 6px;
+  white-space: normal;
+}
+#wiring_mobile_layer {
+  display: none;
+}
+@media screen and (max-width: 540px) {
+  #container.mobile:not(.mobile_canceled) #wiring_light_help {
+    display: none;
+  }
+  #container.mobile:not(.mobile_canceled) #wiring_mobile_layer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 0;
+    margin-top: 4px;
+    border-top: 1px solid #ddd;
+    pointer-events: auto;
+  }
 }
 #light_controls,
 #show_light_controls {

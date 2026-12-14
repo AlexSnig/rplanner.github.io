@@ -27,7 +27,7 @@
         <script src="files/min/jquery-3.1.1.min.js" charset="utf-8" type="text/javascript"></script>
 
 			<link href="files/css/planner.css?5555555555" rel="stylesheet" type="text/css" />
-				<link href="files/css/planner_ui.css?5555555558" rel="stylesheet" type="text/css" />
+				<link href="files/css/planner_ui.css?5555555559" rel="stylesheet" type="text/css" />
 		<link href="files/css/mobile.css?5555555555" rel="stylesheet" type="text/css" />
 		<script src="files/js/jquery.slimscroll.js" type="text/javascript"></script>
 
@@ -65,7 +65,8 @@
 <script src="files/js/v2/planner.l10n.js?5555555555"></script>
 
 <script src="files/js/v2/lighting-controls.js?5555555558"></script>
- <script src="files/js/v2/2.2/app.min.js?5555555558"></script>
+<script src="files/js/v2/wiring-layers.js?1"></script>
+ <script src="files/js/v2/2.2/app.min.js?5555555559"></script>
 
 
 <!--<script src="files/js/saveSvgAsPng.js"></script>-->
@@ -1811,6 +1812,13 @@
         <div id="wiring_summary" class="display_none display_block_on_cables" role="status">
             <div>Всего линий <strong id="wiring_line_count">0</strong></div>
             <div>Общая длина <strong><span id="wiring_total_length">0,00</span> м</strong></div>
+            <label id="wiring_mobile_layer">Освещение <input id="wiring_mobile_lights" type="checkbox" checked></label>
+            <details id="wiring_light_help">
+                <summary>Как подключить свет?</summary>
+                <p>Если кабель уже есть, нажмите Esc и перетащите его свободный конец на светильник.</p>
+                <p>Для новой линии выберите кабель в меню «Электрические провода». Тяните от начальной точки до светильника. Когда он подсветится оранжевым, отпустите кнопку мыши.</p>
+                <p>На ленте, линии или шине тяните к кружку на конце или изгибе. Видимость освещения переключает лампочка внизу.</p>
+            </details>
         </div>
 
         <button type="button" id="show_light_controls" class="display_none display_block_on_light">Связи с выключателями</button>
@@ -2094,6 +2102,15 @@
                             <a id="sockets"></a>
                             <div class="footer_bar_tool_switch" id="sockets_switch"><span></span></div>
                             <div class="footer_bar_comment">Показать/скрыть розетки</div>
+                        </div>
+                        <div class="footer_bar_tool switch wiring_lights display_none display_inline_on_cables">
+                            <button type="button" id="wiring_lights" aria-label="Освещение" aria-pressed="true">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                                    <path d="M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM9 20h6m-5 3h4"/>
+                                </svg>
+                            </button>
+                            <div class="footer_bar_tool_switch active" id="wiring_lights_switch"><span></span></div>
+                            <div class="footer_bar_comment">Показать/скрыть освещение</div>
                         </div>
                         <div class="footer_bar_tool ruler bordered">
                             <div class="footer_bar_comment">Добавить размер</div>
