@@ -1,0 +1,1059 @@
+// Everything an agent can do in the editor. This file is loaded twice: the browser runs the commands,
+// and mcp/server.mjs reads the same definitions to publish them as MCP tools.
+//
+// To expose a new editor feature, add one define() here and a call to it in mcp/tests/editor.test.mjs.
+//   kind  'read' – only reads; 'view' – may change what is shown; 'edit' – changes the project.
+//         Edits take a revision, run as a transaction and become one undo step.
+//   sheet the sheet an edit has to run on (data-plan name), or a function of the arguments.
+//   run   receives the arguments, agentBridge and, for edits, the list of warnings shown by the editor.
+//         Whatever it returns is the result. Throw an Error with advice the agent can act on.
+const agentCommands = (() => {
+    const commands = new Map();
+
+    // Record collections of a plan, schema 3. Every one is an object keyed by record ID.
+    const LINES = ['cables', 'cables_socket', 'cables_conditioner', 'cables_warm_floor', 'led_strips', 'line_strips',
+        'stripes_light', 'pipes', 'pipes_conditioner', 'pipes_heat', 'pipes_ventilation', 'pipes_warm_floor', 'warm_floors', 'freelines'];
+    const collections = ['walls', 'pillars', 'rigels', 'rooms2', 'items', ...LINES, 'comments', 'rulers', 'free_figures'];
+
+    const text = description => ({type: 'string', minLength: 1, description});
+    const number = (description, limits = {}) => ({type: 'number', description, ...limits});
+    const list = (items, description, limits = {}) => ({type: 'array', items, description, minItems: 1, maxItems: 200, ...limits});
+    const object = (properties, required = [], description) => ({
+        type: 'object', properties, required, additionalProperties: false, ...(description && {description})
+    });
+    const point = description => object({x: {type: 'number'}, y: {type: 'number'}}, ['x', 'y'], description);
+    const collection = {enum: collections, description: 'Collection of the plan. cables = light switch groups, cables_socket = electrical wiring.'};
+
+    function define(name, {description, input = {}, required = [], kind, ...rest}) {
+        if (commands.has(name)) throw new Error('Duplicate agent command: ' + name);
+        if (kind === 'edit') {
+            input = {...input, revision: {type: 'string', description: 'Revision from the latest read or edit of this project.'}};
+            required = [...required, 'revision'];
+        }
+        commands.set(name, {name, description, kind, inputSchema: object(input, required), ...rest});
+    }
+
+    // ---- helpers that run in the editor ----
+
+    const round = value => Math.round(value * 100) / 100;
+    const position = p => p && {x: round(p.x), y: round(p.y)};
+    const toolTitle = name => global_tools[name]?.title || name;
+    const storages = () => ({
+        walls: WALLS, pillars: PILLARS, rigels: RIGELS, rooms2: ROOMS2, items: ITEMS, cables: CABLES,
+        cables_socket: CABLES_SOCKET, cables_conditioner: CABLES_CONDITIONER, cables_warm_floor: CABLES_WARM_FLOOR,
+        led_strips: LED_STRIPS, line_strips: LINE_STRIPS, stripes_light: STRIPES_LIGHT, pipes: PIPES,
+        pipes_conditioner: PIPES_CONDITIONER, pipes_heat: PIPES_HEAT, pipes_ventilation: PIPES_VENTILATION,
+        pipes_warm_floor: PIPES_WARM_FLOOR, warm_floors: WARM_FLOORS, freelines: FREE_LINES,
+        comments: COMMENTS, rulers: RULERS, free_figures: FREE_FIGURES
+    });
+
+    function record(name, id) {
+        const found = storages()[name][id];
+        if (!found) throw new Error(`No "${id}" in ${name}. Use list_objects to find IDs.`);
+        return found;
+    }
+
+    function lineTools() {
+        return manager_lining.get_all_lining().flatMap(lining => lining.tools.map(name => ({name, lining})));
+    }
+
+    const FINISH_GROUPS = ['wall_elements', 'floor_elements', 'ceiling_elements', 'molding'];
+    // Tools of the catalog that are modes of the mouse rather than something to place.
+    const isEraser = name => /^(break|remove|anchor_|zone|electrospot_node$)|_remove$/.test(name);
+
+    // How a catalog entry is put on the plan, and the command that does it.
+    function kindOf(name) {
+        const {group} = global_tools[name] || {};
+        if (lineTools().some(tool => tool.name === name)) return 'line';
+        if (name in OPENINGS) return 'opening';
+        if (name in PARTITIONS || ['wall', 'balcony'].includes(name)) return 'wall';
+        if (['pillar', 'gypsum_box'].includes(name)) return 'pillar';
+        if (['rigel', 'ceiling_rigel'].includes(name)) return 'beam';
+        if (name === 'ceiling_niche') return 'niche';
+        if (isEraser(name) || group === 'walls' || group === 'doors') return null;
+        return FINISH_GROUPS.includes(group) ? 'finish' : 'item';
+    }
+    const COMMAND_OF = {line: 'connect', opening: 'add_opening', wall: 'add_walls', pillar: 'add_pillar', beam: 'add_beam', niche: 'add_ceiling_niche', finish: 'set_finish', item: 'add_items'};
+
+    function sheetsOf(tool) {
+        return Object.keys(tool.plan || {});
+    }
+
+    function roomAt(p) {
+        return Object.values(ROOMS2).find(room => room.polygon.length && LIB.isPointOverPolygon(p, room.polygon));
+    }
+
+    function roomName(room) {
+        const names = (room.zones || []).map(zone => zone.name).filter(name => name && name !== 'none');
+        return names.join(', ') || (room.name !== 'none' ? room.name : '');
+    }
+
+    function describe(name, value) {
+        const base = {id: value.id};
+        if (name === 'walls') return {...base, sheet: rename_plan(value.plan), p1: position(value.p1), p2: position(value.p2),
+            depth: value.depth, height: value.height, material: value.material === 'none' ? undefined : value.material,
+            balcony: value.role === 'balcony' || undefined, demolished: value.demount ? true : undefined, openings: Object.values(value.holes || {}).map(hole => ({id: hole.id, type: hole.type, width: hole.width, distance: round(hole.p1d), demolished: hole.demount ? true : undefined}))};
+        if (name === 'rooms2') return {...base, name: roomName(value), area_m2: value.area, points: value.points.map(position), finishes: finishesOf(value)};
+        if (name === 'items') return {...base, name: value.name, title: toolTitle(value.name), point: position(value.pc), angle: round(value.angle || 0),
+            room: value.id_room || undefined, sheets: Object.keys(value.plan || {}).map(key => rename_plan(key) || key),
+            posts: value.socket_group?.map(post => ({id: value.id + '|s|' + post.id, name: post.name, title: toolTitle(post.name)}))};
+        if (LINES.includes(name)) return {...base, type: value.type, length_m: value.length, group: value.control_number,
+            points: value.vertexes.map(vertex => ({id: vertex.id, type: vertex.type, point: position(vertex.point)}))};
+        if (name === 'comments') return {...base, text: value.text, sheet: rename_plan(value.plan) || value.plan, point: position(value.p)};
+        if (name === 'rulers') return {...base, sheet: rename_plan(value.plan) || value.plan, p1: position(value.p1), p2: position(value.p2)};
+        return {...base, type: value.type || value.role, point: position(value.pc), width: value.width, height: value.height};
+    }
+
+    // JSON merge patch (RFC 7396): null removes a field, objects merge, everything else replaces.
+    function merge(target, patch) {
+        if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+        const result = target && typeof target === 'object' && !Array.isArray(target) ? {...target} : {};
+        for (const [key, value] of Object.entries(patch)) {
+            if (key === '__proto__') throw new Error('Invalid field name');
+            if (value === null) delete result[key];
+            else result[key] = merge(result[key], value);
+        }
+        return result;
+    }
+
+    // Wall-mounted symbols touch the nearest room edge and turn to face the room.
+    function snapToWall(p, height, offset) {
+        const rooms = in_array(plan, ['a', 'b']) ? ROOMS1 : ROOMS2;
+        let best;
+        for (const room of Object.values(rooms)) {
+            for (const edge of room.edges || []) {
+                const projection = LIB.projection(p, edge);
+                const side = edge.room_side || edge.face;
+                const distance = projection && LIB.distance(p, projection);
+                if (projection && side && (!best || distance < best.distance)) best = {room, edge, projection, side, distance};
+            }
+        }
+        if (!best || best.distance > 60) throw new Error(`No room wall within 60 cm of (${p.x}, ${p.y}). This object has to be placed at a wall of a closed room.`);
+        const angle = (LIB.lineAngle(best.edge) + (best.side === 'r' ? 180 : 0)) % 360;
+        return {angle, projection: best.projection, id_room: best.room.id,
+            place: size => LIB.pointNearLineEnd(best.edge.p1, best.projection, size / 2 - offset, best.side),
+            pc: LIB.pointNearLineEnd(best.edge.p1, best.projection, height / 2 - offset, best.side)};
+    }
+
+    function createItem({name, x, y, angle, width, height, props}) {
+        const settings = global_tools[name];
+        if (!settings) throw new Error(`Unknown object "${name}". Use search_catalog to find names.`);
+        const kind = kindOf(name);
+        if (kind !== 'item') throw new Error(`"${name}" is not an item. ` + (kind ? `Use ${COMMAND_OF[kind]}.` : 'Use divide_room, demolish, remove_finish or delete_objects.'));
+        const size = {width: width || settings.width, height: height || settings.height};
+        const onWall = settings.anchor === 'wall';
+        const pose = onWall ? snapToWall({x, y}, size.height, settings.offset || 0) : {pc: {x, y}, angle: angle || 0, id_room: roomAt({x, y})?.id};
+        const {place, ...placed} = pose;
+        const item = new Item({...props, name, ...size, ...placed});
+        ITEMS[item.props.id] = item;
+        if (place) {
+            item.props.pc = place(item.image.bbox().h);
+            item.get('points');
+        }
+        item.draw();
+        return item.props.id;
+    }
+
+    function resolveEnd(lining, end) {
+        if ('x' in end) return {point: {x: end.x, y: end.y}};
+        const target = lining.get_item(end.id) || storages().led_strips[end.id] || LINE_STRIPS[end.id] || STRIPES_LIGHT[end.id] || WARM_FLOORS[end.id];
+        if (!target) throw new Error(`No object "${end.id}" to connect.`);
+        if (target.props?.name === 'socket_group' && !end.id.includes('|s|')) {
+            const posts = target.props.socket_group;
+            if (posts.length > 1) throw new Error(`"${end.id}" has several posts. Use one of: ${posts.map(post => `${end.id}|s|${post.id} (${toolTitle(post.name)})`).join(', ')}.`);
+            return {target, id: end.id + '|s|' + posts[0].id};
+        }
+        if (lining.is_strip(target)) {
+            const nodes = Object.keys(target.nodes);
+            const node = end.node || nodes[0];
+            if (!target.nodes[node]) throw new Error(`Light strip "${end.id}" has no node "${node}". Nodes: ${nodes.join(', ')}.`);
+            return {target, id: end.id, node};
+        }
+        return {target, id: end.id};
+    }
+
+    function drawLine(name, path, notices) {
+        const lining = lineTools().find(tool => tool.name === name)?.lining;
+        if (!lining) throw new Error(`Unknown line type "${name}". Use search_catalog with kind "line".`);
+        const ends = path.map(end => resolveEnd(lining, end));
+        if (name === 'cable' && ends.some(end => end.point)) throw new Error('A light group connects switches and lamps directly. Remove the free points from path.');
+        if (name === 'freeline_arrow' && path.length > 2) throw new Error('An arrow is one straight segment. Pass two points.');
+        window.tool = name;
+        const explain = (index, why) => {
+            throw new Error(`Cannot draw "${name}" at path[${index}]: ${notices.at(-1) || why}`);
+        };
+        const isBoard = end => end.target && lining.items_any_connections[lining.get_name_item(end.target)];
+        const pointOf = end => end.point || (end.node ? end.target.nodes[end.node].pc : lining.get_point('', end.target, end.id));
+        const start = (end, index) => {
+            // Boards and boxes take cables at a point of their outline, which the core reads from the cursor.
+            if (isBoard(end)) mouse.end = outlineAnchor(lining, end, pointOf(ends[index + 1])).point;
+            if (end.point) lining.set_source_new_node(end.point, roomAt(end.point)?.id || '');
+            else lining.mousedown(end.target, end.id, end.node);
+            if (!lining.source_id) explain(index, 'this object cannot start such a line');
+        };
+        start(ends[0], 0);
+        for (let i = 1; i < ends.length; i++) {
+            const end = ends[i];
+            const before = JSON.stringify(lining.get_trees_from_storage().copy());
+            let drawn;
+            if (end.point) drawn = lining.mousedown(null, null, null, {center: end.point, id_room: roomAt(end.point)?.id || ''});
+            else {
+                if (isBoard(end)) lining.target_connect = outlineAnchor(lining, end, lining.source_point).anchor;
+                drawn = lining.mousedown(end.target, end.id, end.node);
+            }
+            if (drawn === false || before === JSON.stringify(lining.get_trees_from_storage().copy())) {
+                explain(i, 'the editor rejected this connection (points must be at least 10 cm apart)');
+            }
+            lining.unselect_source_item();
+            if (i < ends.length - 1) start(end.point ? resolveEnd(lining, {id: lining.last_node_id}) : end, i);
+        }
+    }
+
+    function outlineAnchor(lining, end, from) {
+        const outline = lining.get_polygon(end.target);
+        let best;
+        outline.forEach((corner, i) => {
+            const side = LIB.l(corner, outline[(i + 1) % outline.length]);
+            const point = LIB.projection(from, side) || LIB.center(side.p1, side.p2);
+            const distance = LIB.distance(from, point);
+            if (!best || distance < best.distance) {
+                best = {distance, point, anchor: {i, d: +(LIB.distance(corner, point) / LIB.distance(side.p1, side.p2)).toFixed(4)}};
+            }
+        });
+        return best;
+    }
+
+    function remove(name, id) {
+        if (name === 'openings') {
+            const owners = Object.values(WALLS).filter(wall => wall.holes?.[id]);
+            if (!owners.length) throw new Error(`No opening "${id}".`);
+            for (const wall of owners) delete wall.holes[id];
+            return;
+        }
+        if (name === 'room_dividers') {
+            const room = Object.values(ROOMS2).find(room => room.delimiters[id]);
+            if (!room) throw new Error(`No divider "${id}".`);
+            room.removeDelimiter(id);
+            room.draw();
+            return;
+        }
+        if (name === 'ceiling_beams') {
+            const room = Object.values(ROOMS2).find(room => room.rigels[id]);
+            if (!room) throw new Error(`No decorative beam "${id}".`);
+            room.rigels[id].delete();
+            return;
+        }
+        if (name === 'rooms2') throw new Error('Rooms come from closed walls. Remove or move walls instead.');
+        const target = record(name, id);
+        if (LINES.includes(name)) target.deleteFull();
+        else if (name === 'walls' || name === 'pillars') target.remove();
+        else target.delete();
+    }
+
+    // ---- reading ----
+
+    define('get_overview', {
+        kind: 'read',
+        description: 'Start here. Returns the project revision, active sheet, all sheets, object counts, rooms, light groups and ceiling height. Coordinates and sizes in this editor are centimetres, x grows right and y grows down.',
+        run(args, bridge) {
+            const document = bridge.copy();
+            return {
+                revision: bridge.revisionOf(document), sheet: bridge.activeSheet(), ceiling_height: params.total_height,
+                sheets: [...new Map([...document_sheets()]).entries()].map(([id, title]) => ({id, title})),
+                counts: Object.fromEntries(collections.map(name => [name, Object.keys(document[name] || {}).length]).filter(([, count]) => count)),
+                rooms: Object.values(document.rooms2).map(room => describe('rooms2', room)),
+                ...(!Object.keys(document.rooms2).length && Object.keys(ROOMS1).length && {rooms_note: 'The plan has closed rooms. They get IDs when a sheet after demolition is opened: call show_sheet "create_walls", then get_overview.'}),
+                light_groups: Object.values(CABLES).map(group => ({id: group.id, number: group.control_number, color: group.color,
+                    keys: group.control_keys, members: group.items})),
+                saved: window.document.getElementById('local_project').textContent
+            };
+        }
+    });
+
+    function document_sheets() {
+        return [...document.querySelectorAll('#groups_navi .groups_navi_item[data-plan]')]
+            .map(tab => [tab.dataset.plan, tab.firstChild.textContent.trim()]);
+    }
+
+    define('list_objects', {
+        kind: 'read',
+        description: 'List objects of one collection in short form, with IDs, positions and types. Use get_objects for the full native records.',
+        input: {
+            collection,
+            name: text('Only objects with this catalog name or line type, e.g. "socket_group" or "wire_3_25".'),
+            room: text('Only items in this room ID.'),
+            limit: {type: 'integer', minimum: 1, maximum: 500, description: 'Default 100.'},
+            offset: {type: 'integer', minimum: 0}
+        },
+        required: ['collection'],
+        run({collection, name, room, limit = 100, offset = 0}, bridge) {
+            const document = bridge.copy();
+            const found = Object.values(document[collection] || {}).filter(value =>
+                (!name || value.name === name || value.type === name || value.socket_group?.some(post => post.name === name)) && (!room || value.id_room === room));
+            return {revision: bridge.revisionOf(document), total: found.length, objects: found.slice(offset, offset + limit).map(value => describe(collection, value))};
+        }
+    });
+
+    define('get_objects', {
+        kind: 'read',
+        description: 'Read complete native records, including every field that update_objects can change.',
+        input: {collection, ids: list(text('Object ID'), 'Object IDs', {maxItems: 50})},
+        required: ['collection', 'ids'],
+        run({collection, ids}, bridge) {
+            const document = bridge.copy();
+            return {revision: bridge.revisionOf(document), objects: ids.map(id => {
+                record(collection, id);
+                return document[collection][id];
+            })};
+        }
+    });
+
+    define('search_catalog', {
+        kind: 'read',
+        description: 'Find everything that can be put on the plan. Titles are in Russian ("розетка", "ламинат", "кабель"). "command" names the tool that takes the type.',
+        input: {
+            query: text('Part of the title or name. Omit to list a whole sheet.'),
+            sheet: text('Only types used on this sheet, e.g. "sockets", "light", "furniture".'),
+            kind: {enum: ['item', 'line', 'finish', 'opening', 'wall', 'pillar', 'beam', 'niche'], description: 'item = furniture, plumbing, devices; line = cables, pipes, light strips; finish = materials of floors, walls and ceilings.'},
+            limit: {type: 'integer', minimum: 1, maximum: 200, description: 'Default 40.'}
+        },
+        run({query = '', sheet, kind, limit = 40}) {
+            const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+            const lines = new Map(lineTools().map(({name, lining}) => [name, lining]));
+            const found = [...new Set([...Object.keys(global_tools), ...lines.keys()])].filter(kindOf).map(name => {
+                const tool = global_tools[name] || {};
+                const lining = lines.get(name), type = kindOf(name);
+                const sheets = lining?.plan ? [rename_plan(lining.plan) || lining.plan] : sheetsOf(tool);
+                return {name, title: lining?.tools_names?.[name] || tool.title || name, kind: type, command: COMMAND_OF[type], group: tool.group, sheets,
+                    ...(type === 'item' && {at_wall: tool.anchor === 'wall', width: tool.width, height: tool.height})};
+            }).filter(tool => (!kind || tool.kind === kind) && (!sheet || tool.sheets.includes(sheet)) &&
+                words.every(word => (tool.title + ' ' + tool.name).toLowerCase().includes(word)));
+            return {total: found.length, types: found.slice(0, limit)};
+        }
+    });
+
+    define('get_quantities', {
+        kind: 'read',
+        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls).',
+        run() {
+            manager_lining.project_update_length();
+            const items = {};
+            for (const {props} of Object.values(ITEMS)) {
+                for (const name of props.socket_group?.map(post => post.name) || [props.name]) {
+                    (items[name] ||= {name, title: toolTitle(name), count: 0}).count++;
+                }
+            }
+            const lines = {};
+            for (const name of LINES) {
+                if (name === 'cables' || name === 'freelines') continue;
+                for (const line of Object.values(storages()[name])) {
+                    const row = lines[name + ':' + line.type] ||= {collection: name, type: line.type, title: line.getLining().tools_names?.[line.type] || toolTitle(line.type), count: 0, length_on_plan_m: 0};
+                    row.count++;
+                    row.length_on_plan_m = round(row.length_on_plan_m + line.length);
+                    if (name === 'cables_socket') row.length_with_lifting_m = round((row.length_with_lifting_m || 0) + line.length_cables + line.length_lifting);
+                }
+            }
+            const {sockets, switches, frames} = window.getEquipmentSummary();
+            const finishes = Object.values(ROOMS2).map(room => ({room: room.id, name: roomName(room), ...finishesOf(room)})).filter(room => Object.keys(room).length > 2);
+            return {items: Object.values(items), lines: Object.values(lines), equipment: {sockets, switches, frames}, finishes};
+        }
+    });
+
+    // ---- what is on screen ----
+
+    define('show_sheet', {
+        kind: 'view',
+        description: 'Open a sheet in the editor, e.g. "light" or "cables".',
+        input: {sheet: text('Sheet ID from get_overview.')},
+        required: ['sheet'],
+        async run({sheet}, bridge) {
+            await bridge.showSheet(sheet);
+            return {sheet: bridge.activeSheet()};
+        }
+    });
+
+    define('get_image', {
+        kind: 'view',
+        description: 'Render the drawing as a PNG. Use it to check the result of an edit. The editor stays on the requested sheet.',
+        input: {
+            sheet: text('Sheet to render. Defaults to the open one.'),
+            region: object({x: {type: 'number'}, y: {type: 'number'}, width: {type: 'number', exclusiveMinimum: 0}, height: {type: 'number', exclusiveMinimum: 0}},
+                ['x', 'y', 'width', 'height'], 'Part of the plan in centimetres. Defaults to the whole plan.'),
+            pixels: {type: 'integer', minimum: 200, maximum: 2400, description: 'Longest side of the image. Default 1400.'}
+        },
+        async run({sheet, region, pixels = 1400}, bridge) {
+            if (sheet) await bridge.showSheet(sheet);
+            if (!region) {
+                const {center, width, height} = project.get('props');
+                if (!Number.isFinite(center?.x) || !Number.isFinite(width)) throw new Error('The plan has no walls yet. Pass a region to render an empty area.');
+                region = {x: center.x - width / 2 - 80, y: center.y - height / 2 - 80, width: width + 160, height: height + 160};
+            }
+            let png;
+            grid.hide();
+            try {
+                png = await svgAsPngUri(document.getElementById('main_svg'), {
+                    left: region.x, top: region.y, width: region.width, height: region.height, backgroundColor: '#ffffff',
+                    scale: pixels / Math.max(region.width, region.height) / (window.devicePixelRatio || 1)
+                });
+            } finally {
+                grid.show();
+            }
+            return {image: png.slice(png.indexOf(',') + 1), sheet: bridge.activeSheet(), region};
+        }
+    });
+
+    define('history', {
+        kind: 'view',
+        description: 'Undo or redo one step of the history shared with the user. Each agent edit is one step.',
+        input: {direction: {enum: ['undo', 'redo']}},
+        required: ['direction'],
+        async run({direction}, bridge) {
+            const delta = direction === 'undo' ? -1 : 1;
+            let from, to;
+            do {
+                from = JSON.parse(storage[copy_counter] || '{}');
+                to = JSON.parse(storage[copy_counter + delta] || '{}');
+                const button = document.querySelector('.footer_bar_tool.' + direction + '.available');
+                if (!button || !to.walls) throw new Error(`Nothing to ${direction}.`);
+                if (!Object.keys(to.walls).length) throw new Error('The editor cannot step back to a plan without walls. Use delete_objects.');
+                button.click();
+                await bridge.settled();
+                // Opening a sheet is a step of its own. Go on to the one that changed the drawing.
+            } while (from.plan !== to.plan && drawn(from) === drawn(to));
+            return {direction, sheet: bridge.activeSheet()};
+        }
+    });
+
+    // What the user has drawn, without the fields each sheet recalculates.
+    function drawn(state) {
+        return JSON.stringify(collections.map(name => Object.values(state[name] || {}).map(value => describe(name, value))));
+    }
+
+    // ---- building ----
+
+    const PARTITIONS = {wall_create_pgb: 'pgb', wall_create_blocks: 'blocks', wall_create_bricks: 'bricks', wall_create_gypsum: 'gypsum', wall_create_glass: 'glass', wall_create_bar: 'bar'};
+    define('add_walls', {
+        kind: 'edit',
+        description: 'Draw walls by their centre lines. Give touching walls the same end point to join them, or end a wall on the centre line of another one. Rooms appear once walls form a closed loop.',
+        input: {
+            walls: list(object({
+                p1: point('Start'), p2: point('End'), depth: number('Thickness. Default 10.', {minimum: 1, maximum: 200}),
+                height: number('Height. Defaults to the ceiling height.', {minimum: 10, maximum: 2000})
+            }, ['p1', 'p2']), 'Walls to add'),
+            stage: {enum: ['existing', 'new'], description: 'existing = original plan ("init", default), new = partition to be built ("create_walls").'},
+            type: {enum: ['wall', 'balcony', ...Object.keys(PARTITIONS)], description: 'balcony = balcony parapet, existing only. wall_create_* = material of a new partition, default wall_create_gypsum.'}
+        },
+        required: ['walls'],
+        sheet: ({stage}) => stage === 'new' ? 'create_walls' : 'init',
+        run({walls, stage, type}, bridge) {
+            const isNew = stage === 'new';
+            if (type && isNew !== type in PARTITIONS) throw new Error(`"${type}" does not match the stage. Materials need stage "new".`);
+            const document = bridge.copy();
+            const kind = {role: type === 'balcony' ? 'balcony' : 'wall', material: isNew ? PARTITIONS[type || 'wall_create_gypsum'] : 'none'};
+            const ids = walls.map(({p1, p2, depth = 10, height = params.total_height}) => {
+                if (LIB.distance(p1, p2) <= 3) throw new Error('A wall must be longer than 3 cm.');
+                const id = LIB.id();
+                document.walls[id] = {id, plan, ...kind, depth, height, p1, p2, holes: {}};
+                return id;
+            });
+            for (const id of ids) {
+                for (const other of Object.values(document.walls)) {
+                    if (other.id === id) continue;
+                    stopAtFace(document.walls[id], other);
+                    stopAtFace(other, document.walls[id]);
+                }
+            }
+            bridge.restore(document);
+            return {ids};
+        }
+    });
+
+    // The editor joins a T-junction at the face of the crossed wall. Move an end that lies inside it there.
+    function stopAtFace(wall, host) {
+        const length = LIB.distance(host.p1, host.p2);
+        const ux = (host.p2.x - host.p1.x) / length, uy = (host.p2.y - host.p1.y) / length;
+        for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
+            const p = wall[end], q = wall[other];
+            const side = r => (r.x - host.p1.x) * uy - (r.y - host.p1.y) * ux;
+            const along = (p.x - host.p1.x) * ux + (p.y - host.p1.y) * uy;
+            const from = side(p), slope = side(q) - from;
+            if (Math.abs(from) >= host.depth / 2 || along <= host.depth / 2 || along >= length - host.depth / 2 || Math.abs(side(q)) <= host.depth / 2) continue;
+            const t = (Math.sign(side(q)) * host.depth / 2 - from) / slope;
+            wall[end] = {x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y)};
+        }
+    }
+
+    // Catalog name → native type and the direction the editor gives it by default.
+    const OPENINGS = {
+        doorway: ['doorway', 'n'], door: ['single', 'r-l'], door_double: ['double', 'r'], door_coupe: ['door_coupe', 'r-l'],
+        door_coupe_double: ['door_coupe_double', 'r'], door_penal: ['door_penal', 'r'], door_penal_double: ['door_penal_double', 'r'],
+        door_roto: ['door_roto', 'r-l'], door_roto_double: ['door_roto_double', 'r'], door_book: ['door_book', 'r-l'],
+        door_book_double: ['door_book_double', 'r'], door_bellows: ['door_bellows', 'r-l'], door_glass: ['door_glass', 'r-l'],
+        door_garage: ['door_garage', 'r'], door_system_x2: ['door_system_x2', 'r-l'], door_system_x3: ['door_system_x3', 'r-l'],
+        door_system_x4: ['door_system_x4', 'r'], door_system_penal_x2: ['door_system_penal_x2', 'r-l'],
+        door_system_penal_x3: ['door_system_penal_x3', 'r-l'], door_system_penal_x4: ['door_system_penal_x4', 'r'],
+        window: ['window', 'r'], window_balcony: ['windoor', 'r-l'], french_window: ['french_window', 'r'],
+        french_window_coupe: ['french_window_coupe', 'r-l'], french_window_double: ['french_window_double', 'r'], ventilation_hole: ['ventHole']
+    };
+    // Sliding systems set their own place across the wall.
+    const CENTRED = /^(doorway|door_penal|door_system)/;
+
+    function newHole(name, wall, {distance, width, height, floor_height, opening}) {
+        const [type, direction] = OPENINGS[name];
+        const size = defs[type] || defs[name] || defs.door;
+        if (type === 'windoor' && opening && !opening.includes('-')) throw new Error('A balcony block opens one of: l-l, l-r, r-l, r-r.');
+        const hole = {id: LIB.id(), plan, type, p1d: distance};
+        if (type === 'ventHole') return {...hole, width: width || size.width, height: height || size.height};
+        hole.opening = opening || direction;
+        if (type === 'windoor') {
+            const door = size.door_width;
+            const total = width || size.window_width + door;
+            if (total < door + size.window.width_min) throw new Error(`A balcony block has to be at least ${door + size.window.width_min} cm wide.`);
+            return {...hole, group: 'windows', width: total, window_width: total - door, window_height: size.window_height, door_width: door,
+                door_height: height || size.door_height, floor_height: floor_height ?? size.floor_height, door_position: hole.opening.at(-1), depth: size.depth, slopes: size.slopes};
+        }
+        if (/window/.test(type)) return {...hole, group: 'windows', width: width || size.width, height: height || size.height, depth: size.depth,
+            floor_height: floor_height ?? size.floor_height, slopes: size.slopes};
+        return {...hole, group: 'doors', width: width || size.width || defs.door.width, height: height || (type === 'door_garage' && size.height) || defs.door.height, depth: defs.door.depth,
+            ...(!CENTRED.test(type) && {position: 'r', offset: wall.depth / 2 - defs.door.depth / 2})};
+    }
+
+    define('add_opening', {
+        kind: 'edit',
+        description: 'Put a door, doorway, window, balcony block or ventilation hole into a wall.',
+        input: {
+            wall: text('Wall ID'), type: {enum: Object.keys(OPENINGS)},
+            distance: number('Distance from p1 of the wall to the centre of the opening.', {minimum: 0}),
+            width: number('Defaults to the size the editor uses for this type.', {minimum: 10, maximum: 1000}),
+            height: number('Opening height.', {minimum: 10, maximum: 1000}),
+            floor_height: number('Window sill height.', {minimum: 0, maximum: 1000}),
+            opening: {enum: ['l', 'r', 'l-l', 'l-r', 'r-l', 'r-r'], description: 'Which way it opens. Single doors take two letters, double doors one.'}
+        },
+        required: ['wall', 'type', 'distance'],
+        sheet: ({wall}) => record('walls', wall).plan === 'c' ? 'create_walls' : 'init',
+        run({wall: wallId, type, ...options}, bridge) {
+            const wall = record('walls', wallId);
+            const hole = newHole(type, wall, options), document = bridge.copy();
+            const overlap = Object.values(wall.holes || {}).find(other => Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2);
+            if (overlap) throw new Error(`The opening overlaps "${overlap.id}".`);
+            placeHole(wall, hole);
+            (document.walls[wallId].holes ||= {})[hole.id] = hole;
+            bridge.restore(document);
+            if (!WALLS[wallId].holes[hole.id]) throw new Error('The editor rejected this opening.');
+            return {id: hole.id};
+        }
+    });
+
+    define('add_pillar', {
+        kind: 'edit',
+        sheet: ({type}) => type === 'gypsum_box' ? 'create_walls' : 'init',
+        description: 'Add a load-bearing column, or a plasterboard box that hides pipes.',
+        input: {
+            type: {enum: ['pillar', 'gypsum_box'], description: 'Default pillar.'}, point: point('Centre'),
+            width: number('Default 20, box 70', {minimum: 10, maximum: 2000}), height: number('Depth on the plan. Default 20', {minimum: 10, maximum: 600}), angle: number('Degrees')
+        },
+        required: ['point'],
+        run({type = 'pillar', point: pc, width = defs[type].width, height = defs[type].height, angle = 0}) {
+            const id = LIB.id();
+            PILLARS[id] = new Pillar({id, role: type === 'pillar' ? 'pillar' : 'gypsum', pc, width, height, angle});
+            return {id};
+        }
+    });
+
+    define('add_beam', {
+        kind: 'edit',
+        sheet: ({type}) => type === 'ceiling_rigel' ? 'ceiling' : 'init',
+        description: 'Add a beam: a structural one (rigel), or a decorative one on the finished ceiling of a room (ceiling_rigel).',
+        input: {
+            type: {enum: ['rigel', 'ceiling_rigel'], description: 'Default rigel.'}, p1: point('Start'), p2: point('End'),
+            width: number('Width on the plan. Default 30, decorative 10.', {minimum: 10, maximum: 100}), height: number('How far a rigel hangs down. Default 30.', {minimum: 10, maximum: 100})
+        },
+        required: ['p1', 'p2'],
+        run({type = 'rigel', p1, p2, width, height = defs.rigel.height}) {
+            const id = LIB.id();
+            if (type === 'rigel') {
+                RIGELS[id] = new Rigel({id, p1, p2, height, depth: width || defs.rigel.depth});
+                return {id};
+            }
+            const room = roomAt(LIB.center(p1, p2));
+            if (!room) throw new Error('A decorative beam has to lie inside a room.');
+            room.rigels[id] = new CeilingRigel({id, id_room: room.id, p1, p2, width: width || defs.ceiling_rigel.width});
+            return {id, room: room.id};
+        }
+    });
+
+    define('add_items', {
+        kind: 'edit',
+        description: 'Place catalog objects: furniture, plumbing, sockets, switches, lamps, boards, radiators. Objects with at_wall snap to the nearest room wall and turn by themselves. All items must belong to the same sheet. Combine sockets in one frame with "posts".',
+        input: {
+            items: list(object({
+                name: text('Name from search_catalog'), x: {type: 'number'}, y: {type: 'number'}, angle: number('Degrees, for free-standing objects.'),
+                width: number('Overrides the catalog size.', {exclusiveMinimum: 0}), height: number('Depth on the plan.', {exclusiveMinimum: 0}),
+                posts: list(text('Socket or switch name'), 'Further sockets or switches in the same frame, left to right.', {maxItems: 5}),
+                props: {type: 'object', description: 'Other native fields, as seen in get_objects.'}
+            }, ['name', 'x', 'y']), 'Objects to place'),
+            sheet: text('Sheet to place them on. Defaults to the first sheet of the catalog type.')
+        },
+        required: ['items'],
+        sheet({items, sheet}, bridge) {
+            const options = items.map(({name}) => {
+                if (!global_tools[name]) throw new Error(`Unknown object "${name}". Use search_catalog to find names.`);
+                return sheetsOf(global_tools[name]);
+            });
+            const fits = id => options.every(sheets => sheets.includes(id));
+            if (sheet) {
+                if (!fits(sheet)) throw new Error(`These objects are not available on "${sheet}".`);
+                return sheet;
+            }
+            if (fits(bridge.activeSheet())) return bridge.activeSheet();
+            const common = options[0].find(fits);
+            if (!common) throw new Error('These objects belong to different sheets. Add them in separate calls.');
+            return common;
+        },
+        run({items}) {
+            return {ids: items.map(({posts = [], ...entry}) => {
+                const id = createItem(entry);
+                if (!posts.length) return id;
+                const item = ITEMS[id];
+                if (item.props.name !== 'socket_group') throw new Error(`"${entry.name}" cannot share a frame.`);
+                if (posts.length + 1 > socketsGroup.max_count) throw new Error(`A frame holds at most ${socketsGroup.max_count} posts.`);
+                for (const name of posts) {
+                    if (!socketsGroup.is_allow(name)) throw new Error(`"${name}" cannot be placed in a frame.`);
+                    item.props.socket_group.push({name, id: LIB.id()});
+                    item.props.plan[socketsGroup.types[name].plan] = 1;
+                }
+                item.erase();
+                item.removeImages();
+                ITEMS[id] = new Item(item.props);
+                return id;
+            })};
+        }
+    });
+
+    define('connect', {
+        kind: 'edit',
+        description: 'Draw a cable, pipe, duct or light strip through a path. A path entry is an existing object ({id}), or a free point ({x, y}) where the line bends. Use type "cable" to assign a lamp to a switch: path = [switch post, lamp]. A power cable from a board to a socket: type "wire_3_25", path = [board, bends…, socket post].',
+        input: {
+            type: text('Line type from search_catalog, kind "line".'),
+            path: list({anyOf: [
+                object({id: text('Object ID. For sockets and switches use the post ID from list_objects ("item|s|post").'), node: text('Node of a light strip')}, ['id']),
+                point('Free point')
+            ]}, 'Two or more ends and bends', {minItems: 2})
+        },
+        required: ['type', 'path'],
+        sheet({type}, bridge) {
+            const lining = lineTools().find(tool => tool.name === type)?.lining;
+            if (!lining) throw new Error(`Unknown line type "${type}". Use search_catalog with kind "line".`);
+            return lining.plan ? rename_plan(lining.plan) || lining.plan : bridge.activeSheet();
+        },
+        run({type, path}, bridge, notices) {
+            drawLine(type, path, notices);
+        }
+    });
+
+    define('add_note', {
+        kind: 'edit',
+        description: 'Add a text comment or a dimension line to the open sheet.',
+        input: {text: text('Comment text'), point: point('Where the comment points to'), from: point('Start of the dimension line'), to: point('End of the dimension line')},
+        run({text: value, point: p, from, to}) {
+            if (value && p) {
+                const comment = new Comment({p, pc: {x: p.x + 40, y: p.y - 40}, text: value, label: 'free', plan, plan_, prs: {}});
+                COMMENTS[comment.id] = comment;
+                comment.draw();
+                return {id: comment.id};
+            }
+            if (from && to) {
+                const ruler = new Ruler({p1: from, p2: to, plan, plan_});
+                RULERS.push(ruler);
+                return {id: ruler.id};
+            }
+            throw new Error('Pass text and point for a comment, or from and to for a dimension line.');
+        }
+    });
+
+    // ---- changing ----
+
+    define('update_objects', {
+        kind: 'edit',
+        description: 'Change fields of existing objects of any collection with a JSON merge patch: given fields replace, null removes. Read the records with get_objects first. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc".',
+        input: {
+            collection,
+            changes: list(object({id: text('Object ID'), set: {type: 'object', description: 'Merge patch for the native record'}}, ['id', 'set']), 'Changes, applied together')
+        },
+        required: ['collection', 'changes'],
+        run({collection, changes}, bridge) {
+            const document = bridge.copy();
+            for (const {id, set} of changes) {
+                record(collection, id);
+                if ('id' in set) throw new Error('IDs cannot be changed.');
+                const value = document[collection][id] = merge(document[collection][id], set);
+                for (const hole of Object.values(value.holes || {})) if (set.holes?.[hole.id]) placeHole(value, hole);
+            }
+            bridge.restore(document);
+            const lost = changes.filter(({id}) => !storages()[collection][id]).map(({id}) => id);
+            if (lost.length) throw new Error(`The editor rejected the new values of ${lost.join(', ')}.`);
+        }
+    });
+
+    // Stored end points of an opening have to agree with its distance and width.
+    function placeHole(wall, hole) {
+        const length = LIB.distance(wall.p1, wall.p2);
+        if (hole.p1d - hole.width / 2 < 0 || hole.p1d + hole.width / 2 > length) throw new Error(`Opening "${hole.id}" does not fit into its ${round(length)} cm wall.`);
+        const at = distance => ({x: wall.p1.x + (wall.p2.x - wall.p1.x) * distance / length, y: wall.p1.y + (wall.p2.y - wall.p1.y) * distance / length});
+        Object.assign(hole, {pc: at(hole.p1d), p1: at(hole.p1d - hole.width / 2), p2: at(hole.p1d + hole.width / 2)});
+    }
+
+    define('delete_objects', {
+        kind: 'edit',
+        destructive: true,
+        description: 'Delete objects. Lines attached to a deleted item and items mounted on a deleted wall go with it. The reply lists everything removed.',
+        input: {
+            collection: {enum: ['openings', 'room_dividers', 'ceiling_beams', ...collections.filter(name => name !== 'rooms2')], description: 'openings = doors and windows, room_dividers = lines of divide_room, ceiling_beams = ceiling_rigel of add_beam.'},
+            ids: list(text('Object ID'), 'IDs to delete')
+        },
+        required: ['collection', 'ids'],
+        run({collection, ids}) {
+            for (const id of ids) remove(collection, id);
+        }
+    });
+
+    define('set_room', {
+        kind: 'edit',
+        sheet: 'rooms',
+        description: 'Name a room.',
+        input: {room: text('Room ID'), name: text('New name'), zone: text('Zone ID, when the room is divided.')},
+        required: ['room', 'name'],
+        run({room: id, name, zone: zoneId}) {
+            const room = record('rooms2', id);
+            const zone = zoneId ? room.zones.find(zone => zone.id === zoneId) : room.zones[0];
+            if (!zone) throw new Error('This room has no such zone.');
+            zone.name = name;
+            room.drawZoneLegends();
+        }
+    });
+
+    // ---- finishes ----
+
+    // Where a room keeps the finish of its floor and ceiling regions on each sheet.
+    const REGIONS = {
+        rooms: {list: 'zones'}, floor: {list: 'floors', field: 'cover'}, hydroisolation: {list: 'hydroisolations', field: 'cover'},
+        ceiling: {list: 'ceilings', field: 'material'}, shtukaturka: {list: 'plasters_ceilings', field: 'type'}, styazhka: {list: 'caps', field: 'type'}
+    };
+    const FINISH_SHEETS = ['floor', 'walls', 'ceiling', 'hydroisolation', 'isolation', 'shtukaturka', 'styazhka', 'warm_floor'];
+    const wallFinish = name => ['wall_elements', 'molding'].includes(global_tools[name]?.group);
+    const wallLining = sheet => manager_lining.get_all_decor_lining().find(lining => lining.plan === rename_plan(sheet));
+
+    function finishesOf(room) {
+        const found = {};
+        for (const [sheet, {list, field}] of Object.entries(REGIONS)) {
+            if (!field) continue;
+            const regions = (room[list] || []).filter(region => region.exist);
+            if (regions.length) found[sheet] = regions.map(region => ({at: position(get_point_in_polygon(region.polygon, {w: 10, h: 10})), type: region[field] || (region.finish ? 'cap_finish' : undefined), area_m2: LIB.polygonArea(region.polygon), width: region.width || undefined, height: region.height || region.level || undefined}));
+        }
+        for (const lining of manager_lining.get_all_decor_lining()) {
+            const faces = (room[lining.name_object_decor] || []).flatMap(face => face.exist ? Object.values(face.parts || {}) : []);
+            const lengths = {};
+            for (const part of faces) if (part.line) lengths[part.type] = round((lengths[part.type] || 0) + LIB.distance(part.line.p1, part.line.p2) / 100);
+            const sheet = rename_plan(lining.plan) || lining.plan;
+            if (faces.length) found[sheet === 'ceiling' || sheet === 'floor' ? sheet + '_molding_m' : sheet + '_faces_m'] = lengths;
+        }
+        return Object.keys(found).length ? found : undefined;
+    }
+
+    // Faces of the walls of a room as the open sheet sees them, optionally only those of given walls.
+    function wallFaces(room, lining, walls) {
+        const faces = (room.demolines || []).map((face, index) => ({face, index}))
+            .filter(({face, index}) => room[lining.name_object_decor]?.[index] && !in_array(face.material, lining.skip_materials) && LIB.lineLength(face) >= max_length_wall_decor);
+        if (!walls) return faces;
+        const chosen = walls.flatMap(id => {
+            const wall = record('walls', id), from = wall.p1, to = wall.p2;
+            const own = faces.filter(({face}) => Math.abs(Math.sin((LIB.lineAngle(face) - LIB.lineAngle(LIB.l(from, to))) * Math.PI / 180)) < 0.05 &&
+                LIB.projection(LIB.center(face.p1, face.p2), LIB.l(from, to)) &&
+                LIB.distance(LIB.center(face.p1, face.p2), LIB.projection(LIB.center(face.p1, face.p2), LIB.l(from, to))) <= wall.depth / 2 + 5);
+            if (!own.length) throw new Error(`Wall "${id}" has no face in this room.`);
+            return own;
+        });
+        return [...new Set(chosen)];
+    }
+
+    function clearFace(room, lining, index) {
+        const faces = room[lining.name_object_decor];
+        if (!faces[index].exist) return false;
+        for (const part of Object.values(faces[index].parts || {})) part.delete(false);
+        faces[index] = {exist: false};
+        return true;
+    }
+
+    // Regions without a finish have no lasting ID, so a region is chosen by a point inside it.
+    function regionsOf(room, sheet, at) {
+        const regions = room[REGIONS[sheet].list].filter(region => region.polygon && (!at || LIB.isPointOverPolygon(at, region.polygon)));
+        if (!regions.length) throw new Error('The point is not inside this room.');
+        return regions;
+    }
+
+    define('set_finish', {
+        kind: 'edit',
+        description: 'Finish a room: floor covering, screed, waterproofing, wall covering, plaster, insulation, ceiling, skirting or moulding. "type" is a search_catalog name of kind "finish" and decides the sheet. Replaces the finish that is there.',
+        input: {
+            room: text('Room ID from get_overview'), type: text('Finish name, e.g. "laminate", "paint_wall", "stretch_ceiling"'),
+            walls: list(text('Wall ID'), 'For finishes of walls: only the faces of these walls. Default: the whole room.'),
+            at: point('For floors and ceilings of a divided room: a point inside the region to finish. Default: all regions.'),
+            width: number('Tile or board width.', {exclusiveMinimum: 0}), height: number('Tile or board length, thickness of a screed, drop of a ceiling.', {exclusiveMinimum: 0})
+        },
+        required: ['room', 'type'],
+        sheet({type}) {
+            if (!global_tools[type] || kindOf(type) !== 'finish') throw new Error(`"${type}" is not a finish. Use search_catalog with kind "finish".`);
+            return sheetsOf(global_tools[type])[0];
+        },
+        run({room: id, type, walls, at, width, height}, bridge) {
+            const room = record('rooms2', id), settings = global_tools[type], sheet = bridge.activeSheet();
+            if (wallFinish(type)) {
+                if (at) throw new Error(`"${type}" goes on walls. Use "walls" instead of "at".`);
+                const lining = wallLining(sheet);
+                const faces = wallFaces(room, lining, walls);
+                if (!faces.length) throw new Error('This room has no walls that can take this finish.');
+                window.tool = type;
+                window.tool_group = settings.group;
+                for (const {face, index} of faces) {
+                    clearFace(room, lining, index);
+                    lining.create_line(face.p1, face.p2, face, id, 1, index, settings.stroke_color, 'full');
+                }
+                const done = faces.filter(({index}) => room[lining.name_object_decor][index].exist).length;
+                if (!done) throw new Error('The editor rejected this finish.');
+                return {walls_finished: done};
+            }
+            if (walls) throw new Error(`"${type}" covers a floor or a ceiling. Leave "walls" out.`);
+            const regions = regionsOf(room, sheet, at);
+            for (const region of regions) {
+                region.exist = true;
+                if (sheet === 'styazhka') {
+                    if (type === 'cap_finish') region.finish = 1;
+                    else Object.assign(region, {type, height: height || region.height || 8});
+                } else if (sheet === 'ceiling') {
+                    setCeiling(region, type, settings, {width, height});
+                } else {
+                    region[REGIONS[sheet].field] = type;
+                    if (sheet === 'floor') Object.assign(region, {type_laying: settings.type_laying, width: width || settings.width || region.width, height: height || settings.height || region.height});
+                }
+            }
+            room.draw();
+            return {regions_finished: regions.length};
+        }
+    });
+
+    function setCeiling(ceiling, type, settings, {width, height}) {
+        if (ceiling.is_class && ceiling.material === 'armstrong_ceiling') ceiling.deleteItems();
+        for (const key of ['offset', 'radius', 'material2', 'anchor', 'angle', 'custom_angle', 'type_laying']) delete ceiling[key];
+        if (type === 'complex_ceiling') {
+            if (LIB.polygonArea(ceiling.polygon) < 4) throw new Error('A two-level ceiling needs a region of at least 4 m². Beams divide a ceiling into regions; choose a larger one with "at".');
+            Object.assign(ceiling, {complex: true, ...defs.complex_ceiling, level: 15, level2: 7.5, material: 'gypsum_ceiling', material2: 'stretch_ceiling', type: 'closed'});
+            return;
+        }
+        const flat = ['paint_ceiling', 'whitewash_ceiling'].includes(type);
+        Object.assign(ceiling, {complex: false, material: type, level: flat ? 0 : height || ceiling.level || 7.5});
+        if (type === 'armstrong_ceiling') Object.assign(ceiling, {width: width || settings.width, height: settings.height, type_laying: settings.type_laying});
+        if (!['stretch_ceiling', 'stretch_ceiling_tissue', 'gypsum_ceiling'].includes(type)) ceiling.profile = 'standard';
+        if (flat) {
+            for (const niche of ceiling.niches || []) COMMENTS[niche.comment_id]?.delete();
+            ceiling.niches = [];
+        }
+    }
+
+    define('remove_finish', {
+        kind: 'edit',
+        destructive: true,
+        description: 'Remove the finish of a room on one sheet: everything, only given walls, or only one region.',
+        input: {
+            room: text('Room ID'), sheet: {enum: FINISH_SHEETS, description: 'shtukaturka = plaster, styazhka = screed, isolation = wall insulation.'},
+            walls: list(text('Wall ID'), 'Only the faces of these walls.'), at: point('Only the floor or ceiling region with this point.')
+        },
+        required: ['room', 'sheet'],
+        sheet: ({sheet}) => sheet,
+        run({room: id, sheet, walls, at}) {
+            const room = record('rooms2', id), lining = wallLining(sheet);
+            let removed = 0;
+            if (lining && !at) {
+                for (const {index} of wallFaces(room, lining, walls)) {
+                    if (clearFace(room, lining, index)) removed++;
+                }
+            }
+            if (REGIONS[sheet] && !walls) {
+                for (const item of regionsOf(room, sheet, at)) {
+                    if (!item.exist) continue;
+                    item.delete();
+                    removed++;
+                }
+            }
+            if (!removed) throw new Error('There is no such finish in this room.');
+            room.draw();
+            return {removed};
+        }
+    });
+
+    define('divide_room', {
+        kind: 'edit',
+        description: 'Divide a room into regions with a line from wall to wall: named zones on "rooms", or areas with different finishes on the other sheets.',
+        input: {
+            room: text('Room ID'), sheet: {enum: Object.keys(REGIONS).filter(name => name !== 'shtukaturka')},
+            path: list(point('Point'), 'Both ends are moved to the nearest wall.', {minItems: 2})
+        },
+        required: ['room', 'sheet', 'path'],
+        sheet: ({sheet}) => sheet === 'rooms' ? 'create_walls' : sheet,
+        run({room: id, sheet, path}) {
+            const room = record('rooms2', id);
+            const toWall = p => {
+                const near = room.edges.map(edge => LIB.projection(p, edge)).filter(Boolean).sort((a, b) => LIB.distance(p, a) - LIB.distance(p, b))[0];
+                if (!near || LIB.distance(p, near) > 60) throw new Error(`(${p.x}, ${p.y}) is not within 60 cm of a wall of this room.`);
+                return near;
+            };
+            const points = [toWall(path[0]), ...path.slice(1, -1), toWall(path.at(-1))];
+            if (points.slice(1, -1).some(p => !LIB.isPointOverPolygon(p, room.polygon))) throw new Error('The line has to stay inside the room.');
+            const before = room[REGIONS[sheet].list].length;
+            const delimiter = new ZoneDelimiter({type: sheet === 'rooms' ? 'zone' : rename_plan(sheet) || sheet, plan, id_room: id, points});
+            room.delimiters[delimiter.id] = delimiter;
+            delimiter.draw({bind: 1});
+            room.draw();
+            room.drawZoneLegends();
+            const regions = room[REGIONS[sheet].list];
+            if (regions.length <= before) throw new Error('The line does not divide the room.');
+            return {id: delimiter.id, regions: regions.map(region => ({at: position(get_point_in_polygon(region.polygon, {w: 10, h: 10})), points: region.polygon.map(position)}))};
+        }
+    });
+
+    define('add_ceiling_niche', {
+        kind: 'edit',
+        sheet: 'ceiling',
+        description: 'Leave a curtain niche in the suspended ceiling along a wall.',
+        input: {room: text('Room ID'), wall: text('Wall ID')},
+        required: ['room', 'wall'],
+        run({room: id, wall: wallId}) {
+            const room = record('rooms2', id), wall = record('walls', wallId);
+            for (const ceiling of room.ceilings) {
+                if (!ceiling.exist) throw new Error('Choose the ceiling with set_finish first.');
+                if (['paint_ceiling', 'whitewash_ceiling'].includes(ceiling.material)) throw new Error('A painted or whitewashed ceiling cannot have a niche.');
+                const index = ceiling.edges.findIndex(edge => [edge.s || edge.p1, edge.e || edge.p2].every(p => {
+                    const near = LIB.projection(p, LIB.line(wall.p1, wall.p2, 20, 20));
+                    return near && LIB.distance(p, near) <= wall.depth / 2 + 1;
+                }));
+                if (index < 0) continue;
+                const niche = {exist: true, id: LIB.id(), temp: false};
+                ceiling.niches[index] = niche;
+                room.draw();
+                room.restoreAfterChangeNisha(ceiling);
+                return {id: niche.id};
+            }
+            throw new Error('This wall does not border the ceiling of the room.');
+        }
+    });
+
+    define('demolish', {
+        kind: 'edit',
+        sheet: 'break_walls',
+        description: 'Mark parts of the original plan for demolition: whole walls, a section of a wall, openings, old radiators and boards. They stay on "init" and disappear from later sheets.',
+        input: {
+            walls: list(text('Wall ID'), 'Whole walls'),
+            section: object({wall: text('Wall ID'), from: number('Distance from p1', {minimum: 0}), to: number('Distance from p1', {minimum: 0})}, ['wall', 'from', 'to'], 'Section of one wall'),
+            openings: list(text('Door or window ID'), 'Openings to take out'),
+            items: list(text('Item ID'), 'Items of type radiator_old or electric_shield_old'),
+            undo: {type: 'boolean', description: 'Keep these objects after all.'}
+        },
+        run({walls = [], section, openings = [], items = [], undo = false}, bridge) {
+            if (!walls.length && !section && !openings.length && !items.length) throw new Error('Name at least one object.');
+            const document = bridge.copy(), flag = undo ? 0 : 1;
+            for (const id of walls) {
+                const wall = record('walls', id);
+                if (wall.plan !== 'a') throw new Error(`"${id}" is a new partition. Use delete_objects.`);
+                if (wall.role === 'balcony') throw new Error('A balcony parapet cannot be demolished.');
+                const target = document.walls[id];
+                Object.assign(target, {demount: flag, sectors: {}});
+                for (const hole of Object.values(target.holes || {})) delete hole.demount;
+            }
+            if (section) {
+                const wall = record('walls', section.wall), length = LIB.distance(wall.p1, wall.p2);
+                if (wall.plan !== 'a' || wall.demount) throw new Error('Choose an original wall that stays otherwise.');
+                if (section.to - section.from < 1 || section.to > length) throw new Error(`The section has to lie within 0 and ${round(length)}.`);
+                const sectors = document.walls[section.wall].sectors ||= {};
+                const p1d = (section.from + section.to) / 2, width = section.to - section.from;
+                for (const other of Object.values(sectors)) {
+                    const overlaps = Math.abs(other.p1d - p1d) < (other.width + width) / 2;
+                    if (overlaps && !undo) throw new Error('A part of this section is already marked.');
+                    if (overlaps) delete sectors[other.id];
+                }
+                if (!undo) {
+                    const id = LIB.id();
+                    sectors[id] = {id, p1d, width};
+                }
+            }
+            for (const id of openings) {
+                const wall = Object.values(document.walls).find(wall => wall.holes?.[id]);
+                if (!wall) throw new Error(`No opening "${id}".`);
+                wall.holes[id].demount = flag;
+            }
+            for (const id of items) {
+                if (!['radiator_old', 'electric_shield_old'].includes(record('items', id).props.name)) throw new Error(`"${id}" cannot be demolished. Use delete_objects.`);
+                document.items[id].demount = flag;
+            }
+            bridge.restore(document);
+        }
+    });
+
+    define('set_light_group', {
+        kind: 'edit',
+        sheet: 'light_connections',
+        description: 'Change the colour of a light group or the switch key that controls it. If the key is taken, the two groups swap keys. Create groups with connect, type "cable".',
+        input: {
+            group: text('Group ID from get_overview'), color: {type: 'string', pattern: '^#[0-9a-fA-F]{6}$'},
+            switch: text('Switch post ID from the "keys" of the group'), key: {type: 'integer', minimum: 1, maximum: 3}
+        },
+        required: ['group'],
+        run({group: id, color, switch: switchId, key}) {
+            const group = record('cables', id);
+            if (color) group.setCustomColor(color);
+            if (switchId || key) {
+                const keys = cabling.switches_list[socketsGroup.getSocketById(switchId)?.name];
+                if (!key || !(switchId in group.control_keys)) throw new Error('Pass both key and a switch from the "keys" of this group.');
+                if (key > keys) throw new Error(`This switch has only ${keys} keys.`);
+                lightingControls.assignKey(group, switchId, key);
+            }
+        }
+    });
+
+    define('set_ceiling_height', {
+        kind: 'edit',
+        description: 'Set the ceiling height of the whole plan.',
+        input: {height: number('Centimetres', {minimum: 50, maximum: 999})},
+        required: ['height'],
+        run({height}) {
+            project.setHeigth(height);
+        }
+    });
+
+    // ---- whole project, used by the file tools of the MCP server ----
+
+    define('read_document', {
+        kind: 'read', internal: true, description: 'Complete native document.',
+        run(args, bridge) {
+            const plan = bridge.copy();
+            return {revision: bridge.revisionOf(plan), document: {plan, visual: ''}};
+        }
+    });
+
+    define('replace_document', {
+        kind: 'edit', internal: true, description: 'Replace the whole project.',
+        input: {document: {type: 'object'}},
+        required: ['document'],
+        sheet: 'init',
+        // The server keeps the replaced project in its history directory.
+        committed: () => project.save(false, true, '', {parent_id: 1, visual_data: ''}),
+        run({document: file}, bridge) {
+            const plan = upgradePlannerPlan(file.plan ?? file);
+            bridge.restore(plan);
+            const lost = collections.filter(name => name !== 'rooms2').flatMap(name => Object.keys(plan[name] || {})
+                .filter(id => !storages()[name][plan[name][id].id ?? id]).map(id => name + '/' + id));
+            return lost.length ? {rejected_by_editor: lost} : {};
+        }
+    });
+
+    return {collections, get: name => commands.get(name), all: () => [...commands.values()]};
+})();
+if (typeof module !== 'undefined') module.exports = agentCommands;

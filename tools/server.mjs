@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { extname, join, resolve, sep } from 'node:path';
+import { createAgentRelay } from './agent-relay.mjs';
 
 const PORT = Number(process.env.RPLANNER_PORT ?? 4319);
 const HOME_DIR = process.env.HOME;
@@ -100,6 +101,7 @@ async function readBody(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+const agentRelay = createAgentRelay({ send, readBody });
 
 const server = createServer(async (req, res) => {
   const isHead = req.method === 'HEAD';
@@ -112,6 +114,8 @@ const server = createServer(async (req, res) => {
 
     const url = new URL(req.url || '/', `http://${req.headers.host || `127.0.0.1:${actualPort}`}`);
     const pathname = url.pathname;
+
+    if (await agentRelay(req, res, url)) return;
 
     if ((req.method === 'GET' || isHead) && pathname === '/api/health') {
       return send(res, 200, {
@@ -273,6 +277,7 @@ server.listen(PORT, '127.0.0.1', () => {
 
 const shutdown = () => {
   server.close(() => process.exit(0));
+  server.closeAllConnections(); // Editor tabs keep an event stream open.
 };
 process.once('SIGINT', shutdown);
 process.once('SIGTERM', shutdown);

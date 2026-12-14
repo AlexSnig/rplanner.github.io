@@ -160,7 +160,14 @@ const lightingControls = (() => {
         overlay.replaceChildren(fragment);
     }
 
-    function keySelectors(group, groups) {
+    // Two groups on one switch trade places when the requested key is taken.
+    function assignKey(group, switchId, key) {
+        const other = Object.values(CABLES).find(g => g !== group && g.control_keys[switchId] === key);
+        if (other) other.control_keys[switchId] = group.control_keys[switchId];
+        group.control_keys[switchId] = key;
+    }
+
+    function keySelectors(group) {
         const container = document.getElementById('light_control_keys');
         container.replaceChildren();
         if (!group) return;
@@ -175,10 +182,7 @@ const lightingControls = (() => {
             for (let i = 1; i <= count; i++) select.add(new Option(String(i), String(i)));
             select.value = key;
             select.onchange = () => {
-                const next = Number(select.value);
-                const other = groups.find(g => g.control_keys[id] === next);
-                if (other) other.control_keys[id] = key;
-                group.control_keys[id] = next;
+                assignKey(group, id, Number(select.value));
                 project.localSave();
             };
             label.append(select);
@@ -222,7 +226,7 @@ const lightingControls = (() => {
         const status = document.getElementById('light_control_status');
         if (status.textContent !== message) status.textContent = message;
         const chosen = focused.length === 1 ? focused[0] : null;
-        keySelectors(chosen, groups);
+        keySelectors(chosen);
         document.getElementById('light_control_color_row').hidden = !chosen;
         if (chosen) {
             const picker = document.getElementById('light_control_color');
@@ -344,5 +348,5 @@ const lightingControls = (() => {
             schedule();
         });
     });
-    return {prepareGroups, schedule, acceptsFixture, colorFor, switchColor, stripColor};
+    return {prepareGroups, assignKey, schedule, acceptsFixture, colorFor, switchColor, stripColor};
 })();
