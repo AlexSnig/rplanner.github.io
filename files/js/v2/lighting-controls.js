@@ -15,13 +15,13 @@ const lightingControls = (() => {
 
     function switchColor(socket, fallback) {
         if (!socket?.cables?.length) return fallback;
-        if (socket.cables.length === 1) return get_cable(socket.cables[0])?.color || fallback;
+        if (socket.cables.length === 1) return CABLES[socket.cables[0]]?.color || fallback;
         return '#374651'; // Each key has its own colored label.
     }
 
     function stripColor(strip) {
         if (plan !== 'light_connections') return strip.color;
-        const group = strip.props.cable_id && get_cable(strip.props.cable_id);
+        const group = strip.props.cable_id && CABLES[strip.props.cable_id];
         if (group) return group.color;
         return strip.props.name === 'line_light' ? '#efe186' : '#5e88e3';
     }
@@ -94,12 +94,15 @@ const lightingControls = (() => {
             const active = focused.has(group);
             group.IMAGE.node.classList.toggle('control_focused', active);
             group.IMAGE.node.classList.toggle('control_muted', filtering && !active);
-            for (const edge of group.lines) {
-                for (const [id, point] of [[edge.startId, edge.line.s], [edge.endId, edge.line.e]]) {
-                    if (!Number.isFinite(point?.x) || !Number.isFinite(point.y)) continue;
-                    if (!members.has(id)) members.set(id, {point, groups: new Set()});
-                    members.get(id).groups.add(group);
-                }
+            for (const vertex of group.vertexes) {
+                const {id} = vertex;
+                const item = group.getItem(id);
+                if (!item) continue;
+                const node = Object.values(vertex.sc || {})[0];
+                const point = group.getPoint(item, id, node);
+                if (!Number.isFinite(point?.x) || !Number.isFinite(point.y)) continue;
+                if (!members.has(id)) members.set(id, {point, groups: new Set()});
+                members.get(id).groups.add(group);
             }
         }
         const fragment = document.createDocumentFragment();
@@ -157,6 +160,32 @@ const lightingControls = (() => {
         overlay.replaceChildren(fragment);
     }
 
+    function keySelectors(group, groups) {
+        const container = document.getElementById('light_control_keys');
+        container.replaceChildren();
+        if (!group) return;
+        for (const [id, key] of Object.entries(group.control_keys)) {
+            const socket = socketsGroup.getSocketById(id);
+            const count = socket && cabling.switches_list[socket.name];
+            if (!count) continue;
+            const label = document.createElement('label');
+            const select = document.createElement('select');
+            label.textContent = group.switches.length > 1 ?
+                'Выключатель ' + (group.switches.indexOf(id) + 1) : 'Клавиша';
+            for (let i = 1; i <= count; i++) select.add(new Option(String(i), String(i)));
+            select.value = key;
+            select.onchange = () => {
+                const next = Number(select.value);
+                const other = groups.find(g => g.control_keys[id] === next);
+                if (other) other.control_keys[id] = key;
+                group.control_keys[id] = next;
+                project.localSave();
+            };
+            label.append(select);
+            container.append(label);
+        }
+    }
+
     function updatePanel(groups, focused) {
         const select = document.getElementById('light_control_group');
         const choices = [['', 'Все группы']];
@@ -193,6 +222,7 @@ const lightingControls = (() => {
         const status = document.getElementById('light_control_status');
         if (status.textContent !== message) status.textContent = message;
         const chosen = focused.length === 1 ? focused[0] : null;
+        keySelectors(chosen, groups);
         document.getElementById('light_control_color_row').hidden = !chosen;
         if (chosen) {
             const picker = document.getElementById('light_control_color');
@@ -202,7 +232,7 @@ const lightingControls = (() => {
             'Добавить светильник в Г' + chosen.control_number : 'Привязать освещение';
         document.getElementById('light_binding_instruction').textContent = cabling.binding_group ?
             'Нажмите на светильник, который нужно добавить в эту группу.' :
-            'Протяните связь от выключателя к светильнику. Для управления из нескольких мест привяжите каждый выключатель к тому же светильнику. Новая группа занимает свободную клавишу.';
+            'Нажмите на выключатель, затем на светильник. Для управления из нескольких мест привяжите каждый выключатель к тому же светильнику. Новая группа занимает свободную клавишу.';
     }
 
     function render() {
@@ -214,8 +244,7 @@ const lightingControls = (() => {
             selectedMember = null;
             return;
         }
-        const groups = cables.db;
-        prepareGroups(groups);
+        const groups = Object.values(CABLES);
         const ordered = groups.slice().sort((a, b) => a.control_number - b.control_number);
         if (selectedGroup && !groups.some(g => g.id === selectedGroup)) selectedGroup = '';
         if (selectedMember && !(selectedMember.isSwitch ? socketsGroup.getSocketById(selectedMember.id) : cabling.get_item(selectedMember.id))) selectedMember = null;
@@ -256,9 +285,9 @@ const lightingControls = (() => {
             return;
         }
         // A connection's hit area can cover the symbol at either end.
-        const hitZones = new Map(items.db.map(item => [item.click_zone.node, item]));
-        for (const strips of [led_strips.db, line_strips.db, stripes_light.db]) {
-            for (const strip of strips) hitZones.set(strip.IMAGE.node, strip);
+        const hitZones = new Map(Object.values(ITEMS).map(item => [item.click_zone.node, item]));
+        for (const strips of [LED_STRIPS, LINE_STRIPS, STRIPES_LIGHT]) {
+            for (const strip of Object.values(strips)) hitZones.set(strip.IMAGE.node, strip);
         }
         for (const node of document.elementsFromPoint(event.clientX, event.clientY)) {
             if (node.id === 'main_svg') break;
@@ -268,20 +297,18 @@ const lightingControls = (() => {
     }
 
     function startBinding() {
-        const group = cables.db.find(g => g.id === document.getElementById('light_control_group').value);
+        const group = CABLES[document.getElementById('light_control_group').value];
         tool_deactivate();
         $('#plannertool_cable').trigger('click');
         selectedMember = null;
         selectedGroup = group ? group.id : '';
         if (group) {
             // Continue from a fixture so the native tool retains the group and its switch key.
-            const edge = group.lines.find(e => group.hasLamp(e.startId) || group.hasLamp(e.endId));
-            if (edge) {
-                const atStart = group.hasLamp(edge.startId);
-                const id = atStart ? edge.startId : edge.endId;
+            const vertex = group.vertexes.find(v => group.hasLamp(v.id));
+            if (vertex) {
+                const id = vertex.id;
                 const fixture = group.getItem(id);
-                const ends = group.getPosition(edge.startId, edge.endId);
-                const stripNode = (atStart ? ends.s : ends.e) || fixture.vertexes?.[0]?.id;
+                const stripNode = Object.values(vertex.sc || {})[0] || fixture.vertexes?.[0]?.id;
                 cabling.mousedown(fixture, id, stripNode);
                 if (cabling.source_id === id) cabling.binding_group = group.id;
             }
@@ -299,14 +326,14 @@ const lightingControls = (() => {
 
     $(function() {
         $(document).on('click', '#main_svg', inspectDrawing);
-        $('#show_light_controls').on('click', () => change_group('light_connections'));
+        $('#show_light_controls').on('click', () => $('.groups_navi_item[data-plan="light_connections"]').first().trigger('click'));
         $('#start_light_binding').on('click', startBinding);
         $('#plannertool_cable').on('click', schedule);
-        $('#finish_light_binding').on('click', () => tool_deactivate());
+        $('#finish_light_binding').on('click', () => { tool_deactivate(); schedule(); });
         $('#light_control_color').on('change', function() {
-            const group = get_cable(document.getElementById('light_control_group').value);
+            const group = CABLES[document.getElementById('light_control_group').value];
             if (group && group.color !== this.value) {
-                group.setColor(this.value);
+                group.setCustomColor(this.value);
                 project.localSave();
             }
         });
