@@ -880,7 +880,13 @@ const agentCommands = (() => {
             if (REGIONS[sheet] && !walls) {
                 for (const item of regionsOf(room, sheet, at)) {
                     if (!item.exist) continue;
+                    const index = room[REGIONS[sheet].list].indexOf(item);
                     item.delete();
+                    // The core drops fields it needs when it redraws the other regions of a divided ceiling.
+                    if (sheet === 'ceiling') {
+                        const edges = LIB.polygonEdges(item.polygon);
+                        room.ceilings[index] = {id: LIB.id(), exist: false, polygon: item.polygon, edges, niches: edges.map(() => ({exist: false, id: LIB.id()}))};
+                    }
                     removed++;
                 }
             }
@@ -928,21 +934,24 @@ const agentCommands = (() => {
         required: ['room', 'wall'],
         run({room: id, wall: wallId}) {
             const room = record('rooms2', id), wall = record('walls', wallId);
-            for (const ceiling of room.ceilings) {
-                if (!ceiling.exist) throw new Error('Choose the ceiling with set_finish first.');
-                if (['paint_ceiling', 'whitewash_ceiling'].includes(ceiling.material)) throw new Error('A painted or whitewashed ceiling cannot have a niche.');
-                const index = ceiling.edges.findIndex(edge => [edge.s || edge.p1, edge.e || edge.p2].every(p => {
-                    const near = LIB.projection(p, LIB.line(wall.p1, wall.p2, 20, 20));
-                    return near && LIB.distance(p, near) <= wall.depth / 2 + 1;
-                }));
-                if (index < 0) continue;
-                const niche = {exist: true, id: LIB.id(), temp: false};
-                ceiling.niches[index] = niche;
-                room.draw();
-                room.restoreAfterChangeNisha(ceiling);
-                return {id: niche.id};
-            }
-            throw new Error('This wall does not border the ceiling of the room.');
+            const along = edge => [edge.s || edge.p1, edge.e || edge.p2].every(p => {
+                const near = LIB.projection(p, LIB.line(wall.p1, wall.p2, 20, 20));
+                return near && LIB.distance(p, near) <= wall.depth / 2 + 1;
+            });
+            const edgesOf = ceiling => ceiling.edges || LIB.polygonEdges(ceiling.polygon);
+            // Only the regions at this wall matter; others may have no ceiling or a painted one.
+            const bordering = room.ceilings.map(ceiling => ({ceiling, index: edgesOf(ceiling).findIndex(along)})).filter(({index}) => index >= 0);
+            if (!bordering.length) throw new Error('This wall does not border the ceiling of the room.');
+            const finished = bordering.filter(({ceiling}) => ceiling.exist);
+            if (!finished.length) throw new Error('Choose the ceiling at this wall with set_finish first.');
+            const target = finished.find(({ceiling}) => !['paint_ceiling', 'whitewash_ceiling'].includes(ceiling.material));
+            if (!target) throw new Error('A painted or whitewashed ceiling cannot have a niche.');
+            const {ceiling, index} = target;
+            const niche = {exist: true, id: LIB.id(), temp: false};
+            (ceiling.niches ||= [])[index] = niche;
+            room.draw();
+            room.restoreAfterChangeNisha(ceiling);
+            return {id: niche.id};
         }
     });
 

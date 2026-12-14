@@ -177,6 +177,18 @@ test('finishes, regions, new partitions and demolition', async () => {
   const { walls_faces_m: faces } = await state();
   assert(faces.paint_wall > 0 && faces.wall_tile > 2);
   await assert.rejects(call('set_finish', { room, type: 'paint_wall', walls: [walls[3]] }), /no face in this room/);
+  // Each region of a divided ceiling is judged by itself: one at the top wall, one at the bottom wall.
+  const { regions: ceilings, id: ceilingDivider } = await call('divide_room', { room, sheet: 'ceiling', path: [at(410, 350), at(590, 350)] });
+  const [top, bottom] = ceilings.map(region => region.at).sort((a, b) => a.y - b.y);
+  for (const [plain, suspended, good, bad] of [[top, bottom, walls[2], walls[0]], [bottom, top, walls[0], walls[2]]]) {
+    await call('set_finish', { room, type: 'stretch_ceiling', at: suspended });
+    await assert.rejects(call('add_ceiling_niche', { room, wall: bad }), /set_finish first/);
+    await call('add_ceiling_niche', { room, wall: good });
+    await call('set_finish', { room, type: 'paint_ceiling', at: plain });
+    await assert.rejects(call('add_ceiling_niche', { room, wall: bad }), /painted/);
+    await call('remove_finish', { room, sheet: 'ceiling' });
+  }
+  await call('delete_objects', { collection: 'room_dividers', ids: [ceilingDivider] });
   await call('set_finish', { room, type: 'stretch_ceiling' });
   await call('add_ceiling_niche', { room, wall: walls[1] });
   const { id: beam } = await call('add_beam', { type: 'ceiling_rigel', p1: at(420, 300), p2: at(580, 300) });
