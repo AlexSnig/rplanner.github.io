@@ -6,6 +6,7 @@ const boardsUi = (() => {
     let symbol = null; // ID of a symbol that has no board yet, when the window was opened from it
     let selected = null; // ID of the device whose fields are open
     let message = '';
+    let checksOpen = true;
     let timer = 0, pointerDown = false, delayed = false;
 
     const metres = value => value.toFixed(2).replace('.', ',') + ' м';
@@ -105,7 +106,7 @@ const boardsUi = (() => {
         const survey = boards.survey();
         return [
             el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
-            settings(board), devices(board, survey), lines(board, survey), cables(survey)
+            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), cables(survey)
         ];
     }
 
@@ -130,6 +131,24 @@ const boardsUi = (() => {
                     if ((board.devices.length || board.lines.length) && !confirm(`Удалить «${board.name}» вместе с аппаратами и линиями? Кабели на плане останутся.`)) return;
                     commit(() => boards.remove(board.id));
                 }, {className: 'boards_delete'})));
+    }
+
+    // Remarks of board-checks.js about this board.
+    function checks(board, survey) {
+        if (!board.devices.length && !board.lines.length) return '';
+        const found = boardChecks.check(survey).filter(remark => remark.board === board.id);
+        const groups = Object.entries({must: 'Замечания', advice: 'Рекомендации', unknown: 'Не проверено'})
+            .map(([level, title]) => ({level, title, remarks: found.filter(remark => remark.level === level)})).filter(({remarks}) => remarks.length);
+        const details = el('details', {open: checksOpen},
+            el('summary', {key: 'checks'}, el('h3', {textContent: 'Проверка по ДБН В.2.5-23:2025'}),
+                ' ' + (groups.map(({title, remarks}) => `${title.toLowerCase()}: ${remarks.length}`).join(', ') || 'замечаний нет')),
+            ...groups.flatMap(({level, title, remarks}) => [
+                el('h4', {textContent: title}),
+                el('ul', {className: 'boards_' + level}, ...remarks.map(({text, clause}) => el('li', {}, text + ' ', clause && el('small', {textContent: clause}))))
+            ]),
+            el('p', {className: 'boards_hint', textContent: 'Проверяется только то, что внесено в щит и начерчено на плане. Нагрузка, токи короткого замыкания и падение напряжения не рассчитываются.'}));
+        details.ontoggle = () => { checksOpen = details.open; };
+        return el('section', {className: 'boards_checks'}, details);
     }
 
     const kinds = () => Object.entries(boards.KINDS).map(([kind, {title}]) => [kind, title]);

@@ -7711,6 +7711,15 @@ a.pointer {
 #boards_content .boards_settings p { grid-column: 1 / 3; align-self: center; margin: 0; }
 .boards_actions { display: flex; grid-column: 3 / 5; justify-content: flex-end; gap: 8px; }
 #boards_content .boards_warning { color: #a02d23; }
+.boards_checks { border: 1px solid #dfe5e8; border-radius: 4px; padding: 8px 12px; }
+.boards_checks summary { cursor: pointer; }
+.boards_checks summary h3 { display: inline; }
+.boards_checks h4 { margin: 10px 0 4px; font-size: 13px; font-weight: 600; }
+.boards_checks ul { margin: 0; padding-left: 18px; list-style: disc; }
+.boards_checks li { margin-top: 3px; }
+.boards_checks small { color: #5b6b73; font-size: 12px; white-space: nowrap; }
+.boards_must li::marker { color: #a02d23; }
+.boards_advice li::marker { color: #167eb0; }
 .boards_device { display: flex; align-items: center; gap: 8px; padding: 3px 0; border-top: 1px solid #eceff1; }
 .boards_device, .boards_branch, .boards_editor { padding-left: calc(var(--depth) * 22px); }
 #boards_dialog .boards_title { border-color: transparent; padding: 0 4px; color: #333; font-weight: 600; }

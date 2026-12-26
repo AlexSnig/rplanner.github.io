@@ -1102,6 +1102,14 @@ const agentCommands = (() => {
         }
     });
 
+    define('check_boards', {
+        kind: 'read',
+        description: 'Compares the boards with the Ukrainian building code ДБН В.2.5-23:2025: breaker against cable section, RCD and arc fault protection of sockets, bathrooms and stoves, selectivity, surge protection. "level": must = the code demands it, advice = it recommends it, unknown = something is not filled in, so it was not checked. "clause" is the place in the code. Load, short-circuit currents and voltage drop are not calculated. It changes nothing: tell the user, and let the user decide.',
+        run(args, bridge) {
+            return {revision: bridge.revisionOf(bridge.copy()), findings: boardChecks.check()};
+        }
+    });
+
     define('set_board', {
         kind: 'edit',
         description: 'Create an electrical board, or change one when "id" is given. A board may exist without a symbol on the plan, e.g. a meter board on the staircase.',
@@ -1125,7 +1133,7 @@ const agentCommands = (() => {
             devices: list(object({
                 id: text('Device to change. Omit to add one.'),
                 key: text('Any name for a new device, so that later entries of this call can use it in "from".'),
-                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection, spd = surge protection, switch = load switch, other = describe it in "name".'},
+                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection (a combined one also has "curve" for its breaker and "leakage" for its RCD), spd = surge protection, switch = load switch, other = describe it in "name".'},
                 from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board.')),
                 name: nullable({type: 'string', description: 'Designation, e.g. "QF1"'}), note: nullable({type: 'string', description: 'Maker, model, anything else'}),
                 ...DEVICE_FIELDS

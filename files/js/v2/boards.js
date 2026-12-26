@@ -27,7 +27,8 @@ const boards = (() => {
         breaker: {title: 'Автомат', fields: ['poles', 'current', 'curve', 'phase'], wide: true},
         rcd: {title: 'УЗО', fields: ['poles', 'current', 'leakage', 'rcd_type', 'selective', 'phase'], wide: true},
         rcbo: {title: 'Дифавтомат', fields: ['poles', 'current', 'curve', 'leakage', 'rcd_type', 'selective', 'phase']},
-        afdd: {title: 'УЗДП', fields: ['poles', 'current', 'phase']},
+        // A combined one has a breaker or an RCD inside: then "curve" or "leakage" is given.
+        afdd: {title: 'УЗДП', fields: ['poles', 'current', 'curve', 'leakage', 'rcd_type', 'phase']},
         spd: {title: 'УЗИП', fields: ['poles', 'spd_type'], wide: true},
         voltage_relay: {title: 'Реле напряжения', fields: ['poles', 'current', 'phase']},
         switch: {title: 'Выключатель нагрузки', fields: ['poles', 'current', 'phase'], wide: true},
