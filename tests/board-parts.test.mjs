@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 const add = (kind, from = null, fields = {}) => boards.setDevice(board.id, { kind, from, ...fields }).id;
 const line = (device, name = '', fields = {}) => boards.setLine(board.id, { device, name, ...fields }).id;
-const wiring = (...cables) => ({ survey: boards.survey({ cables: cables.map(([id, type, ends]) => ({ id, type, title: type, length: 5, ends })), boxes: new Set() }) });
+const wiring = (...cables) => ({ survey: boards.survey({ cables: cables.map(([id, type, ends, more]) => ({ id, type, title: type, length: 5, ends, ...more })), boxes: new Set() }) });
 const list = (given = wiring()) => parts(board, given);
 const breaker = (from, phase, fields = {}) => add('breaker', from, { poles: '1', current: 16, curve: 'C', ...(phase && { phase }), ...fields });
 const RCD = { poles: '2', current: 40, leakage: 30, rcd_type: 'A' };
@@ -108,6 +108,24 @@ test('bars of 8 and 12 holes: a joint takes a hole in both', () => {
   assert.deepEqual([1, 8, 9, 12, 13, 14, 15, 18, 19, 22, 23].map(barsFor), [[8], [8], [12], [12], [8, 8], [8, 8], [12, 8], [12, 8], [12, 12], [12, 12], [12, 8, 8]]);
 });
 
+test('in a box the cables of a line are joined core to core', () => {
+  const [sockets, light, stove, thick] = ['Розетки', 'Світло', 'Плита', 'Ввід'].map(name => line(null, name));
+  for (const [id, cable] of [[sockets, 's1'], [sockets, 's2'], [light, 'l1'], [light, 'l2'], [light, 'l3'], [stove, 'p1'], [stove, 'p2'], [thick, 't1']]) boards.assign(cable, id);
+  const { connectors, warnings } = list(wiring(
+    ['s1', 'wire_3_25', [], { joints: { A: 1 } }], ['s2', 'wire_3_25', [], { joints: { A: 3, B: 1 } }], // four ends in A, one in B
+    ['l1', 'wire_3_15', [], { joints: { A: 1 } }], ['l2', 'wire_3_15', [], { joints: { A: 1 }, keys: 2 }], ['l3', 'wire_2_15', [], { joints: { A: 1 } }], // a switch of two keys, a lamp without PE
+    ['p1', 'wire_5_60', [], { joints: { C: 1 } }], ['p2', 'wire_5_60', [], { joints: { C: 1 } }],
+    ['t1', 'wire_3_100', [], { joints: { C: 2 } }]
+  ));
+  assert.deepEqual(connectors.map(({ article, count, lines }) => [article, count, Object.fromEntries(lines)]), [
+    ['221-412', 1, { 2: 1 }], //      earth of the light: two of three cables have it
+    ['221-413', 4, { 2: 4 }], //      phase and neutral of three cables, two keys
+    ['221-415', 3, { 1: 3 }], //      phase, neutral and earth of four ends
+    ['221-612', 5, { 3: 5 }] //       five cores of 6 mm²
+  ]);
+  assert.deepEqual(warnings, ['У коробках ліній Л4 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+});
+
 test('the sheet is in Ukrainian and has a row for everything', () => {
   boards.setBoard({ id: board.id, places: 12 });
   const rcd = add('rcd', null, RCD);
@@ -115,7 +133,7 @@ test('the sheet is in Ukrainian and has a row for everything', () => {
   const [{ svg, title }, ...rest] = sheets(board, wiring());
   const texts = [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(([, text]) => text).join(' | ');
   assert.deepEqual([title, rest.length], ['Специфікація', 0]);
-  for (const text of ['ПЗВ 40 А · 2P · 30 мА · тип A', 'CDA240D', 'Автомат C16 · 1P', 'MCN116 (6 кА)', 'Гребінка вилкова 1P, 12 мод.', 'Шина N ізольована, 8 отворів', 'нулі після QD1: проводів 3', 'Шина PE, 8 отворів', 'Заглушка на вільне місце, 1 мод.']) assert(texts.includes(text), text);
+  for (const text of ['ПЗВ 40 А · 2P · 30 мА · тип A', 'Hager CDA240D', 'Автомат C16 · 1P', 'Hager MCN116 (6 кА)', 'Гребінка вилкова 1P, 12 мод.', 'Шина N ізольована, 8 отворів', 'нулі після QD1: проводів 3', 'Шина PE, 8 отворів', 'Заглушка на вільне місце, 1 мод.']) assert(texts.includes(text), text);
   assert.doesNotMatch(texts, /[ыъэё]/i);
   boards.load({});
   assert.deepEqual(sheets(boards.setBoard({ name: 'Порожній' }), wiring()), []);

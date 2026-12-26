@@ -401,9 +401,21 @@ const boards = (() => {
             cables: Object.values(CABLES_SOCKET).map(cable => ({
                 id: cable.id, type: cable.type, title: global_tools[cable.type]?.title || cable.type,
                 length: (cable.length_cables || 0) + (cable.length_lifting || 0),
-                ends: cable.vertexes.map(({id}) => id.split('|s|')[0])
+                ends: cable.vertexes.map(({id}) => id.split('|s|')[0]),
+                // How many ends meet in each junction box: a cable that branches there or goes on has more than one.
+                joints: Object.fromEntries(cable.vertexes.filter(({id}) => BOXES.includes(ITEMS[id]?.props?.name)).map(({id}) => [id, cable.getConnectedVertexes(id).length])),
+                keys: cable.vertexes.reduce((sum, {id}) => {
+                    const [item, post] = id.split('|s|');
+                    return sum + (cabling.switches_list[ITEMS[item]?.props?.socket_group?.find(({id}) => id === post)?.name] || 0);
+                }, 0)
             }))
         };
+    }
+
+    // Power cables of a line that begin at the board. A line that is not drawn yet will have one, of the type it has elsewhere or of three cores.
+    function outgoing(board, line, survey) {
+        const power = survey.lines.get(line.id).cables.filter(({type}) => isPower(type)), own = power.filter(({ends}) => board.item && ends?.includes(board.item));
+        return own.length ? own : [power[0] || {type: 'wire_3_', title: ''}];
     }
 
     // Finds the line of every cable. A power cable without a line of its own takes the line of the cables it meets in
@@ -549,7 +561,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, outgoing, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();
