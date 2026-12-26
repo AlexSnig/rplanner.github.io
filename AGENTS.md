@@ -13,7 +13,7 @@
 npm ci --prefix mcp
 (cd mcp && npx playwright install chromium)   # або RPLANNER_CHROMIUM=/шлях/до/chrome
 
-# Усі тести: конвертер, сервер і справжній редактор у Chromium (Node.js 22, до 50 с)
+# Усі тести: конвертер, сервер і справжній редактор у Chromium (Node.js 22, до 60 с)
 npm run check --prefix mcp
 
 # Частинами
@@ -62,6 +62,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 | Групи світла: номери, клавіші, кольори, мітки, панель | `files/js/v2/lighting-controls.js` |
 | Підсумок кабелів, підйоми в шлейфах, фільтри «Освещение» і «Розетки», мобільний вибір аркуша | `files/js/v2/wiring-layers.js` |
 | Щити: апарати, що від чого живиться, лінії, кабелі ліній, модулі, рядки CSV | `files/js/v2/boards.js` |
+| Перевірка щитів за ДБН і ПУЕ: автомат, переріз і прокладання, ПЗВ, ПВДП, ПЗІП | `files/js/v2/board-checks.js` |
 | Вікно щита, пункт «Линия» в меню кабелю, кнопка «Щиты» | `files/js/v2/boards-ui.js` |
 | Автозбереження, Ctrl+S, стан збереження | `files/js/v2/local-project.js` |
 | Перетворення планів 22.5 на `v: 3` | `files/js/v2/legacy-plan.js` |
@@ -86,9 +87,9 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 - Нову логіку пишіть у модулях форку, а в ядрі залишайте лише короткий виклик. Не переформатовуйте ядро: це зробить злиття з upstream непридатним для перегляду.
 - Усі наявні правки форку в ядрі показує `git diff upstream/v2 HEAD -- files/js/v2/app/`.
 
-Вісім модулів форку підключено в `index.html` **перед** ядром як звичайні скрипти. Глобальні `project`, `plan`, `CABLES`, `ITEMS`, `cabling` доступні лише всередині функцій, які виконуються після завантаження, а не на верхньому рівні модуля.
+Дев'ять модулів форку підключено в `index.html` **перед** ядром як звичайні скрипти. Глобальні `project`, `plan`, `CABLES`, `ITEMS`, `cabling` доступні лише всередині функцій, які виконуються після завантаження, а не на верхньому рівні модуля.
 
-`legacy-plan.js`, `boards.js` і `agent-commands.js` працюють і в браузері, і в Node.js через `module.exports`. Тому не додавайте в них `import`/`export`, а в корінь — `package.json` із `"type": "module"`: сервер і тести перестануть їх завантажувати.
+`legacy-plan.js`, `boards.js`, `board-checks.js` і `agent-commands.js` працюють і в браузері, і в Node.js через `module.exports`. Тому не додавайте в них `import`/`export`, а в корінь — `package.json` із `"type": "module"`: сервер і тести перестануть їх завантажувати.
 
 ## MCP: як додати можливість
 
@@ -127,7 +128,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Перевірка змін
 
-1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
+1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
 2. Тести не бачать вигляду сторінки. Після змін в `index.html`, CSS, модулях або ядрі відкрийте окремий екземпляр у браузері, імпортуйте план із `PLANS/` і перейдіть на змінений аркуш. У консолі не має бути помилок.
 3. План у `PLANS/` містить стіни, але не має електрики. Для світла і кабелів створіть потрібні елементи, збережіть, оновіть сторінку та переконайтеся, що зв'язки, клавіші й кольори залишилися.
 

@@ -1079,7 +1079,7 @@ const agentCommands = (() => {
             devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
             lines: board.lines.map(line => {
                 const {cables, length} = survey.lines.get(line.id);
-                return {id: line.id, number: line.number, name: line.name, device: line.device,
+                return {id: line.id, number: line.number, name: line.name, device: line.device, laying: line.laying ?? null,
                     cables: cables.map(({id, type, length, inherited}) => ({id, type, length_with_lifting_m: round(length), ...(inherited && {through_box: true})})),
                     length_with_lifting_m: metres(cables), length_with_reserve_m: round(wiringLayers.withReserve(length))};
             })
@@ -1099,6 +1099,14 @@ const agentCommands = (() => {
                 cables_between_lines: [...survey.conflicts].map(([id, lines]) => ({id, lines})),
                 symbols_without_board: Object.values(ITEMS).filter(({props}) => boardModel.SYMBOLS.includes(props.name) && !list.some(({item}) => item === props.id)).map(({props}) => props.id)
             };
+        }
+    });
+
+    define('check_boards', {
+        kind: 'read',
+        description: 'Compares the boards with the Ukrainian codes ДБН В.2.5-23:2025 and ПУЕ:2026: breaker against cable section, RCD and arc fault protection of sockets, bathrooms and stoves, selectivity, surge protection. "level": must = the code demands it, advice = it recommends it, unknown = something is not filled in, so it was not checked. "clause" is the place in ДБН unless ПУЕ is named. Load, short-circuit currents and voltage drop are not calculated. It changes nothing: tell the user, and let the user decide.',
+        run(args, bridge) {
+            return {revision: bridge.revisionOf(bridge.copy()), findings: boardChecks.check()};
         }
     });
 
@@ -1125,7 +1133,7 @@ const agentCommands = (() => {
             devices: list(object({
                 id: text('Device to change. Omit to add one.'),
                 key: text('Any name for a new device, so that later entries of this call can use it in "from".'),
-                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection, spd = surge protection, switch = load switch, other = describe it in "name".'},
+                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection (a combined one also has "curve" for its breaker and "leakage" for its RCD), spd = surge protection, switch = load switch, other = describe it in "name".'},
                 from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board.')),
                 name: nullable({type: 'string', description: 'Designation, e.g. "QF1"'}), note: nullable({type: 'string', description: 'Maker, model, anything else'}),
                 ...DEVICE_FIELDS
@@ -1156,6 +1164,7 @@ const agentCommands = (() => {
             lines: list(object({
                 id: text('Line to change. Omit to add one.'), number: {type: 'integer', minimum: 1, maximum: 9999, description: 'Defaults to the next number of this board.'},
                 name: {type: 'string', description: 'What the line feeds'}, device: nullable(text('Device ID')),
+                laying: nullable({type: 'string', enum: Object.keys(boardModel.LAYING), description: 'How the cables are laid, by IEC 60364-5-52: B2 = in conduit, or without it in a building void lower than 5 cable diameters, B1 = without conduit in a void of 5 to 20 cable diameters, such as above a suspended ceiling, C = in plaster or on the wall, A2 = in conduit in a thermally insulated wall. It decides the highest breaker rating.'}),
                 cables: {type: 'array', items: text('Cable ID'), maxItems: 200, description: 'All cables of the line; replaces the previous list. Cables behind a junction box need not be listed.'}
             }), 'Lines')
         },

@@ -1,0 +1,240 @@
+// Compares the contents of boards with ДБН В.2.5-23:2025, in force since 2026-01-01, and breakers with ПУЕ:2026, chapter 3.1.
+// It only tells, it changes nothing.
+// The browser and Node.js both load this file. boards-ui.js shows the result, agent-commands.js gives it to agents.
+//
+//   check() returns [{level, rule, clause, board, text, line?, device?}]
+//     level  "must" = the norm demands it, "advice" = the norm recommends it,
+//            "unknown" = something is not filled in, so a rule could not be checked
+//     clause = where the rule comes from, ДБН unless named. The only rule without one is OWNER: nothing here is made up.
+//
+// It knows only what is on the plan. Load, short-circuit currents and voltage drop are not calculated.
+const boardChecks = (() => {
+    const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
+
+    // Permissible current of PVC cable with copper cores, A, by the way it is laid and the number of loaded cores.
+    // IEC 60364-5-52:2009, tables B.52.2 and B.52.4, 30 °C. Cables laid in a bundle or in a hot place stand less.
+    const MM2 = [1.5, 2.5, 4, 6, 10];
+    const CAPACITY = {
+        A2: {2: [14, 18.5, 25, 32, 43], 3: [13, 17.5, 23, 29, 39]},
+        B2: {2: [16.5, 23, 30, 38, 52], 3: [15, 20, 27, 34, 46]},
+        B1: {2: [17.5, 24, 32, 41, 57], 3: [15.5, 21, 28, 36, 50]},
+        C: {2: [19.5, 27, 36, 46, 63], 3: [17.5, 24, 32, 41, 57]}
+    };
+    const WHERE = {A2: 'в утеплённой стене', B2: 'в трубе или узкой пустоте', B1: 'без трубы в пустоте от 5 диаметров кабеля', C: 'в штукатурке или по стене'};
+    const RATINGS = [6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63];
+    // ПУЕ:2026, 3.1.32: In <= Iz, and I2 <= 1.3 Iz for a breaker with a thermal release. I2 is the current that surely
+    // trips it: 1.45 In for household breakers by EN 60898-1. So the second condition is always the stricter one.
+    const protects = (current, laying, loaded, mm2) => 1.45 * current <= 1.3 * CAPACITY[laying][loaded][MM2.indexOf(mm2)];
+    const highest = (laying, loaded, mm2) => RATINGS.findLast(current => protects(current, laying, loaded, mm2));
+    const OWNER = {1.5: 10, 2.5: 16}; // what the owner of this fork installs, stricter than the norm for most ways of laying
+
+    const SECTIONS = {'05': 0.5, '07': 0.75, 15: 1.5, 25: 2.5, 40: 4, 60: 6, 100: 10};
+
+    const SOCKETS = ['socket', 'socket_ip44', 'socket_power', 'socket_380', 'floor_socket', 'ceiling_socket'];
+    const BATHS = /^(bathtub|steel_bath|asym_bath|separate_bath|cabin_with_bath|cabin_with_sauna|(rectangular_|rounded_|quarter_)?shower_(cabin|system|set|panel|screen|ladder|pan|faucet)|hidden_shower_system|ceiling_shower|pentagonal_shower_corner|bath_mixer)/;
+    const WET_NAMES = /ванн|душ|сануз|с\/у/i;
+
+    const comma = value => String(value).replace('.', ',');
+    const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
+    const hasRcd = ({kind, leakage}) => kind === 'rcd' || kind === 'rcbo' || (kind === 'afdd' && Boolean(leakage));
+    const isAfdd = ({kind}) => kind === 'afdd';
+    const isLight = ({kind}) => kind === 'lamp' || kind === 'strip';
+    const nameOf = device => [model.title(device), model.ratings(device)].filter(Boolean).join(' ');
+
+    // «Л1», «Л1 и Л2», «Л1, Л2 и Л3»
+    const listed = lines => lines.map(({number}) => 'Л' + number).join(', ').replace(/, ([^,]*)$/, ' и $1');
+
+    function sectionOf(type) {
+        const [, cores, size] = /^wire_([235])_(\d+)$/.exec(type) || [];
+        return SECTIONS[size] && {cores: Number(cores), mm2: SECTIONS[size]};
+    }
+
+    // What every power cable of the drawing ends at: {kind, wet} for each consumer. "wet" = it stands in a room with a bath or a shower.
+    function drawn() {
+        const roomOf = ({id_room, pc}) => ROOMS2[id_room] || Object.values(ROOMS2).find(({polygon}) => pc && polygon.length && LIB.isPointOverPolygon(pc, polygon));
+        const wet = new Set(Object.values(ROOMS2).filter(({zones}) => (zones || []).some(({name}) => WET_NAMES.test(name))));
+        for (const {props} of Object.values(ITEMS)) if (BATHS.test(props?.name) && roomOf(props)) wet.add(roomOf(props));
+        const isInWet = point => [...wet].some(({polygon}) => polygon.length && LIB.isPointOverPolygon(point, polygon, 0));
+        // Thermostat → its heating cables. A mat may lie in a bathroom while the thermostat hangs outside.
+        const heated = new Map();
+        for (const {vertexes} of Object.values(CABLES_WARM_FLOOR)) {
+            for (const {id} of vertexes) heated.set(id, [...heated.get(id) || [], ...vertexes.map(({point}) => point)]);
+        }
+        const consumer = ({id, point}) => {
+            const [itemId, postId] = id.split('|s|');
+            if (LED_STRIPS[itemId] || LINE_STRIPS[itemId] || STRIPES_LIGHT[itemId]) return {kind: 'strip', wet: wet.has(roomOf({pc: point}))};
+            const props = ITEMS[itemId]?.props;
+            if (!props) return null;
+            const name = props.socket_group?.find(({id}) => id === postId)?.name || props.name;
+            const {group} = global_tools[name] || {};
+            const kind = SOCKETS.includes(name) ? 'socket' : name === 'wire_stove' ? 'stove' : name === 'wire_light' || group === 'lights' ? 'lamp'
+                : name === 'socket_thermo' && heated.has(id) ? 'heat' : group === 'switches' ? 'switch' : group === 'wires' || /^fan/.test(name) ? 'other' : null;
+            return kind && {kind, wet: wet.has(roomOf(props)) || (kind === 'heat' && heated.get(id).some(isInWet))};
+        };
+        return new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cable.vertexes.map(consumer).filter(Boolean)]));
+    }
+
+    // Devices between a line and the supply, the nearest first. Goes on through the boards that feed this one.
+    function upstream(board, deviceId) {
+        const found = [], seen = new Set();
+        while (board && !seen.has(board.id)) {
+            seen.add(board.id);
+            const next = id => board.devices.find(device => device.id === id);
+            for (let device = next(deviceId); device; device = next(device.from)) found.push(device);
+            const source = model.findLine(board.fed_by);
+            board = source?.board;
+            deviceId = source?.line.device;
+        }
+        return found;
+    }
+
+    // A board and all boards that feed it.
+    function aboveOf(board) {
+        const found = new Set();
+        for (let next = board; next && !found.has(next); next = model.findLine(next.fed_by)?.board) found.add(next);
+        return [...found];
+    }
+
+    // Does the breaker protect the cable? While nobody has said how it is laid, only what is wrong everywhere is a mistake.
+    function overload(say, breaker, laying, loaded, mm2) {
+        const {current} = breaker, clause = 'п. 8.7, ПУЕ:2026 п. 3.1.32', way = laying || 'C';
+        const cable = `${loaded === 3 ? 'трёхфазного кабеля' : 'кабеля'} ${comma(mm2)} мм²`;
+        if (!protects(current, way, loaded, mm2)) {
+            say('must', 'breaker_cable', clause, `${nameOf(breaker)} слишком велик для ${cable}: ${WHERE[way]} не больше ${highest(way, loaded, mm2)}\u00a0А.`);
+            return;
+        }
+        if (!laying && !protects(current, 'A2', loaded, mm2)) {
+            const fits = Object.keys(WHERE).filter(way => protects(current, way, loaded, mm2)).map(way => WHERE[way]);
+            say('unknown', 'laying', clause, `${nameOf(breaker)} подходит для ${cable}, только если он проложен ${fits.join(', ')}. Укажите прокладку линии.`);
+        }
+        if (current > OWNER[mm2]) say('advice', 'owner_limit', null, `${nameOf(breaker)} для ${cable}: у вас принято не больше ${OWNER[mm2]}\u00a0А.`);
+    }
+
+    function check(survey = model.survey(), consumers = drawn()) {
+        const found = [];
+        const report = (level, rule, clause, board, text, place = {}) => found.push({level, rule, clause, board: board.id, text, ...place});
+        const all = model.all();
+        const feedsBoard = line => all.some(({fed_by}) => fed_by === line.id);
+        const below = new Map(); // RCD → RCDs right behind it
+
+        for (const board of all) {
+            const noRcd = [], noAfdd = [];
+            let feedsItself = !board.lines.length; // something other than boards
+            for (const line of board.lines) {
+                const {cables} = survey.lines.get(line.id);
+                const say = (level, rule, clause, text) => report(level, rule, clause, board, `${model.lineTitle(line)}: ${text}`, {line: line.id});
+                const power = cables.map(cable => ({...sectionOf(cable.type), to: consumers.get(cable.id) || []})).filter(({mm2}) => mm2);
+                // A thin cable to a light strip may be the low-voltage side of its driver, so its section says nothing.
+                const wires = power.filter(({mm2, to}) => mm2 >= 1.5 || !to.some(({kind}) => kind === 'strip'));
+                const to = power.flatMap(({to}) => to), toBoard = feedsBoard(line);
+                const isGroup = !toBoard || to.length > 0; // a line to a board may feed a socket on its way
+                feedsItself ||= isGroup;
+                const has = kind => to.some(point => point.kind === kind);
+                const light = to.some(isLight), wet = to.some(({wet}) => wet);
+                const wetSocket = to.some(({kind, wet}) => kind === 'socket' && wet), wetLight = to.some(point => isLight(point) && point.wet);
+                const chain = line.device ? upstream(board, line.device) : [];
+                const breaker = chain.find(hasBreaker), rcds = chain.filter(hasRcd), afdd = chain.some(isAfdd);
+                // Five cores behind a single-phase breaker are one phase with several switched cores.
+                const phases = ({cores}) => cores === 5 && !['1', '1N', '2'].includes(breaker?.poles) ? 3 : 1;
+                const thinnest = list => list.length ? Math.min(...list.map(({mm2}) => mm2)) : Infinity;
+
+                if (!power.length) say('unknown', 'no_cable', null, 'на плане нет силового кабеля, поэтому неизвестно, что она питает.');
+                if (thinnest(wires) < 1.5) {
+                    say('must', 'section', 'п. 8.7, табл. 8.1', `кабель ${comma(thinnest(wires))} мм², а нужно не меньше 1,5 мм².`);
+                } else if (toBoard && thinnest(wires) < 2.5) {
+                    say('unknown', 'feeder_section', 'п. 8.7, табл. 8.1', 'питает щит кабелем 1,5 мм². К квартирному щиту или счётчику нужно не меньше 2,5 мм².');
+                }
+                // Two cores are enough only between a switch and its lamp.
+                const isDrop = to => to.some(({kind}) => kind === 'switch' || kind === 'strip') && to.every(point => point.kind === 'switch' || isLight(point));
+                if (isGroup && wires.some(({cores, to}) => cores === 2 && !isDrop(to))) {
+                    say('must', 'no_earth', 'п. 7.22', 'есть двухжильный кабель без PE, а однофазная линия должна быть трёхпроводной.');
+                }
+                if (has('stove')) {
+                    const single = thinnest(wires.filter(wire => phases(wire) === 1));
+                    if (single < 6) say('must', 'stove_section', 'п. 7.23', `однофазной плите нужен медный кабель не меньше 6 мм², а не ${comma(single)}.`);
+                    if (to.some(({kind}) => kind !== 'stove')) say('must', 'stove_line', 'п. 7.23', 'электроплите нужна отдельная линия, а здесь есть и другие потребители.');
+                }
+                if (has('socket') && (light || has('switch'))) say('advice', 'mixed_line', 'п. 7.23', 'питает и розетки, и освещение. Рекомендуются отдельные линии.');
+
+                if (!line.device) {
+                    say('unknown', 'no_device', null, 'не выбран аппарат, поэтому её защита не проверена.');
+                    continue;
+                }
+
+                // ---- overcurrent ----
+                if (!breaker) {
+                    say('must', 'no_breaker', 'п. 8.4', 'в проекте нет автомата, который защищает её от сверхтока.');
+                } else if (!breaker.current) {
+                    say('unknown', 'no_current', null, `у аппарата «${nameOf(breaker)}» не указан ток, поэтому кабель не проверен.`);
+                } else {
+                    for (const loaded of [2, 3]) {
+                        const mm2 = thinnest(wires.filter(wire => MM2.includes(wire.mm2) && (phases(wire) === 3 ? 3 : 2) === loaded));
+                        if (mm2 < Infinity) overload(say, breaker, line.laying, loaded, mm2);
+                    }
+                }
+
+                // ---- residual current ----
+                if ((has('socket') || wet) && !rcds.some(({leakage}) => leakage <= 30)) {
+                    const clause = [has('socket') && 'п. 7.24', wet && 'п. 7.25, ДСТУ HD 60364-7-701'].filter(Boolean).join(', ');
+                    const whom = wet ? 'линиям ванной' : 'розеткам', blank = rcds.find(({leakage}) => !leakage);
+                    if (blank) say('unknown', 'no_leakage', clause, `у аппарата «${nameOf(blank)}» не указан ток утечки, а ${whom} нужно УЗО до 30 мА.`);
+                    else say('must', wet ? 'wet_rcd' : 'socket_rcd', clause, `${whom} нужно УЗО с током утечки не больше 30 мА.`);
+                }
+                if (wetLight) {
+                    if (breaker?.poles === '1') say('must', 'wet_light_poles', 'п. 7.27', 'освещению в ванной нужен двухполюсный автомат, как в помещении с повышенной опасностью.');
+                    else if (breaker && !breaker.poles) say('unknown', 'no_poles', 'п. 7.27', `у аппарата «${nameOf(breaker)}» не указаны полюса, а освещению в ванной нужен двухполюсный.`);
+                }
+                if (isGroup && !rcds.some(({leakage}) => !leakage || leakage <= 300)) noRcd.push(line);
+
+                // ---- arc faults ----
+                if ((wetSocket || wetLight) && !afdd) {
+                    say('must', 'wet_afdd', [wetSocket && 'п. 7.25', 'п. Д.3.6'].filter(Boolean).join(', '), `${wetSocket ? wetLight ? 'розеткам и освещению' : 'розеткам' : 'освещению'} в ванной нужно УЗДП. Хватит и одного общего в щите (п. 7.26).`);
+                } else if (isGroup && !afdd && !has('heat')) {
+                    noAfdd.push(line);
+                }
+                if (has('heat') && !(rcds.length && afdd)) {
+                    say('must', 'heat', 'п. 13.1', `электрическому обогреву нужно ${[!rcds.length && 'УЗО', !afdd && 'УЗДП'].filter(Boolean).join(' и ')}.`);
+                }
+            }
+            if (noRcd.length) report('advice', 'fire_rcd', 'п. 7.24', board, `${listed(noRcd)}: нет УЗО до 300 мА. На вводе его рекомендуют ставить для защиты от возгорания.`);
+            if (noAfdd.length) report('advice', 'afdd', 'п. 7.26', board, `${listed(noAfdd)}: нет УЗДП. Для новых жилых домов его рекомендуют, для гостиниц и общежитий оно обязательно. Хватит одного общего в щите. На линии пожарной защиты его ставить нельзя (п. Д.3.5).`);
+
+            for (const device of board.devices) {
+                const before = upstream(board, device.id).slice(1);
+                const say = (level, rule, clause, text) => report(level, rule, clause, board, text, {device: device.id});
+                if (hasRcd(device)) {
+                    const upper = before.find(hasRcd);
+                    if (upper) below.set(upper, [...below.get(upper) || [], device]);
+                }
+                if (isAfdd(device) && !hasBreaker(device)) {
+                    const breaker = before.find(hasBreaker);
+                    if (!breaker) say('must', 'afdd_breaker', 'п. Д.3.2', `${nameOf(device)}: в проекте перед ним нет автомата, а он обязателен.`);
+                    else if (!breaker.current || !device.current) say('unknown', 'afdd_current', 'п. Д.3.2', `${nameOf(device)}: укажите ток УЗДП и автомата перед ним, чтобы их сравнить.`);
+                    else if (breaker.current > device.current) say('must', 'afdd_current', 'п. Д.3.2', `${nameOf(device)}: автомат перед ним на ${comma(breaker.current)} А, а должен быть не больше ${comma(device.current)} А.`);
+                }
+            }
+            // A device further down does not protect what is fed from here.
+            if (board.devices.length && feedsItself && !aboveOf(board).some(({devices}) => devices.some(({kind}) => kind === 'spd'))) {
+                report('must', 'no_spd', 'п. 8.6', board, 'Нет УЗИП ни здесь, ни в щите выше. Для защиты электроники от перенапряжений его следует предусмотреть.');
+            }
+        }
+
+        for (const [upper, lower] of below) {
+            const {board} = model.findDevice(upper.id), place = {device: upper.id};
+            const largest = Math.max(...lower.map(({leakage}) => leakage || 0));
+            if (!upper.leakage || lower.some(({leakage}) => !leakage)) {
+                report('unknown', 'rcd_leakage', 'п. 7.24', board, `${nameOf(upper)}: чтобы проверить селективность, укажите ток утечки у него и у УЗО после него.`, place);
+            }
+            if (upper.leakage < 3 * largest) {
+                report('must', 'rcd_ratio', 'п. 7.24', board, `${nameOf(upper)}: после него стоит УЗО на ${comma(largest)} мА, поэтому у него должно быть не меньше ${comma(3 * largest)} мА.`, place);
+            }
+            if (!upper.selective) report('unknown', 'rcd_delay', 'п. 7.24', board, `${nameOf(upper)}: после него есть другие УЗО, поэтому оно должно срабатывать минимум втрое позже. Если это тип S, отметьте «Селективное».`, place);
+        }
+
+        const order = ['must', 'advice', 'unknown'];
+        return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
+    }
+
+    return {highest, check};
+})();
+if (typeof module !== 'undefined') module.exports = boardChecks;
