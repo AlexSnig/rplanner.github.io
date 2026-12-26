@@ -398,13 +398,34 @@ const boards = (() => {
     // The least a device can take when its width is unknown: a module per phase for kinds that take one per pole.
     const leastWidth = device => widthOf(device) || (kindOf(device).wide && parseInt(device.poles)) || 1;
 
-    // "missing" = modules that surely do not fit.
+    const perRow = board => board.per_row || Math.min(board.places || 12, 12);
+
+    // Puts the devices on rails in the order of the tree. A device is never split between two rails.
+    function pack(board) {
+        const inRow = perRow(board);
+        const known = board.places ? Math.ceil(board.places / inRow) : 0;
+        const capacity = i => i < known ? Math.min(inRow, board.places - i * inRow) : inRow;
+        const rows = [{used: 0, devices: []}];
+        for (const {device, lines} of tree(board)) {
+            const width = leastWidth(device);
+            while (rows.at(-1).used + width > capacity(rows.length - 1) && (rows.at(-1).used || (width <= inRow && rows.length < known))) rows.push({used: 0, devices: []});
+            const row = rows.at(-1);
+            row.devices.push({device, lines, width, at: row.used});
+            row.used += width;
+        }
+        while (rows.length < known) rows.push({used: 0, devices: []});
+        return rows.map((row, i) => ({...row, places: board.places && i < known ? capacity(i) : null, extra: Boolean(board.places) && (i >= known || row.used > capacity(i))}));
+    }
+
+    // "missing" = modules that surely do not fit. "unplaced" = those left over when the rails are filled in the order of the board.
     function modules(board) {
         const sum = widths => widths.reduce((sum, width) => sum + width, 0);
         const widths = board.devices.map(widthOf), used = sum(widths);
         return {
             used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null,
-            missing: board.places ? Math.max(0, sum(board.devices.map(leastWidth)) - board.places) : 0
+            missing: board.places ? Math.max(0, sum(board.devices.map(leastWidth)) - board.places) : 0,
+            // Without "per_row" the length of the rails of a big enclosure is only a guess.
+            unplaced: board.per_row || board.places <= 12 ? sum(pack(board).filter(({extra}) => extra).map(({used, places}) => used - (places || 0))) : 0
         };
     }
 
@@ -465,7 +486,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

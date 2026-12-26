@@ -48,6 +48,7 @@ const boardDiagram = (() => {
     function labels(name, parts, width, height) {
         for (let size = SIZE; ; size *= 0.92) {
             const lines = [];
+            if (size < 1.6) parts = parts.flatMap(part => part.split(' '));
             for (const part of parts) {
                 const joined = lines.length ? lines.at(-1) + ' ' + part : part;
                 if (lines.length && measure(joined, size) <= width) lines[lines.length - 1] = joined;
@@ -55,8 +56,16 @@ const boardDiagram = (() => {
             }
             const names = wrap(name, width, size, 2), isWhole = !names.at(-1)?.endsWith('…') || size < 2.2;
             const fits = parts.every(part => measure(part, size) <= width) && (names.length + lines.length) * size * LEADING <= height;
-            if ((fits && isWhole) || size < 1.2) return {size, names, lines};
+            if ((fits && isWhole) || size < 0.8) return {size, names, lines};
         }
+    }
+
+    // Shrinks a text until it fits into the given number of lines without breaking a word.
+    function squeeze(value, width, size, max) {
+        const words = String(value).split(/\s+/);
+        const fits = () => words.every(word => measure(word, size) <= width) && wrap(value, width, size).length <= max;
+        while (size > 1.2 && !fits()) size *= 0.92;
+        return {size, lines: wrap(value, width, size, max), whole: fits()};
     }
 
     // ---- drawing ----
@@ -238,37 +247,20 @@ const boardDiagram = (() => {
 
     const BODY = 34, UNDER = 17, PITCH = 57;
 
-    const perRow = board => board.per_row || Math.min(board.places || 12, 12);
-
-    // Puts the devices on rails in the order of the tree. A device is never split between two rails.
-    function pack(board) {
-        const inRow = perRow(board);
-        const known = board.places ? Math.ceil(board.places / inRow) : 0;
-        const capacity = i => i < known ? Math.min(inRow, board.places - i * inRow) : inRow;
-        const rows = [{used: 0, devices: []}];
-        for (const {device, lines} of model.tree(board)) {
-            const width = model.leastWidth(device);
-            while (rows.at(-1).used + width > capacity(rows.length - 1) && (rows.at(-1).used || (width <= inRow && rows.length < known))) rows.push({used: 0, devices: []});
-            const row = rows.at(-1);
-            row.devices.push({device, lines, width, at: row.used});
-            row.used += width;
-        }
-        while (rows.length < known) rows.push({used: 0, devices: []});
-        return rows.map((row, i) => ({...row, places: board.places && i < known ? capacity(i) : null, extra: Boolean(board.places) && (i >= known || row.used > capacity(i))}));
-    }
-
     // Lines under a device. When there is no room for all names, each is cut, and only many lines are left with numbers alone.
+    // A number is never cut: «Л1…» could be any of ten lines.
     function under(lines, width, size) {
-        const rows = Math.floor((UNDER - 1) / (size * LEADING));
+        const rows = Math.floor((UNDER - 1) / (size * LEADING)), each = Math.floor(rows / lines.length);
         const whole = lines.flatMap(line => wrap(model.lineTitle(line), width, size));
-        if (whole.length <= rows) return whole;
-        if (lines.length <= rows) return lines.flatMap(line => wrap(model.lineTitle(line), width, size, Math.floor(rows / lines.length)));
-        return wrap(lines.map(({number}) => 'Л' + number).join(', '), width, size, rows);
+        if (whole.length <= rows && lines.every(({number}) => measure('Л' + number, size) <= width)) return {size, lines: whole};
+        const cut = each ? lines.map(line => wrap(model.lineTitle(line), width, size, each)) : [];
+        if (cut.length && cut.every(([first], i) => first.split(/[ …]/)[0] === 'Л' + lines[i].number)) return {size, lines: cut.flat()};
+        return squeeze(lines.map(({number}) => 'Л' + number).join(', '), width, size, rows);
     }
 
     function rail(board, codes) {
         if (!board.devices.length) return [];
-        const rows = pack(board);
+        const rows = model.pack(board);
         const module = Math.min(17.5, INNER / Math.max(...rows.map(({used, places}) => Math.max(used, places || 0)), 1));
         const size = Math.max(1.6, Math.min(SIZE, module * 0.22)); // of the texts beside devices
         const unknown = board.devices.filter(device => !model.widthOf(device)).map(({id}) => codes.get(id));
@@ -280,12 +272,16 @@ const boardDiagram = (() => {
             for (const {device, lines, width, at} of devices) {
                 const x = at * module + 0.7, inner = width * module - 1.4, sure = model.widthOf(device);
                 const {size, names, lines: ratings} = labels(codes.get(device.id), [...ratingsOf(device), ...sure ? [] : ['ширина?']], inner, BODY - 12);
-                const title = wrap((model.KINDS[device.kind] || model.KINDS.other).title, inner, size, Math.max(1, Math.floor((BODY - 5) / (size * LEADING)) - names.length - ratings.length));
+                // The neutral of a group must not meet that of another group, and on the rail the groups stand side by side.
+                const source = device.from ? squeeze('от ' + codes.get(device.from), inner, size, 2) : {size, lines: []};
+                const sourceTop = BODY - 1.2 - (source.lines.length - 1) * source.size * LEADING;
+                const kind = (model.KINDS[device.kind] || model.KINDS.other).title;
+                const room = Math.floor((sourceTop - source.size - 1) / (size * LEADING)) - names.length - ratings.length;
+                const title = room > 0 && kind.split(' ').every(word => measure(word, size) <= inner) ? wrap(kind, inner, size, room) : [];
+                const own = lines.length ? under(lines, inner, size) : {size, lines: []};
                 parts.push(box(at * module + 0.2, y, width * module - 0.4, BODY, {fill: '#fff', ...!sure && {dash: '1.5 1'}}),
                     block(x, y + 1 + size, [...names, ...title, ...ratings], {size}));
-                // The neutral of a group must not meet that of another group, and on the rail the groups stand side by side.
-                if (device.from) parts.push(text(x, y + BODY - 1.2, wrap('от ' + codes.get(device.from), inner, size, 1)[0], {size, fill: '#444'}));
-                parts.push(block(x, y + BODY + 1 + size, under(lines, inner, size), {size}));
+                parts.push(block(x, y + sourceTop, source.lines, {size: source.size, fill: '#444'}), block(x, y + BODY + 1 + own.size, own.lines, {size: own.size}));
             }
             if (places > used) {
                 parts.push(box(used * module + 0.2, y, (places - used) * module - 0.4, BODY, {stroke: GREY, dash: '1.5 1', fill: '#fff'}),
@@ -305,6 +301,6 @@ const boardDiagram = (() => {
         return finish([...diagram(board, survey, withReserve, codes), ...rail(board, codes)], board.name || 'Щит', date);
     }
 
-    return {WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, perRow, pack, sheets};
+    return {WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, sheets};
 })();
 if (typeof module !== 'undefined') module.exports = boardDiagram;

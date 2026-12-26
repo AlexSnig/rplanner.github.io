@@ -114,6 +114,15 @@ test('devices are told apart in the window, and none can become a feeding surge 
   await page.locator('.boards_settings .boards_warning', { hasText: 'Не хватает мест: не меньше 8.' }).waitFor();
 });
 
+test('the window warns when the devices do not fit on the rails', async () => {
+  const { board: small } = await call('set_board', { name: 'Малый', places: 12, per_row: 6 });
+  await call('set_board_devices', { board: small, devices: Array.from({ length: 3 }, () => ({ kind: 'rcd', poles: '4' })) });
+  await page.evaluate(id => boardsUi.open(id), small);
+  await page.locator('.boards_settings .boards_warning', { hasText: 'В этом порядке на рейки не помещается: 4.' }).waitFor();
+  await page.evaluate(id => boardsUi.open(id), board);
+  await call('delete_from_boards', { ids: [small] });
+});
+
 test('on a phone the sheets scroll inside the window', async () => {
   await page.setViewportSize({ width: 360, height: 740 });
   const { content, sheet } = await page.evaluate(() => {

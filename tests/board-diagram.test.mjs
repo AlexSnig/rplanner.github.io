@@ -81,7 +81,7 @@ test('devices get letters and numbers, unless they have a name', () => {
 test('rails take whole devices, and tell when the enclosure is too small', () => {
   boards.setBoard({ id: board.id, places: 10, per_row: 4 });
   for (const width of [3, 2, 2, 1.5]) add('breaker', null, { width });
-  const rows = () => diagram.pack(board).map(({ devices, places, extra }) => [devices.map(({ width }) => width), places, extra]);
+  const rows = () => boards.pack(board).map(({ devices, places, extra }) => [devices.map(({ width }) => width), places, extra]);
   assert.deepEqual(rows(), [[[3], 4, false], [[2, 2], 4, false], [[1.5], 2, false]]);
   add('breaker', null, { width: 1 });
   assert.deepEqual(rows().slice(2), [[[1.5], 2, false], [[1], null, true]]);
@@ -182,7 +182,42 @@ test('a device of unknown width takes at least a module per phase', () => {
   for (const [kind, poles, least] of [['breaker', '1N', 1], ['rcd', '3N', 3], ['voltage_relay', '3N', 1]]) {
     assert.equal(boards.leastWidth(boards.findDevice(add(kind, null, { poles })).device), least);
   }
-  assert.deepEqual(boards.modules(board), { used: 0, unknown: 3, free: 6, missing: 0 });
+  assert.deepEqual(boards.modules(board), { used: 0, unknown: 3, free: 6, missing: 0, unplaced: 0 });
   add('breaker', null, { poles: '2' });
-  assert.deepEqual(boards.modules(board), { used: 2, unknown: 3, free: 4, missing: 1 }, 'they surely do not fit');
+  assert.deepEqual(boards.modules(board), { used: 2, unknown: 3, free: 4, missing: 1, unplaced: 2 }, 'they surely do not fit');
+});
+
+test('a narrow rail still tells sources and numbers of lines apart', () => {
+  const on = () => texts(draw().at(-1).svg);
+  const group = name => add('breaker', add('rcd', null, { poles: '2', name }), { poles: '1', current: 16, curve: 'C' });
+  boards.setBoard({ id: board.id, places: 36, per_row: 36 });
+  const first = group(''), second = group('');
+  assert.deepEqual(on().join(' ').match(/от QD\d/g), ['от QD1', 'от QD2']);
+  for (const [i, id] of [first, second].entries()) boards.setDevice(board.id, { id: boards.findDevice(id).device.from, name: ['УЗО кухня', 'УЗО ванная'][i] });
+  boards.setBoard({ id: board.id, places: 12, per_row: 12 });
+  assert.deepEqual(on().join(' ').match(/от УЗО [а-я]+/g), ['от УЗО кухня', 'от УЗО ванная']);
+
+  boards.setBoard({ id: board.id, places: 48, per_row: 48 });
+  for (let number = 12; number < 16; number++) line(first, undefined, undefined, undefined, { number, name: 'Комната ' + number });
+  assert.match(on().join(' '), /Л12, Л13, Л14, Л15/);
+});
+
+test('texts of half a module stay inside the device', () => {
+  boards.setBoard({ id: board.id, places: 48, per_row: 48 });
+  add('rcbo', null, { width: 0.5, poles: '1N', current: 16, curve: 'C', leakage: 30, rcd_type: 'AC' });
+  const right = 10 + 277 / 48 / 2;
+  const found = [...draw().at(-1).svg.matchAll(/<text x="([\d.]+)"[^>]*font-size="([\d.]+)"[^>]*>([^<]*)</g)].map(([, x, size, text]) => [text, 10 + Number(x) + diagram.measure(text, Number(size))]);
+  for (const rating of ['C16', '1P+N', '30', 'мА', 'тип', 'AC']) assert(found.find(([text]) => text === rating)?.[1] <= right, rating);
+});
+
+test('devices may fit into a board by number but not on its rails', () => {
+  boards.setBoard({ id: board.id, places: 12, per_row: 6 });
+  for (let i = 0; i < 3; i++) add('rcd', null, { poles: '4' });
+  assert.deepEqual(boards.modules(board), { used: 12, unknown: 0, free: 0, missing: 0, unplaced: 4 });
+  boards.setBoard({ id: board.id, per_row: 12 });
+  assert.equal(boards.modules(board).unplaced, 0);
+  // Nobody said how long the rails of a big enclosure are.
+  boards.setBoard({ id: board.id, places: 13, per_row: null });
+  add('breaker', null, { poles: '1' });
+  assert.equal(boards.modules(board).unplaced, 0);
 });

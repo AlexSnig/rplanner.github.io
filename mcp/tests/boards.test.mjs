@@ -73,7 +73,7 @@ test('an agent fills a board in one step', async () => {
   ] });
   garage = (await call('set_board', { name: 'Гараж', item: garageSymbol, fed_by: lines[1] })).board;
   const [board, other] = await report();
-  assert.deepEqual([board.name, board.item, board.places, board.modules], ['ЩО-1', symbol, 12, { used: 8, unknown: 0, free: 4, missing: 0 }]);
+  assert.deepEqual([board.name, board.item, board.places, board.modules], ['ЩО-1', symbol, 12, { used: 8, unknown: 0, free: 4, missing: 0, unplaced: 0 }]);
   assert.deepEqual(board.devices.map(({ id, depth }) => [id, depth]), devices.map((id, i) => [id, [0, 1, 1, 2, 2][i]]));
   assert.equal(board.devices[3].title, 'Автомат «QF1» C16 · 1P');
   assert.equal(other.fed_by, lines[1]);
@@ -175,7 +175,7 @@ test('the window edits the board and keeps its keys to itself', async () => {
   const [board] = await report();
   const relay = board.devices.at(-1);
   assert.deepEqual([relay.kind, relay.from, relay.current, relay.poles, relay.width], ['voltage_relay', group, 63, '2', 3]);
-  assert.deepEqual(board.modules, { used: 11, unknown: 0, free: 1, missing: 0 });
+  assert.deepEqual(board.modules, { used: 11, unknown: 0, free: 1, missing: 0, unplaced: 0 });
   assert.equal(board.lines.length, 4);
 
   // Devices that would close a loop are not offered as a source.

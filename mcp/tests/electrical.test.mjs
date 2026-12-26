@@ -255,6 +255,29 @@ test('lighting is shown and hidden by its own switches, whatever wires are chose
   assert.equal(await colour(), own, 'its own sheet gives the strip its colour back');
 });
 
+test('several lamps can be selected and deleted only on their own sheet', async () => {
+  // Off the centre, where a number of a dimension may lie.
+  const spot = id => page.evaluate(id => { const { x, y, width, height } = ITEMS[id].image.node.getBoundingClientRect(); return [x + width / 2 + 5, y + height / 2 - 5]; }, id);
+  const left = ids => page.evaluate(ids => ids.filter(id => ITEMS[id]).length, ids);
+  for (const [sheet, tab, expected] of [['cables', 'power', 2], ['cables', 'all', 2], ['light_connections', '', 2], ['light', '', 0]]) {
+    const pair = [await place('lightspot', 350, 600), await place('lightspot', 420, 600)];
+    await call('show_sheet', { sheet });
+    if (tab) await page.click(`.electric_wires_tab[data-type="${tab}"]`);
+    await page.keyboard.down('Control');
+    for (const id of pair) {
+      const [x, y] = await spot(id);
+      await page.mouse.move(x - 3, y);
+      await page.mouse.move(x, y, { steps: 3 });
+      await page.mouse.down();
+      await page.mouse.up();
+    }
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Delete');
+    assert.equal(await left(pair), expected, `${sheet} ${tab}`);
+    if (expected) await call('delete_objects', { collection: 'items', ids: pair });
+  }
+});
+
 test('wiring, light groups and lengths survive a reload unchanged', async () => {
   await route(CEILING);
   await cable('wire_3_25', board, at(500, 350), socketB);
