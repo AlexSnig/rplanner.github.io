@@ -1,12 +1,42 @@
 // Keep the summary independent of the native filter. A branched graph is one line.
 const wiringLayers = (() => {
     let frame = 0;
+    let reserve = 0; // per cent on top of the calculated length, stored in the plan as cable_reserve
     const layers = {
         lights: true,
         sockets: true,
         hidden(props) {
             return (!layers.lights && (props.plan?.light || cabling.is_strip({props}))) ||
                 (!layers.sockets && (props.name === 'socket_group' || props.plan?.sockets && !props.plan?.cables));
+        },
+        // The core counts one rise or drop for every device. A device in the middle of a chain needs one for
+        // each cable that meets there. Boards and boxes never do: every cable from them is a line of its own.
+        // Returns the centimetres to add. Lamps and sockets on the ceiling need nothing.
+        chainLifting(line, alongCeiling) {
+            let extra = 0;
+            for (const id of Object.keys(line.items)) {
+                const props = ITEMS[id.split('|s|')[0]]?.props;
+                const cables = props ? line.getConnectedVertexes(id).length : 0;
+                if (cables < 2) continue;
+                const onFloor = ['floor_socket', 'floor_wire'].includes(props.name);
+                const height = onFloor ? 0 : global_tools[props.name]?.anchor === 'wall' && parseFloat(props.over_floor?.value);
+                if (Number.isFinite(height)) extra += (cables - 1) * (alongCeiling ? params.total_height - height : height);
+            }
+            return extra;
+        },
+        get reserve() {
+            return reserve;
+        },
+        set reserve(percent) {
+            reserve = Math.min(Math.max(Number(percent) || 0, 0), 100);
+            this.schedule();
+        },
+        withReserve: metres => metres * (1 + reserve / 100),
+        saveReserve(document) {
+            if (reserve) document.cable_reserve = reserve;
+        },
+        loadReserve(document) {
+            this.reserve = document.cable_reserve;
         },
         schedule() {
             if (!frame && plan === 'cables') frame = requestAnimationFrame(render);
@@ -22,6 +52,9 @@ const wiringLayers = (() => {
         document.getElementById('wiring_line_count').textContent = wires.length;
         document.getElementById('wiring_total_length').textContent = metres(length);
         document.getElementById('wiring_full_length').textContent = metres(full);
+        document.getElementById('wiring_reserve_length').textContent = metres(layers.withReserve(full));
+        const field = document.getElementById('wiring_reserve');
+        if (field !== document.activeElement) field.value = reserve;
     }
     $(function() {
         const mobileSheet = document.getElementById('compact_sheet');
@@ -45,6 +78,12 @@ const wiringLayers = (() => {
             mobileSheet.value = tab.dataset.plan;
             toggle.textContent = tab.dataset.plan === 'sockets' ? 'Комплектация' : 'Группы и комплектация';
         }).observe(document.getElementById('groups_navi'), {subtree: true, attributes: true, attributeFilter: ['class']});
+        const field = document.getElementById('wiring_reserve');
+        field.addEventListener('change', () => {
+            layers.reserve = field.value;
+            field.value = reserve;
+            project.localSave();
+        });
         for (const key of ['lights', 'sockets']) {
             const input = document.getElementById('wiring_' + key);
             input.checked = layers[key];

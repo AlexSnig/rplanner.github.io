@@ -22,9 +22,11 @@ const agentBridge = (() => {
         return drawing;
     }
 
-    // The revision depends on content only, so it survives a page reload.
+    // The revision depends on content only, so it survives a page reload. Walls that are not square to the axes
+    // move by about 1e-11 cm every time they are drawn, which is not an edit.
     function revisionOf(document) {
-        const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined : value);
+        const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined :
+            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
         let a = 0xdeadbeef, b = 0x41c6ce57;
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
@@ -53,6 +55,19 @@ const agentBridge = (() => {
         project.draw({rooms: 1});
         svg.viewbox({x: view.x, y: view.y, width: view.width, height: view.height});
         grid.update();
+    }
+
+    // Rooms and their heights are worked out on the sheet of new walls. The core does this on every save, about
+    // a second after an edit. Do it at once, or the revision given to the agent would go stale by itself.
+    function drawWithRooms() {
+        const sheet = [plan, plans];
+        try {
+            [plan, plans] = ['c', 'cd'];
+            project.draw({for3d: 1, rooms: 1});
+        } finally {
+            [plan, plans] = sheet;
+        }
+        project.draw({rooms: 1});
     }
 
     function assertIdle() {
@@ -140,7 +155,7 @@ const agentBridge = (() => {
         try {
             outcome = await watch(notices => command.run(args, agentBridge, notices));
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
-            project.draw({rooms: 1});
+            drawWithRooms();
             after = copy();
         } catch (error) {
             manager_lining.hide_temporary_line();

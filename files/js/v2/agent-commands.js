@@ -339,7 +339,7 @@ const agentCommands = (() => {
 
     define('get_quantities', {
         kind: 'read',
-        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls).',
+        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls). For cables length_with_lifting_m is the calculated length and length_with_reserve_m adds the reserve of the project.',
         run() {
             manager_lining.project_update_length();
             const items = {};
@@ -358,9 +358,12 @@ const agentCommands = (() => {
                     if (name === 'cables_socket') row.length_with_lifting_m = round((row.length_with_lifting_m || 0) + line.length_cables + line.length_lifting);
                 }
             }
+            for (const row of Object.values(lines)) {
+                if (row.collection === 'cables_socket') row.length_with_reserve_m = round(wiringLayers.withReserve(row.length_with_lifting_m));
+            }
             const {sockets, switches, frames} = window.getEquipmentSummary();
             const finishes = Object.values(ROOMS2).map(room => ({room: room.id, name: roomName(room), ...finishesOf(room)})).filter(room => Object.keys(room).length > 2);
-            return {items: Object.values(items), lines: Object.values(lines), equipment: {sockets, switches, frames}, finishes};
+            return {items: Object.values(items), lines: Object.values(lines), cable_reserve_percent: wiringLayers.reserve, equipment: {sockets, switches, frames}, finishes};
         }
     });
 
@@ -1039,6 +1042,16 @@ const agentCommands = (() => {
         required: ['height'],
         run({height}) {
             project.setHeigth(height);
+        }
+    });
+
+    define('set_cable_reserve', {
+        kind: 'edit',
+        description: 'Set the reserve of cable for waste and coil ends, in per cent of the calculated length. There is no standard value: ask the user.',
+        input: {percent: number('Per cent', {minimum: 0, maximum: 100})},
+        required: ['percent'],
+        run({percent}) {
+            wiringLayers.reserve = percent;
         }
     });
 
