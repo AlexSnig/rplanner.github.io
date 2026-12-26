@@ -65,3 +65,21 @@ test('switch keys, colours, strip anchors, cable bends and branches survive impo
     assert.equal(data.led_strips.strip.props.cables_socket.cable_wire_3_15_id, 'line');
     assert.equal(input.led_strips[0].props, undefined);
 });
+
+test('the edges of ceilings are converted, also in plans that were converted without them', () => {
+    const edges = () => [{s: point(0, 0), e: point(30, 40)}, {s: point(30, 40), e: point(0, 40)}, {s: point(0, 40), e: point(0, 0)}];
+    const room = () => ({id: 'r', plan: 'init', ceilings: [{id: 'c', edges: edges()}, {id: 'none'}]});
+    const expected = [
+        {p1: point(0, 0), p2: point(30, 40), c: point(15, 20), length: 50},
+        {p1: point(30, 40), p2: point(0, 40), c: point(15, 40), length: 30},
+        {p1: point(0, 40), p2: point(0, 0), c: point(0, 20), length: 40}
+    ];
+    const old = {walls: [], items: [], rooms2: [room()]};
+    const plan = upgrade(old);
+    assert.deepEqual(plan.rooms2.r.ceilings, [{id: 'c', edges: expected}, {id: 'none'}]);
+    assert.deepEqual(old.rooms2, [room()], 'the imported file stays as it was');
+
+    const saved = {v: 3, walls: {}, items: {}, rooms2: {r: room(), empty: {id: 'empty'}}};
+    assert.deepEqual(upgrade(saved).rooms2.r.ceilings[0].edges, expected);
+    assert.deepEqual(upgrade(JSON.parse(JSON.stringify(saved))), saved, 'the second pass changes nothing');
+});

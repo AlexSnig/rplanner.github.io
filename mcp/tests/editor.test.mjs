@@ -160,6 +160,12 @@ test('exports, imports and converts plan files', async () => {
   assert.deepEqual((await call('list_plan_files')).files, ['old.plan', 'room.plan']);
   await call('import_plan', { name: 'old.plan' });
   assert.equal((await call('list_objects', { collection: 'walls' })).total, 31);
+  // Every sheet has to open with a converted plan: one that fails leaves the editor behind a grey screen.
+  const { sheets, rooms } = await call('get_overview');
+  assert(sheets.length > 20);
+  for (const sheet of sheets) await call('show_sheet', { sheet: sheet.id });
+  await call('set_finish', { room: rooms[0].id, type: 'stretch_ceiling' });
+  assert.match(JSON.stringify(await call('get_quantities')), /stretch_ceiling/);
   await call('import_plan', { name: 'room.plan' });
   const { counts } = await call('get_overview');
   for (const name of ['walls', 'pillars', 'items', 'cables', 'cables_socket', 'pipes', 'led_strips', 'comments', 'rulers']) {
