@@ -1089,7 +1089,7 @@ const agentCommands = (() => {
 
     define('get_boards', {
         kind: 'read',
-        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, used DIN modules. Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
+        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, used DIN modules ("missing" = do not fit at all, "unplaced" = do not fit on the rails in this order). Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
         run(args, bridge) {
             manager_lining.project_update_length();
             const survey = boardModel.survey();

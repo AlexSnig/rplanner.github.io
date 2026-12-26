@@ -66,9 +66,9 @@ test('modules are counted only where the width is known', () => {
   boards.setDevice(id, { kind: 'rcd', poles: '4' });
   const relay = boards.setDevice(id, { kind: 'voltage_relay', poles: '2' });
   boards.setDevice(id, { kind: 'breaker', poles: '1N' });
-  assert.deepEqual(boards.modules(boards.get(id)), { used: 6, unknown: 2, free: 6, missing: 0 });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 6, unknown: 2, free: 6, missing: 0, unplaced: 0 });
   boards.setDevice(id, { id: relay.id, width: 3 });
-  assert.deepEqual(boards.modules(boards.get(id)), { used: 9, unknown: 1, free: 3, missing: 0 });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 9, unknown: 1, free: 3, missing: 0, unplaced: 0 });
   boards.setDevice(id, { id: relay.id, width: null });
   assert.equal('width' in relay, false);
   assert.throws(() => boards.setBoard({ id, places: 2.5 }), /whole number/);

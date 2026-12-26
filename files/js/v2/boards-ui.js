@@ -111,21 +111,21 @@ const boardsUi = (() => {
     }
 
     function settings(board) {
-        const {used, unknown, free, missing} = boards.modules(board);
+        const {used, unknown, free, missing, unplaced} = boards.modules(board);
         const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
         const symbols = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(other => other !== board && other.item === id));
         const sources = boards.all().filter(other => other !== board && !boards.feeds(board.id, other.id))
             .flatMap(other => other.lines.map(line => [line.id, lineIn(other, line)]));
         const space = `Занято ${String(used).replace('.', ',')} мод.` +
             (unknown ? ` и ещё аппаратов без указанной ширины: ${unknown}.` : '') +
-            (free === null ? '' : missing ? ` Не хватает мест: ${unknown ? 'не меньше ' : ''}${String(missing).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
+            (free === null ? '' : missing ? ` Не хватает мест: ${unknown ? 'не меньше ' : ''}${String(missing).replace('.', ',')}.` : unplaced ? ` В этом порядке на рейки не помещается: ${String(unplaced).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
         return el('section', {className: 'boards_settings'},
             labelled('Название', input('name', board.name, name => set({name}))),
             labelled('Щиток на плане', choice('item', [['', 'Нет на плане'], ...symbols.map(id => [id, symbolTitle(id)])], ITEMS[board.item] && board.item, item => set({item}))),
             labelled('Питание', choice('fed_by', [['', 'Ввод'], ...sources], board.fed_by, fed_by => set({fed_by}))),
             labelled('Мест, мод.', number('places', board.places, places => set({places}), {min: 1, max: 1000, step: 1})),
-            labelled('В ряду, мод.', number('per_row', board.per_row, per_row => set({per_row}), {min: 1, max: 48, step: 1, placeholder: boardDiagram.perRow(board)})),
-            el('p', {className: missing ? 'boards_warning' : '', textContent: space}),
+            labelled('В ряду, мод.', number('per_row', board.per_row, per_row => set({per_row}), {min: 1, max: 48, step: 1, placeholder: boards.perRow(board)})),
+            el('p', {className: missing || unplaced ? 'boards_warning' : '', textContent: space}),
             el('div', {className: 'boards_actions'},
                 button('pdf', 'Скачать PDF', () => savePdf(board), {disabled: !board.devices.length && !board.lines.length}),
                 button('csv', 'Скачать CSV', () => window.downloadCsv(boards.csvRows(board, boards.survey(), wiringLayers.withReserve), boards.CSV_HEADER, board.name || 'Щит')),
