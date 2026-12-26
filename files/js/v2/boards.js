@@ -1,9 +1,9 @@
 // Contents of electrical boards: the devices, what feeds what, and the lines with their cables.
 // The browser and Node.js both load this file. boards-ui.js shows the data, agent-commands.js gives it to agents.
 //
-//   board  {id, name, item, fed_by, places, devices, lines}
+//   board  {id, name, item, fed_by, places, per_row, devices, lines}
 //          item = ID of the symbol on the plan or null, fed_by = ID of a line of another board or null,
-//          places = DIN modules that fit into the enclosure
+//          places = DIN modules that fit into the enclosure, per_row = how many of them one rail takes
 //   device {id, kind, from, name, note, width, …fields of its kind}
 //          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
 //   line   {id, number, name, device, laying, cables}
@@ -40,6 +40,9 @@ const boards = (() => {
     // Reference methods of IEC 60364-5-52, table B.52.1, for a cable with several cores: items 60, 42 and 40, 40, 57 and 20, 2.
     // Without a conduit a void counts as B2 below 5 cable diameters and as B1 from there on.
     const LAYING = {B2: 'В трубе, гофре или узкой пустоте', B1: 'Без трубы в пустоте от 5 диаметров кабеля', C: 'В штукатурке или по стене', A2: 'В утеплённой стене'};
+    // Letters of ГОСТ 2.710-81. It has none for residual current and arc fault devices: QD and QFD are customary, Q stands for any
+    // switchgear of a power circuit, A for any device.
+    const CODES = {breaker: 'QF', rcd: 'QD', rcbo: 'QFD', afdd: 'Q', spd: 'FV', voltage_relay: 'KV', switch: 'QS', contactor: 'KM', meter: 'PI', other: 'A'};
     const COMMON = ['kind', 'from', 'name', 'note', 'width'];
     const BOXES = ['electric_box', 'electric_box_wall'];
     const SYMBOLS = ['electric_shield', 'electric_shield_internal', 'electric_shield_old'];
@@ -64,6 +67,9 @@ const boards = (() => {
         for (const source of isRecord(document?.boards) ? Object.values(document.boards) : []) {
             if (!isRecord(source) || !source.id) continue;
             const board = {...source, id: String(source.id), name: String(source.name ?? ''), devices: records(source.devices), lines: records(source.lines)};
+            for (const field of ['places', 'per_row']) {
+                try { put(board, {[field]: wholePlaces(field, board[field])}); } catch { delete board[field]; }
+            }
             for (const device of board.devices) {
                 for (const field of Object.keys(FIELDS).filter(field => field in device)) {
                     try { put(device, {[field]: checked(field, device[field])}); } catch { delete device[field]; }
@@ -175,14 +181,17 @@ const boards = (() => {
         }
     }
 
+    function wholePlaces(field, value) {
+        const max = field === 'places' ? 1000 : 48;
+        if (value && !(Number.isInteger(value) && value > 0 && value <= max)) throw new Error(`"${field}" must be a whole number up to ${max}.`);
+        return value || null;
+    }
+
     function setBoard({id, ...given}) {
         const board = id ? getBoard(id) : {id: newId(), name: '', item: null, fed_by: null, devices: [], lines: []};
         const next = {};
         if ('name' in given) next.name = String(given.name ?? '').trim();
-        if ('places' in given) {
-            next.places = given.places || null;
-            if (next.places && !(Number.isInteger(next.places) && next.places > 0 && next.places <= 1000)) throw new Error('"places" must be a whole number up to 1000.');
-        }
+        for (const field of ['places', 'per_row']) if (field in given) next[field] = wholePlaces(field, given[field]);
         if ('item' in given) {
             next.item = given.item || null;
             const other = next.item && all().find(other => other.id !== board.id && other.item === next.item);
@@ -196,7 +205,7 @@ const boards = (() => {
         }
         if (!id && !next.name) next.name = freeName();
         for (const key of Object.keys(next)) {
-            if (key === 'places') put(board, {places: next.places});
+            if (key === 'places' || key === 'per_row') put(board, {[key]: next[key]});
             else board[key] = next[key];
         }
         state.set(board.id, board);
@@ -386,13 +395,38 @@ const boards = (() => {
 
     const widthOf = device => Number(device.width) || (kindOf(device).wide && Number(device.poles)) || 0;
 
+    // The least a device can take when its width is unknown: a module per phase for kinds that take one per pole.
+    const leastWidth = device => widthOf(device) || (kindOf(device).wide && parseInt(device.poles)) || 1;
+
+    // "missing" = modules that surely do not fit.
     function modules(board) {
-        const widths = board.devices.map(widthOf);
-        const used = widths.reduce((sum, width) => sum + width, 0);
-        return {used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null};
+        const sum = widths => widths.reduce((sum, width) => sum + width, 0);
+        const widths = board.devices.map(widthOf), used = sum(widths);
+        return {
+            used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null,
+            missing: board.places ? Math.max(0, sum(board.devices.map(leastWidth)) - board.places) : 0
+        };
     }
 
     const title = device => kindOf(device).title + (device.name ? ` «${device.name}»` : '');
+
+    // What a device is called on diagrams: its own name, or letters and the next free number.
+    function codes(board) {
+        const taken = new Set(board.devices.map(({name}) => name)), found = new Map(), last = {};
+        for (const {device} of tree(board)) {
+            const letters = CODES[device.kind] || CODES.other;
+            let code = device.name;
+            while (!code || (code !== device.name && taken.has(code))) code = letters + (last[letters] = (last[letters] || 0) + 1);
+            found.set(device.id, code);
+        }
+        return found;
+    }
+
+    // A device in a list, where several may have the same title.
+    function label(device) {
+        const own = !device.name && findDevice(device.id);
+        return (own ? codes(own.board).get(device.id) + ' ' : '') + title(device);
+    }
 
     function ratings(device) {
         const {fields} = kindOf(device);
@@ -413,12 +447,12 @@ const boards = (() => {
         const metres = value => round(value).toFixed(2).replace('.', ',');
         const nameOf = id => {
             const device = board.devices.find(device => device.id === id);
-            return device ? [title(device), ratings(device)].filter(Boolean).join(' ') : '';
+            return device ? [label(device), ratings(device)].filter(Boolean).join(' ') : '';
         };
         const source = findLine(board.fed_by);
         const inlet = source ? `${source.board.name} ${lineTitle(source.line)}` : 'Ввод';
         return [
-            ...tree(board).map(({device}, i) => ['Аппараты', i + 1, title(device), ratings(device),
+            ...tree(board).map(({device}, i) => ['Аппараты', i + 1, label(device), ratings(device),
                 device.from ? nameOf(device.from) : inlet, String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
             ...board.lines.flatMap(line => {
                 const {types} = lines.get(line.id);
@@ -431,7 +465,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, modules, title, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

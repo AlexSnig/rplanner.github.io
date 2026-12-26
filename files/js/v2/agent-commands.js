@@ -1073,10 +1073,11 @@ const agentCommands = (() => {
 
     function boardReport(board, survey) {
         const metres = cables => round(cables.reduce((sum, {length}) => sum + length, 0));
+        const codes = boardModel.codes(board);
         return {
             id: board.id, name: board.name, item: board.item, ...(board.item && !ITEMS[board.item] && {item_note: 'This symbol is not on the plan any more.'}),
-            fed_by: board.fed_by, places: board.places ?? null, modules: boardModel.modules(board),
-            devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
+            fed_by: board.fed_by, places: board.places ?? null, per_row: board.per_row ?? null, modules: boardModel.modules(board),
+            devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, code: codes.get(device.id), title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
             lines: board.lines.map(line => {
                 const {cables, length} = survey.lines.get(line.id);
                 return {id: line.id, number: line.number, name: line.name, device: line.device, laying: line.laying ?? null,
@@ -1110,6 +1111,20 @@ const agentCommands = (() => {
         }
     });
 
+    define('get_board_diagram', {
+        kind: 'read',
+        description: 'Draws a board as the user prints it: the one-line diagram with a table of lines, then the DIN rail. Returns one A4 sheet as a PNG and the titles of all sheets. The user saves them all as a PDF from the window of the board.',
+        input: {
+            board: text('ID of the board.'), sheet: {type: 'integer', minimum: 1, description: 'Number of the sheet. Default 1.'},
+            pixels: {type: 'integer', minimum: 800, maximum: 2400, description: 'Width of the image. Default 1600.'}
+        },
+        required: ['board'],
+        run({board, sheet, pixels}) {
+            manager_lining.project_update_length();
+            return boardsUi.picture(boardModel.get(board), sheet, pixels);
+        }
+    });
+
     define('set_board', {
         kind: 'edit',
         description: 'Create an electrical board, or change one when "id" is given. A board may exist without a symbol on the plan, e.g. a meter board on the staircase.',
@@ -1117,7 +1132,8 @@ const agentCommands = (() => {
             id: text('Board to change. Omit to create one.'), name: text('Name such as "ЩО-1". A new board gets the next free one.'),
             item: nullable(text('ID of its symbol on the plan: electric_shield, electric_shield_internal or electric_shield_old.')),
             fed_by: nullable(text('ID of the line of another board that feeds this one. null = its own supply.')),
-            places: nullable({type: 'integer', minimum: 1, maximum: 1000, description: 'DIN modules that fit into the enclosure'})
+            places: nullable({type: 'integer', minimum: 1, maximum: 1000, description: 'DIN modules that fit into the enclosure'}),
+            per_row: nullable({type: 'integer', minimum: 1, maximum: 48, description: 'How many of them fit on one rail. Without it the diagram takes 12.'})
         },
         run({id, ...values}) {
             if (values.item && !boardModel.SYMBOLS.includes(record('items', values.item).props.name)) throw new Error(`"${values.item}" is not a board symbol. Use list_objects with name "electric_shield" or "electric_shield_internal".`);

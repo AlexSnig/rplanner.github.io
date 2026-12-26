@@ -1,12 +1,12 @@
-// The window with the contents of boards, the row «Линия» in the menu of a cable and the button on the wiring sheet.
-// The data and its rules live in boards.js.
+// The window with the contents of boards, their sheets as a PDF, the row «Линия» in the menu of a cable and the button on the wiring sheet.
+// The data and its rules live in boards.js, the drawing of the sheets in board-diagram.js.
 const boardsUi = (() => {
     let dialog, tabs, content;
     let shown = null; // ID of the open board
     let symbol = null; // ID of a symbol that has no board yet, when the window was opened from it
     let selected = null; // ID of the device whose fields are open
     let message = '';
-    let checksOpen = true;
+    let checksOpen = true, sheetsOpen = false;
     let timer = 0, pointerDown = false, delayed = false;
 
     const metres = value => value.toFixed(2).replace('.', ',') + ' м';
@@ -106,26 +106,28 @@ const boardsUi = (() => {
         const survey = boards.survey();
         return [
             el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
-            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), cables(survey)
+            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), sheets(board, survey), cables(survey)
         ];
     }
 
     function settings(board) {
-        const {used, unknown, free} = boards.modules(board);
+        const {used, unknown, free, missing} = boards.modules(board);
         const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
         const symbols = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(other => other !== board && other.item === id));
         const sources = boards.all().filter(other => other !== board && !boards.feeds(board.id, other.id))
             .flatMap(other => other.lines.map(line => [line.id, lineIn(other, line)]));
         const space = `Занято ${String(used).replace('.', ',')} мод.` +
             (unknown ? ` и ещё аппаратов без указанной ширины: ${unknown}.` : '') +
-            (free === null ? '' : free < 0 ? ` Не хватает мест: ${String(-free).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
+            (free === null ? '' : missing ? ` Не хватает мест: ${unknown ? 'не меньше ' : ''}${String(missing).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
         return el('section', {className: 'boards_settings'},
             labelled('Название', input('name', board.name, name => set({name}))),
             labelled('Щиток на плане', choice('item', [['', 'Нет на плане'], ...symbols.map(id => [id, symbolTitle(id)])], ITEMS[board.item] && board.item, item => set({item}))),
             labelled('Питание', choice('fed_by', [['', 'Ввод'], ...sources], board.fed_by, fed_by => set({fed_by}))),
             labelled('Мест, мод.', number('places', board.places, places => set({places}), {min: 1, max: 1000, step: 1})),
-            el('p', {className: free < 0 ? 'boards_warning' : '', textContent: space}),
+            labelled('В ряду, мод.', number('per_row', board.per_row, per_row => set({per_row}), {min: 1, max: 48, step: 1, placeholder: boardDiagram.perRow(board)})),
+            el('p', {className: missing ? 'boards_warning' : '', textContent: space}),
             el('div', {className: 'boards_actions'},
+                button('pdf', 'Скачать PDF', () => savePdf(board), {disabled: !board.devices.length && !board.lines.length}),
                 button('csv', 'Скачать CSV', () => window.downloadCsv(boards.csvRows(board, boards.survey(), wiringLayers.withReserve), boards.CSV_HEADER, board.name || 'Щит')),
                 button('delete', 'Удалить щит', () => {
                     if ((board.devices.length || board.lines.length) && !confirm(`Удалить «${board.name}» вместе с аппаратами и линиями? Кабели на плане останутся.`)) return;
@@ -162,6 +164,7 @@ const boardsUi = (() => {
     }
 
     function devices(board, survey) {
+        const codes = boards.codes(board);
         const rows = boards.tree(board).flatMap(({device, depth, lines}) => {
             const {id} = device, siblings = board.devices.filter(({from}) => from === device.from);
             const indent = node => { node.style.setProperty('--depth', depth); return node; };
@@ -169,6 +172,7 @@ const boardsUi = (() => {
             return [
                 indent(el('div', {className: 'boards_device'},
                     button('device:' + id, boards.title(device), () => { selected = selected === id ? null : id; schedule(); }, {className: 'boards_title', ariaExpanded: String(selected === id)}),
+                    device.name ? '' : el('span', {className: 'boards_code', textContent: codes.get(id)}),
                     el('span', {className: 'boards_ratings', textContent: boards.ratings(device)}),
                     el('span', {className: 'boards_width', textContent: width ? String(width).replace('.', ',') + ' мод.' : 'ширина?'}),
                     button('up:' + id, '↑', () => commit(() => boards.moveDevice(id, -1)), {disabled: siblings[0] === device, ariaLabel: 'Выше'}),
@@ -185,10 +189,13 @@ const boardsUi = (() => {
         const {id} = device;
         const set = values => commit(() => boards.setDevice(board.id, {id, ...values}));
         const {fields} = boards.KINDS[device.kind] || boards.KINDS.other;
+        // Nothing can be fed from a surge protection device.
+        const isFeeder = boards.below(board, id).size || board.lines.some(line => line.device === id);
+        const options = kinds().filter(([kind]) => kind !== 'spd' || !isFeeder);
         const feeders = board.devices.filter(other => other !== device && other.kind !== 'spd' && !boards.below(board, id).has(other.id));
         return el('div', {className: 'boards_editor'},
-            labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? kinds() : [[device.kind, device.kind], ...kinds()], device.kind, kind => set({kind}))),
-            labelled('Питание от', choice('from', [['', 'Ввод щита'], ...feeders.map(other => [other.id, [boards.title(other), boards.ratings(other)].filter(Boolean).join(' ')])], device.from, from => set({from}))),
+            labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? options : [[device.kind, device.kind], ...options], device.kind, kind => set({kind}))),
+            labelled('Питание от', choice('from', [['', 'Ввод щита'], ...feeders.map(other => [other.id, [boards.label(other), boards.ratings(other)].filter(Boolean).join(' ')])], device.from, from => set({from}))),
             ...[...fields, 'width'].map(field => {
                 const {title, values, flag, max} = boards.FIELDS[field];
                 if (flag) return labelled(title, el('input', {type: 'checkbox', key: field, checked: Boolean(device[field]), onchange: event => set({[field]: event.target.checked})}));
@@ -205,7 +212,7 @@ const boardsUi = (() => {
 
     function lines(board, survey) {
         const feeders = [['', '—'], ...board.devices.filter(({kind}) => kind !== 'spd')
-            .map(device => [device.id, [boards.title(device), boards.ratings(device)].filter(Boolean).join(' ')])];
+            .map(device => [device.id, [boards.label(device), boards.ratings(device)].filter(Boolean).join(' ')])];
         const head = ['№', 'Название', 'Аппарат', 'Прокладка', 'Кабель', 'Длина', 'С запасом', ''];
         const rows = board.lines.map(line => {
             const set = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));
@@ -225,6 +232,71 @@ const boardsUi = (() => {
                 el('thead', {}, el('tr', {}, ...head.map(textContent => el('th', {textContent})))),
                 el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map(cell => el('td', {}, cell))))))) : '',
             button('add_line', '＋ Линия', () => commit(() => boards.setLine(board.id, {}))));
+    }
+
+    // ---- the diagram and the rail ----
+
+    const sheetsOf = (board, survey = boards.survey()) =>
+        boardDiagram.sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('ru-RU')});
+
+    // The drawing font comes with the PDF library. The window and pictures of a sheet need it as well.
+    let font = '';
+    const fontRule = () => font ||= `@font-face{font-family:${boardDiagram.FONT};src:url(data:font/ttf;base64,${new jsPDF().getFileFromVFS('Isocpeur_normal.ttf')})}`;
+
+    function drawing(svg) {
+        const holder = el('div', {className: 'boards_sheet'});
+        holder.innerHTML = svg; // board-diagram.js escapes every text in it
+        return holder;
+    }
+
+    function sheets(board, survey) {
+        if (!board.devices.length && !board.lines.length) return '';
+        if (sheetsOpen && !document.getElementById('boards_font')) document.head.append(el('style', {id: 'boards_font', textContent: fontRule()}));
+        const details = el('details', {open: sheetsOpen},
+            el('summary', {key: 'sheets'}, el('h3', {textContent: 'Схема и DIN-рейка'})),
+            ...sheetsOpen ? sheetsOf(board, survey).map(({svg}) => drawing(svg)) : []);
+        details.ontoggle = () => {
+            if (details.open === sheetsOpen) return;
+            sheetsOpen = details.open;
+            schedule();
+        };
+        return el('section', {className: 'boards_sheets'}, details);
+    }
+
+    async function savePdf(board) {
+        const points = 72 / 25.4, stage = el('div', {className: 'boards_stage'});
+        message = '';
+        dialog.append(stage);
+        try {
+            const pdf = new jsPDF('l', 'pt', [boardDiagram.WIDTH * points, boardDiagram.HEIGHT * points]);
+            for (const [i, {svg}] of sheetsOf(board).entries()) {
+                if (i) pdf.addPage();
+                stage.replaceChildren(drawing(svg));
+                await svg2pdf(stage.querySelector('svg'), pdf, {xOffset: 0, yOffset: 0, scale: points});
+            }
+            pdf.save(`${(board.name || 'Щит').replace(/[\\/:*?"<>|]/g, '-')} ${new Date().toLocaleDateString('sv')}.pdf`);
+        } catch (error) {
+            message = 'Не получилось сохранить PDF: ' + error.message;
+        }
+        stage.remove();
+        schedule();
+    }
+
+    // A sheet as PNG for agents.
+    async function picture(board, number = 1, pixels = 1600) {
+        const list = sheetsOf(board), chosen = list[number - 1];
+        if (!list.length) throw new Error('This board has neither devices nor lines yet.');
+        if (!chosen) throw new Error(`"sheet" must be a number from 1 to ${list.length}.`);
+        const image = new Image();
+        image.src = URL.createObjectURL(new Blob([chosen.svg.replace('>', `><style>${fontRule()}</style>`)], {type: 'image/svg+xml'}));
+        try {
+            await image.decode();
+            const canvas = el('canvas', {width: pixels, height: Math.round(pixels * boardDiagram.HEIGHT / boardDiagram.WIDTH)});
+            canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+            return {image: canvas.toDataURL('image/png').split(',')[1], sheet: number, sheets: list.map(({title}) => title)};
+        } finally {
+            URL.revokeObjectURL(image.src);
+        }
     }
 
     function cables({free, conflicts}) {
@@ -343,5 +415,5 @@ const boardsUi = (() => {
         }
     });
 
-    return {open, boardMenu, cableMenu, cableNote, renderSummary};
+    return {open, boardMenu, cableMenu, cableNote, renderSummary, picture};
 })();

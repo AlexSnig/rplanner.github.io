@@ -32,14 +32,14 @@ const boardChecks = (() => {
 
     const SOCKETS = ['socket', 'socket_ip44', 'socket_power', 'socket_380', 'floor_socket', 'ceiling_socket'];
     const BATHS = /^(bathtub|steel_bath|asym_bath|separate_bath|cabin_with_bath|cabin_with_sauna|(rectangular_|rounded_|quarter_)?shower_(cabin|system|set|panel|screen|ladder|pan|faucet)|hidden_shower_system|ceiling_shower|pentagonal_shower_corner|bath_mixer)/;
-    const WET_NAMES = /ванн|душ|сануз|с\/у/i;
+    const WET_NAMES = /ванн|душ|сануз|санвуз|с\/[ув]/i;
 
     const comma = value => String(value).replace('.', ',');
     const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
     const hasRcd = ({kind, leakage}) => kind === 'rcd' || kind === 'rcbo' || (kind === 'afdd' && Boolean(leakage));
     const isAfdd = ({kind}) => kind === 'afdd';
     const isLight = ({kind}) => kind === 'lamp' || kind === 'strip';
-    const nameOf = device => [model.title(device), model.ratings(device)].filter(Boolean).join(' ');
+    const nameOf = device => [model.label(device), model.ratings(device)].filter(Boolean).join(' ');
 
     // «Л1», «Л1 и Л2», «Л1, Л2 и Л3»
     const listed = lines => lines.map(({number}) => 'Л' + number).join(', ').replace(/, ([^,]*)$/, ' и $1');
