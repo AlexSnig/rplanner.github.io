@@ -107,7 +107,7 @@ const boardsUi = (() => {
         const survey = boards.survey();
         return [
             el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
-            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), sheets(board, survey), labels(board, survey), cables(survey)
+            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), sheets(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
         ];
     }
 
@@ -239,9 +239,10 @@ const boardsUi = (() => {
 
     // ---- the diagram and the rail ----
 
-    // Two sets of sheets: "diagram" goes into the documents, "labels" are cut and glued to the board.
+    // Three sets of sheets: "diagram" goes into the documents, "labels" are cut and glued to the board, "protocol" is filled in by hand.
+    const FILES = {labels: ' наклейки', protocol: ' измерения'};
     const sheetsOf = (board, set = 'diagram', survey = boards.survey()) =>
-        (set === 'labels' ? boardLabels : boardDiagram).sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('ru-RU')});
+        ({labels: boardLabels, protocol: boardProtocol}[set] || boardDiagram).sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('ru-RU')});
 
     // The drawing font comes with the PDF library. The window and pictures of a sheet need it as well.
     let font = '';
@@ -280,6 +281,10 @@ const boardsUi = (() => {
             el('div', {className: 'boards_actions'}, button('labels_pdf', 'Скачать наклейки (PDF)', () => savePdf(board, 'labels')))));
     }
 
+    const protocol = (board, survey) => folded(board, survey, 'protocol', 'protocol', 'Бланк измерений', el('div', {className: 'boards_settings'},
+        el('p', {className: 'boards_hint', textContent: board.lines.length ? 'Строка на каждую линию с пустыми клетками: заполните их от руки после измерений.' : 'В щите пока нет линий.'}),
+        el('div', {className: 'boards_actions'}, button('protocol_pdf', 'Скачать бланк (PDF)', () => savePdf(board, 'protocol'), {disabled: !board.lines.length}))));
+
     async function savePdf(board, set = 'diagram') {
         const points = 72 / 25.4, stage = el('div', {className: 'boards_stage'});
         message = '';
@@ -291,7 +296,7 @@ const boardsUi = (() => {
                 stage.replaceChildren(drawing(svg));
                 await svg2pdf(stage.querySelector('svg'), pdf, {xOffset: 0, yOffset: 0, scale: points});
             }
-            pdf.save(`${(board.name || 'Щит').replace(/[\\/:*?"<>|]/g, '-')}${set === 'labels' ? ' наклейки' : ''} ${new Date().toLocaleDateString('sv')}.pdf`);
+            pdf.save(`${(board.name || 'Щит').replace(/[\\/:*?"<>|]/g, '-')}${FILES[set] || ''} ${new Date().toLocaleDateString('sv')}.pdf`);
         } catch (error) {
             message = 'Не получилось сохранить PDF: ' + error.message;
         }
@@ -302,7 +307,7 @@ const boardsUi = (() => {
     // A sheet as PNG for agents.
     async function picture(board, number = 1, pixels = 1600, set = 'diagram') {
         const list = sheetsOf(board, set), chosen = list[number - 1];
-        if (!list.length) throw new Error('This board has neither devices nor lines yet.');
+        if (!list.length) throw new Error(set === 'protocol' ? 'This board has no lines yet.' : 'This board has neither devices nor lines yet.');
         if (!chosen) throw new Error(`"sheet" must be a number from 1 to ${list.length}.`);
         const image = new Image();
         image.src = URL.createObjectURL(new Blob([chosen.svg.replace('>', `><style>${fontRule()}</style>`)], {type: 'image/svg+xml'}));

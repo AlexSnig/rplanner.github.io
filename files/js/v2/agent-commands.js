@@ -1114,10 +1114,10 @@ const agentCommands = (() => {
 
     define('get_board_diagram', {
         kind: 'read',
-        description: 'Draws a board as the user prints it: the one-line diagram with a table of lines, then the DIN rail. Returns one A4 sheet as a PNG and the titles of all sheets. With set "labels" it draws what is glued to the board: stickers for the devices at their real size and the list of lines for the door. The user saves each set as a PDF from the window of the board.',
+        description: 'Draws a board as the user prints it: the one-line diagram with a table of lines, then the DIN rail. Returns one A4 sheet as a PNG and the titles of all sheets. With set "labels" it draws what is glued to the board: stickers for the devices at their real size and the list of lines for the door. "protocol" is a form for measurements with empty cells. The user saves each set as a PDF from the window of the board.',
         input: {
             board: text('ID of the board.'), sheet: {type: 'integer', minimum: 1, description: 'Number of the sheet. Default 1.'},
-            set: {type: 'string', enum: ['diagram', 'labels'], description: 'Default diagram.'},
+            set: {type: 'string', enum: ['diagram', 'labels', 'protocol'], description: 'Default diagram.'},
             pixels: {type: 'integer', minimum: 800, maximum: 2400, description: 'Width of the image. Default 1600.'}
         },
         required: ['board'],
