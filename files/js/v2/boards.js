@@ -6,7 +6,8 @@
 //          places = DIN modules that fit into the enclosure
 //   device {id, kind, from, name, note, width, …fields of its kind}
 //          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
-//   line   {id, number, name, device, cables}
+//   line   {id, number, name, device, laying, cables}
+//          laying = how its cables are laid, a key of LAYING; it decides how much current they stand.
 //          cables = IDs from cables_socket. IDs of deleted cables may stay here and are ignored.
 //
 // The plan keeps this as boards: {<id>: board}, and only when there is a board, so other plans stay as they were.
@@ -36,6 +37,8 @@ const boards = (() => {
         meter: {title: 'Счётчик', fields: ['poles', 'current']},
         other: {title: 'Другой аппарат', fields: ['poles', 'current', 'phase']}
     };
+    // Reference methods of IEC 60364-5-52, table B.52.1, for a cable with several cores: items 60 and 40–42, 57 and 20, 2.
+    const LAYING = {B2: 'В трубе или в пустоте', C: 'В штукатурке или открыто', A2: 'В утеплённой стене'};
     const COMMON = ['kind', 'from', 'name', 'note', 'width'];
     const BOXES = ['electric_box', 'electric_box_wall'];
     const SYMBOLS = ['electric_shield', 'electric_shield_internal', 'electric_shield_old'];
@@ -61,6 +64,9 @@ const boards = (() => {
             if (!isRecord(source) || !source.id) continue;
             const board = {...source, id: String(source.id), name: String(source.name ?? ''), devices: records(source.devices), lines: records(source.lines)};
             for (const device of board.devices) {
+                for (const field of Object.keys(FIELDS).filter(field => field in device)) {
+                    try { put(device, {[field]: checked(field, device[field])}); } catch { delete device[field]; }
+                }
                 const feeder = board.devices.find(({id}) => id === device.from);
                 device.from = feeder && feeder.kind !== 'spd' ? feeder.id : null;
             }
@@ -68,6 +74,7 @@ const boards = (() => {
             for (const line of board.lines) {
                 line.name = String(line.name ?? '');
                 line.device = board.devices.some(({id}) => id === line.device) ? line.device : null;
+                if (!Object.hasOwn(LAYING, line.laying)) delete line.laying;
                 line.cables = (Array.isArray(line.cables) ? line.cables : []).map(String);
                 const number = Number(line.number);
                 line.number = Number.isInteger(number) && number > 0 ? number : nextNumber(board);
@@ -126,7 +133,10 @@ const boards = (() => {
         return false;
     }
 
-    const nextNumber = board => Math.max(0, ...board.lines.map(({number}) => Number(number) || 0)) + 1;
+    function nextNumber(board) {
+        const taken = board.lines.map(({number}) => Number(number) || 0), next = Math.max(0, ...taken) + 1;
+        return next < 10000 ? next : taken.findIndex((number, i) => !taken.includes(i + 1)) + 1;
+    }
 
     // Devices from the inlet down, each with its depth and its lines.
     function tree(board) {
@@ -265,6 +275,7 @@ const boards = (() => {
             if (!device) throw new Error(`No device "${given.device}" in the board "${boardId}".`);
             if (device.kind === 'spd') throw new Error('A surge protection device has no lines.');
         }
+        if (given.laying && !Object.hasOwn(LAYING, given.laying)) throw new Error(`"laying" must be one of ${Object.keys(LAYING).join(', ')}.`);
         const number = given.number ?? old?.number ?? nextNumber(board);
         if (!(Number.isInteger(number) && number > 0 && number < 10000)) throw new Error('"number" must be a whole number above 0.');
         const taken = board.lines.find(line => line.number === number && line !== old);
@@ -274,6 +285,7 @@ const boards = (() => {
         line.number = number;
         if ('name' in given) line.name = String(given.name ?? '').trim();
         if ('device' in given) line.device = given.device || null;
+        if ('laying' in given) put(line, {laying: given.laying || null});
         if (!old) board.lines.push(line);
         if ('cables' in given) {
             line.cables = [];
@@ -408,7 +420,7 @@ const boards = (() => {
                 device.from ? nameOf(device.from) : inlet, String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
             ...board.lines.flatMap(line => {
                 const {types} = lines.get(line.id);
-                const start = ['Линии', line.number, line.name, '', nameOf(line.device), ''];
+                const start = ['Линии', line.number, line.name, LAYING[line.laying] || '', nameOf(line.device), ''];
                 return types.length ? types.map(type => [...start, type.title, metres(type.length), metres(withReserve(type.length)), ''])
                     : [[...start, '', '', '', 'Нет кабеля на плане']];
             })
@@ -416,7 +428,7 @@ const boards = (() => {
     }
 
     return {
-        FIELDS, KINDS, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
+        FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
         setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, modules, title, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };

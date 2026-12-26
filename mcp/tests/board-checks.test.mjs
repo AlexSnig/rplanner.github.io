@@ -34,14 +34,24 @@ test('consumers are recognised on the plan', async () => {
   ({ lines } = await call('set_board_lines', { board, lines: cables.map(id => ({ device: devices[4], cables: [id] })) }));
   assert.deepEqual(await about(lines[0]), ['must:breaker_cable', 'must:socket_rcd']);
   assert.deepEqual(await about(lines[1]), ['must:breaker_cable']);
-  assert.deepEqual(await about(lines[2]), ['must:stove_section']);
-  assert.deepEqual(await about(lines[3]), ['must:breaker_cable', 'must:light_poles']);
+  assert.deepEqual(await about(lines[2]), ['must:stove_section', 'unknown:laying']);
+  assert.deepEqual(await about(lines[3]), ['must:breaker_cable']);
   assert.deepEqual((await findings()).filter(({ line }) => !line).map(({ rule, clause }) => [rule, clause]), [['afdd', 'п. 7.26']]);
 
   await call('set_board_lines', { board, lines: [{ id: lines[1], cables: [cables[0], cables[1]] }] });
   assert.deepEqual(await about(lines[1]), ['advice:mixed_line', 'must:breaker_cable', 'must:socket_rcd']);
   assert.deepEqual(await about(lines[0]), ['unknown:no_cable']);
   await call('set_board_lines', { board, lines: [{ id: lines[0], cables: [cables[0]] }] });
+});
+
+test('a thermostat counts as heating once a heating cable is joined to it', async () => {
+  const thermostat = await place('socket_thermo', 350, 690);
+  const [id] = (await call('set_board_lines', { board, lines: [{ device: group, laying: 'B2', cables: [await cable('wire_3_100', symbol, thermostat)] }] })).lines;
+  assert.deepEqual(await about(id), []);
+  await call('connect', { type: 'warm_floor_wire', path: [{ id: thermostat }, at(400, 500)] });
+  assert.deepEqual(await about(id), ['must:heat']);
+  assert.match((await findings()).find(({ line }) => line === id).text, /нужно УЗДП/);
+  await call('delete_from_boards', { ids: [id] });
 });
 
 test('a bathroom is known by its bath or its name', async () => {
@@ -64,6 +74,12 @@ test('a bathroom is known by its bath or its name', async () => {
     zone.name = name;
     return old;
   }, [lamp, name]);
+  // A bath outside any closed room says nothing about lamps that stand outside too.
+  const [far, street] = [await place('bathtub_acryl', 1600, 900), await place('chandelier', 1700, 200)];
+  assert.equal(await page.evaluate(ids => ids.some(id => ROOMS2[ITEMS[id].props.id_room]), [far, street]), false);
+  const [outside] = (await call('set_board_lines', { board, lines: [{ device: breaker, cables: [await cable('wire_3_15', symbol, at(850, 150), street)] }] })).lines;
+  assert.deepEqual(await about(outside), []);
+  await call('delete_from_boards', { ids: [outside] });
   const old = await rename('Ванная');
   assert.deepEqual(await about(light), ['must:wet_afdd', 'must:wet_light_poles']);
   await rename(old);
@@ -73,25 +89,26 @@ test('the window shows the remarks of the open board', async () => {
   await call('show_sheet', { sheet: 'cables' });
   await page.click('#open_boards');
   const section = page.locator('.boards_checks');
-  await section.locator('summary', { hasText: 'замечания: 6, рекомендации: 1' }).waitFor();
+  await section.locator('summary', { hasText: 'замечания: 5, рекомендации: 1, не проверено: 1' }).waitFor();
   await section.locator('li', { hasText: 'Л1: розеткам нужно УЗО с током утечки не больше 30 мА. п. 7.24' }).waitFor();
   assert.equal(await section.locator('.boards_must li').count(), (await findings()).filter(({ level }) => level === 'must').length);
 
   // It follows the board, and stays closed when somebody has closed it.
   await section.locator('summary').click();
   await page.locator(`#boards_dialog [data-key="breaker:${lines[0]}"]`).selectOption(group);
-  await section.locator('summary', { hasText: 'замечания: 5' }).waitFor();
+  await section.locator('summary', { hasText: 'замечания: 4' }).waitFor();
   assert.equal(await section.locator('li').first().isVisible(), false);
   await section.locator('summary').click();
   await section.locator('li').first().waitFor();
 
+  // 25 A on 4 mm² is right in a conduit in masonry, so saying how the cable is laid answers the question.
+  await section.locator('li', { hasText: 'Л3: Автомат C25 · 1P подходит' }).waitFor();
+  await page.locator(`#boards_dialog [data-key="laying:${lines[2]}"]`).selectOption('B2');
+  await section.locator('li', { hasText: 'Укажите прокладку' }).waitFor({ state: 'detached' });
+  assert.equal((await call('get_boards')).boards[0].lines[2].laying, 'B2');
+
   await page.setViewportSize({ width: 360, height: 740 });
   const [scroll, client] = await page.evaluate(() => [boards_content.scrollWidth, boards_content.clientWidth]);
   assert(scroll <= client, `${scroll} px of contents in ${client} px`);
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/phone.png` });
-    await page.setViewportSize({ width: 1500, height: 950 });
-    await page.screenshot({ path: `${process.env.SHOTS}/desktop.png` });
-  }
   await page.click('#boards_close');
 });

@@ -62,7 +62,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 | Групи світла: номери, клавіші, кольори, мітки, панель | `files/js/v2/lighting-controls.js` |
 | Підсумок кабелів, підйоми в шлейфах, фільтри «Освещение» і «Розетки», мобільний вибір аркуша | `files/js/v2/wiring-layers.js` |
 | Щити: апарати, що від чого живиться, лінії, кабелі ліній, модулі, рядки CSV | `files/js/v2/boards.js` |
-| Перевірка щитів за ДБН: автомат і переріз, ПЗВ, ПВДП, ПЗІП | `files/js/v2/board-checks.js` |
+| Перевірка щитів за ДБН і ПУЕ: автомат, переріз і прокладання, ПЗВ, ПВДП, ПЗІП | `files/js/v2/board-checks.js` |
 | Вікно щита, пункт «Линия» в меню кабелю, кнопка «Щиты» | `files/js/v2/boards-ui.js` |
 | Автозбереження, Ctrl+S, стан збереження | `files/js/v2/local-project.js` |
 | Перетворення планів 22.5 на `v: 3` | `files/js/v2/legacy-plan.js` |

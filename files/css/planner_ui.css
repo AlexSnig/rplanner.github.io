@@ -7736,7 +7736,7 @@ a.pointer {
 .boards_table table { width: 100%; border-collapse: collapse; }
 .boards_table th { padding: 0 8px 4px 0; text-align: left; white-space: nowrap; }
 .boards_table td { padding: 3px 8px 3px 0; vertical-align: middle; font-variant-numeric: tabular-nums; }
-.boards_table td:nth-child(5), .boards_table td:nth-child(6) { white-space: nowrap; }
+.boards_table td:nth-child(6), .boards_table td:nth-child(7) { white-space: nowrap; }
 .boards_table td input:not(.boards_number) { width: 100%; min-width: 150px; }
 .boards_table td select { width: 100%; max-width: 230px; }
 #boards_dialog .boards_number { width: 56px; }

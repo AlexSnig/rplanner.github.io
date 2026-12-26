@@ -140,13 +140,13 @@ const boardsUi = (() => {
         const groups = Object.entries({must: 'Замечания', advice: 'Рекомендации', unknown: 'Не проверено'})
             .map(([level, title]) => ({level, title, remarks: found.filter(remark => remark.level === level)})).filter(({remarks}) => remarks.length);
         const details = el('details', {open: checksOpen},
-            el('summary', {key: 'checks'}, el('h3', {textContent: 'Проверка по ДБН В.2.5-23:2025'}),
+            el('summary', {key: 'checks'}, el('h3', {textContent: 'Проверка по ДБН В.2.5-23:2025 и ПУЕ:2026'}),
                 ' ' + (groups.map(({title, remarks}) => `${title.toLowerCase()}: ${remarks.length}`).join(', ') || 'замечаний нет')),
             ...groups.flatMap(({level, title, remarks}) => [
                 el('h4', {textContent: title}),
                 el('ul', {className: 'boards_' + level}, ...remarks.map(({text, clause}) => el('li', {}, text + ' ', clause && el('small', {textContent: clause}))))
             ]),
-            el('p', {className: 'boards_hint', textContent: 'Проверяется только то, что внесено в щит и начерчено на плане. Нагрузка, токи короткого замыкания и падение напряжения не рассчитываются.'}));
+            el('p', {className: 'boards_hint', textContent: 'Проверяется только то, что внесено в щит и начерчено на плане. Нагрузка, токи короткого замыкания и падение напряжения не рассчитываются. Если нагруженные кабели лежат пучком или в жарком месте, номинал автомата должен быть меньше.'}));
         details.ontoggle = () => { checksOpen = details.open; };
         return el('section', {className: 'boards_checks'}, details);
     }
@@ -206,7 +206,7 @@ const boardsUi = (() => {
     function lines(board, survey) {
         const feeders = [['', '—'], ...board.devices.filter(({kind}) => kind !== 'spd')
             .map(device => [device.id, [boards.title(device), boards.ratings(device)].filter(Boolean).join(' ')])];
-        const head = ['№', 'Название', 'Аппарат', 'Кабель', 'Длина', 'С запасом', ''];
+        const head = ['№', 'Название', 'Аппарат', 'Прокладка', 'Кабель', 'Длина', 'С запасом', ''];
         const rows = board.lines.map(line => {
             const set = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));
             const data = survey.lines.get(line.id), [types, length] = cableParts(data);
@@ -215,6 +215,7 @@ const boardsUi = (() => {
                 number('number:' + line.id, line.number, number => set({number: number ?? line.number}), {min: 1, max: 9999, step: 1, className: 'boards_number', ariaLabel: 'Номер линии'}),
                 input('line:' + line.id, line.name, name => set({name}), {placeholder: 'Например, розетки кухни', ariaLabel: 'Название линии'}),
                 choice('breaker:' + line.id, feeders, line.device, device => set({device}), {ariaLabel: 'Аппарат линии'}),
+                choice('laying:' + line.id, [['', '—'], ...Object.entries(boards.LAYING)], line.laying, laying => set({laying}), {ariaLabel: 'Как проложен кабель'}),
                 types + fed, length || '', data.types.length ? metres(wiringLayers.withReserve(data.length)) : '',
                 button('drop:' + line.id, '×', () => commit(() => boards.remove(line.id)), {ariaLabel: 'Удалить линию ' + line.number, title: 'Удалить линию. Кабель на плане останется'})
             ];

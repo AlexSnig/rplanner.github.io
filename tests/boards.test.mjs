@@ -85,6 +85,8 @@ test('every board numbers its own lines, and a taken number is exchanged', () =>
   assert.throws(() => boards.setLine(first.id, { number: 2 }), /already exists/);
   boards.remove(b.id);
   assert.equal(boards.setLine(first.id, {}).number, 4, 'a free number in the middle is not reused by itself');
+  boards.setLine(first.id, { id: c.id, number: 9999 });
+  assert.equal(boards.setLine(first.id, {}).number, 1, 'until the numbers are over');
   assert.throws(() => boards.setLine(second.id, { id: a.id }), /No line/);
 });
 
