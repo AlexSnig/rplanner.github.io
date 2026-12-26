@@ -17,11 +17,11 @@ const boardParts = (() => {
 
     // MCN316 is a breaker of 3 poles and 16 A. The series with 6 kA goes first, 10 kA is taken where it has no such breaker.
     const BREAKERS = [
-        {series: 'MBN', curve: 'B', breaking: 6, 1: [6, 10, 13, 16, 20, 25, 32, 40], 2: [32], 3: [6, 10, 13, 16, 20, 25, 32, 40]},
-        {series: 'MCN', curve: 'C', breaking: 6, 1: [6, 10, 13, 16, 20, 25, 40], 2: [10, 50], 3: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 4: [16, 32, 40, 63]},
-        {series: 'NBN', curve: 'B', breaking: 10, 1: [6, 13, 16, 25, 32], 2: [6, 10, 13, 16, 20, 25, 32, 50, 63], 3: [6, 10, 13, 25, 63]},
+        {series: 'MBN', curve: 'B', breaking: 6, 1: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 2: [6, 10, 13, 16, 20, 25, 32, 50, 63], 3: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63]},
+        {series: 'MCN', curve: 'C', breaking: 6, 1: [6, 10, 13, 16, 20, 25, 40, 50, 63], 2: [6, 10, 16, 20, 25, 32, 40, 50], 3: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 4: [6, 10, 16, 20, 25, 32, 40, 50, 63]},
+        {series: 'NBN', curve: 'B', breaking: 10, 1: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 2: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 3: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63]},
         {series: 'NCN', curve: 'C', breaking: 10, 1: [4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 2: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 3: [6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 4: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63]},
-        {series: 'NDN', curve: 'D', breaking: 10, 1: [2, 4, 6, 13, 16, 20, 25, 32, 40, 50, 63], 2: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 3: [2, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 4: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63]}
+        {series: 'NDN', curve: 'D', breaking: 10, 1: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 2: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 3: [2, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63], 4: [2, 4, 6, 10, 13, 16, 20, 25, 32, 40, 50, 63]}
     ];
     // Hager writes 2P and 1P+N, 4P and 3P+N for the same RCD, so the poles are counted here. QC has terminals without screws.
     const OTHERS = {
@@ -88,9 +88,26 @@ const boardParts = (() => {
         return poles === 1 && isThree ? 3 : poles;
     }
 
+    // The fewest busbars of "size" modules to cut the pieces from. The pieces go from the longest to the shortest.
+    function cut(pieces, size) {
+        for (let count = Math.ceil(pieces.reduce((sum, own) => sum + own, 0) / size); count < pieces.length; count++) {
+            const left = Array(count).fill(size);
+            let steps = 1e5; // enough for any real board
+            const place = i => i === pieces.length || steps-- > 0 && left.some((rest, at) => {
+                if (rest < pieces[i] || left.indexOf(rest) < at) return false; // the same as with an earlier busbar
+                left[at] -= pieces[i];
+                if (place(i + 1)) return true;
+                left[at] = rest;
+                return false;
+            });
+            if (place(0)) return count;
+        }
+        return pieces.length;
+    }
+
     function combs(board, codes, warnings) {
         const runs = [];
-        for (const {devices} of model.pack(board)) {
+        for (const {devices} of model.pack(board, widthOf)) {
             let run = null;
             for (const {device} of devices) {
                 const poles = combOf(board, device);
@@ -109,19 +126,15 @@ const boardParts = (() => {
                 // The teeth go L1, L2, L3 in turn, so the phases given to the devices have to go the same way.
                 const starts = devices.filter(({device}) => polesOf(device) === 1 && /^L[123]$/.test(device.phase)).map(({device, at}) => (Number(device.phase[1]) + 2 * at) % 3);
                 if (poles === 3 && new Set(starts).size > 1) warnings.push(`Фази ${codes.get(devices[0].device.id)}–${codes.get(devices.at(-1).device.id)} не йдуть по черзі L1, L2, L3: триполюсна гребінка їх змінить.`);
+                const phases = new Set(devices.map(({device}) => device.phase).filter(Boolean));
+                if (poles < 3 && phases.size > 1) warnings.push(`${codes.get(devices[0].device.id)}–${codes.get(devices.at(-1).device.id)}: указано фази ${[...phases].sort().join(' і ')}, а спільна гребінка дасть їм одну.`);
                 const feeder = board.devices.find(({id}) => id === from);
                 const limits = [feeder, ...model.upstream(board, from).filter(({kind}) => ['breaker', 'rcbo'].includes(kind))].map(({current}) => Number(current)).filter(Boolean);
                 const [, rated] = COMBS[poles][own[0].length > 12 ? 'long' : 'short'];
                 if (limits.length && Math.min(...limits) > rated) warnings.push(`${codes.get(from)}: ${Math.min(...limits)} А більше за струм гребінки ${rated} А.`);
             }
             const [article, , places] = COMBS[poles][own[0].length > 12 ? 'long' : 'short'];
-            const left = []; // what remains of each busbar that is already cut
-            for (const {length} of own) {
-                const i = left.findIndex(rest => rest >= length);
-                if (i < 0) left.push(places - length);
-                else left[i] -= length;
-            }
-            list.push({poles, places, article, count: left.length, pieces: own.map(({length}) => length), feeds: own.map(({from}) => codes.get(from))});
+            list.push({poles, places, article, count: cut(own.map(({length}) => length), places), pieces: own.map(({length}) => length), feeds: own.map(({from}) => codes.get(from))});
         }
         return list;
     }
@@ -129,7 +142,7 @@ const boardParts = (() => {
     // ---- N and PE ----
 
     const hasNeutral = ({kind, poles}) => poles ? ['1N', '2', '3N', '4'].includes(poles) : ['rcd', 'rcbo'].includes(kind);
-    const isRcd = device => hasNeutral(device) && (device.kind === 'rcd' || Number(device.leakage) > 0);
+    const isRcd = device => hasNeutral(device) && checks.hasRcd(device);
 
     // The fewest and then the smallest pieces for so many wires, big ones first. Two pieces are joined by a wire that takes a place in each.
     function fit(needed, sizes) {
@@ -148,7 +161,7 @@ const boardParts = (() => {
         const found = new Map([[null, []]]);
         const put = (owner, what, count = 1) => found.set(owner, [...found.get(owner) || [], ...Array(count).fill(what)]);
         const groupOf = route => route.find(isRcd)?.id ?? null;
-        const inlets = board.devices.filter(({from, kind}) => !from && kind !== 'spd');
+        const inlets = board.devices.filter(device => !device.from && device.kind !== 'spd' && !model.isSource(device));
         for (const device of board.devices) {
             if (model.isSource(device) || !hasNeutral(device) || device === inlets[0]) continue;
             put(device.from ? groupOf(model.upstream(board, device.from)) : null, codes.get(device.id));
@@ -240,8 +253,9 @@ const boardParts = (() => {
             const sizes = new Map();
             for (const own of holes) sizes.set(own, (sizes.get(own) || 0) + 1);
             for (const [own, count] of sizes) {
+                const isFirst = own === holes[0]; // one terminal of Hager stands for all bars of this neutral or earth
                 rows.push({
-                    title: `Шина ${kind}${kind === 'N' ? ' ізольована' : ''}, ${own} отворів`, count, article: article ? 'або Hager ' + article : '—',
+                    title: `Шина ${kind}${kind === 'N' ? ' ізольована' : ''}, ${own} отворів`, count, article: !article ? '—' : !isFirst ? 'див. рядок вище' : `або ${holes.length > 1 ? 'замість усіх 1 × ' : ''}Hager ${article}`,
                     places: `${kind === 'PE' ? 'уся земля щита' : of ? 'нулі після ' + of : 'спільна, до ПЗВ'}: проводів ${needed}`
                 });
             }

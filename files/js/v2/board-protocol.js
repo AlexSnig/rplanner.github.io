@@ -18,10 +18,9 @@ const boardProtocol = (() => {
     // Continuity and insulation belong to the cable and are measured once.
     function records(board) {
         return board.lines.flatMap(own => {
-            const routes = line => line.device ? model.routes(board, line.device) : [[]];
-            const seen = new Set();
-            return routes(own).map((route, i) => ({own, route, source: i ? route.at(-1) : null}))
-                .filter(({source}, i) => !i || (source && model.isSource(source) && !seen.has(source) && seen.add(source)));
+            // "source" = where the supply comes from on the other ways: a generator, an inverter or a second inlet.
+            const [first, ...others] = own.device ? model.routes(board, own.device) : [[]], seen = new Set([first.at(-1)]);
+            return [{own, route: first, source: null}, ...others.map(route => ({own, route, source: route.at(-1)})).filter(({source}) => !seen.has(source) && seen.add(source))];
         });
     }
 
@@ -36,13 +35,13 @@ const boardProtocol = (() => {
     }
 
     function sheets(board, {survey = model.survey(), date = ''} = {}) {
-        const rows = records(board), sources = [...new Set(rows.map(({source}) => source).filter(Boolean))];
+        const rows = records(board), sources = [...new Set(board.lines.flatMap(({device}) => device ? model.sourcesOf(board, device) : []))];
         // A dash means there is no RCD. While nobody has said what feeds the line, the cell stays empty.
         const ofRcd = value => ({route}) => rcdOf(board, route) ? value(route) : route.length ? NONE : '';
         const first = value => ({own, source}) => source ? NONE : value(own);
         const columns = [
             ['Лінія', 12, ({own}) => 'Л' + own.number],
-            ['Призначення', 50, ({own, source}) => source ? `те саме, живлення від ${placed(board, source)}` : own.name],
+            ['Призначення', 50, ({own, source}) => source ? `те саме, живлення ${model.isSource(source) ? 'від' : 'через'} ${placed(board, source)}` : own.name],
             ['Автомат', 27, ({route}) => breakerOf(board, route)],
             ['Кабель', 26, first(own => cableNames(survey.lines.get(own.id).types).join(', '))],
             ['ПЗВ', 28, ofRcd(route => rcdOf(board, route))],

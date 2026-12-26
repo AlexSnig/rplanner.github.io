@@ -338,3 +338,32 @@ test('a board without a second supply hears nothing about it', () => {
   line(inlet, 'wire_3_25', [socket]);
   assert(!rules().some(rule => /backup|second|transfer|source/.test(rule)));
 });
+
+test('the rules for a bathroom hold on every supply', () => {
+  const grid = add('breaker', null, { poles: '2', current: 10, curve: 'B' }), afdd = add('afdd', grid, { poles: '2', current: 40, leakage: 30 });
+  const generator = add('generator', null), guard = add('breaker', generator, { poles: '1', current: 10, curve: 'B' }), rcd = add('rcd', guard, { poles: '2', current: 25, leakage: 30 });
+  const change = add('changeover', afdd, { reserve: rcd, poles: '2', transfer: 'manual' });
+  line(change, 'wire_3_15', [wetSocket]);
+  line(change, 'wire_3_15', [wetLamp]);
+  assert.deepEqual(rules().filter(rule => /wet/.test(rule)), ['must:backup_wet_afdd', 'must:backup_wet_afdd', 'must:backup_wet_light_poles']);
+  boards.setDevice(board, { id: change, from: rcd, reserve: afdd });
+  assert.deepEqual(rules().filter(rule => /wet/.test(rule)).sort(), ['must:wet_afdd', 'must:wet_afdd', 'must:wet_light_poles']);
+});
+
+test('RCDs in a row are compared on every supply', () => {
+  const grid = add('breaker', null, { poles: '2', current: 16, curve: 'C' });
+  const spare = add('rcd', add('generator', null), { poles: '2', current: 25, leakage: 30 });
+  const change = add('changeover', grid, { reserve: spare, poles: '2', transfer: 'manual' });
+  line(add('rcd', change, { poles: '2', current: 25, leakage: 30 }), 'wire_3_25', [socket]);
+  assert.deepEqual([only('rcd_ratio').map(({ device }) => device), only('rcd_delay').map(({ device }) => device)], [[spare], [spare]]);
+});
+
+test('the breaker of the second supply decides how many cores are loaded there', () => {
+  const generator = add('generator', null), guard = add('breaker', generator, { poles: '3', current: 20, curve: 'C' });
+  const change = add('changeover', add('breaker', null, { poles: '2', current: 16, curve: 'C' }), { reserve: guard, poles: '4', transfer: 'manual' });
+  const own = line(change, 'wire_5_25', [lamp]);
+  boards.setLine(board, { id: own, laying: 'B2' });
+  assert.equal(only('backup_breaker_cable').length, 1); // 16 A at most for three loaded cores of 2.5 mm² laid as B2
+  boards.setDevice(board, { id: guard, current: null });
+  assert.equal(only('backup_no_current').length, 1);
+});

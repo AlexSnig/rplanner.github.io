@@ -226,7 +226,7 @@ const boardDiagram = (() => {
     }
 
     const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
-    const hasRcd = ({kind, leakage}) => kind === 'rcd' || Boolean(leakage);
+    const hasRcd = ({kind, leakage}) => kind === 'rcd' || kind === 'rcbo' || (kind === 'afdd' && Boolean(leakage)); // the leakage may be not filled in yet
     // Protection may stand in a board that feeds this one.
     const placed = (board, device) => {
         const {board: own} = model.findDevice(device.id), code = model.codes(own).get(device.id);

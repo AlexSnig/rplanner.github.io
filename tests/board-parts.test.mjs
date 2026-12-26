@@ -24,9 +24,10 @@ test('an article is given only for exactly such a device in the catalogue', () =
   assert.deepEqual([
     article('breaker', { poles: '1', current: 16, curve: 'C' }), article('breaker', { poles: '3', current: 6, curve: 'B' }),
     article('breaker', { poles: '1', current: 32, curve: 'C' }), article('breaker', { poles: '1', current: 16, curve: 'D' }), // not in 6 kA
+    article('breaker', { poles: '2', current: 16, curve: 'C' }), article('breaker', { poles: '2', current: 25, curve: 'B' }),
     article('rcd', RCD), article('rcd', { ...RCD, poles: '1N' }), article('rcd', { poles: '4', current: 63, leakage: 300, rcd_type: 'A', selective: true }),
     article('rcbo', { poles: '1N', current: 16, curve: 'C', leakage: 30, rcd_type: 'A' }), article('switch', { poles: '4', current: 63 }), article('spd', { poles: '3N', spd_type: '1+2' })
-  ], ['MCN116', 'MBN306', 'NCN132', 'NDN116', 'CDA240D', 'CDA240D', 'CPH663D', 'ADA566D', 'SBN463', 'SPA931']);
+  ], ['MCN116', 'MBN306', 'NCN132', 'NDN116', 'MCN216', 'MBN225', 'CDA240D', 'CDA240D', 'CPH663D', 'ADA566D', 'SBN463', 'SPA931']);
   assert.deepEqual([
     article('breaker', { poles: '1', current: 16 }), article('breaker', { poles: '1', current: 15, curve: 'C' }), article('rcd', { ...RCD, rcd_type: 'AC' }), article('rcd', { ...RCD, rcd_type: undefined }),
     article('rcd', { ...RCD, selective: true }), article('voltage_relay', { poles: '1N', current: 63 }), article('breaker', {})
@@ -36,7 +37,7 @@ test('an article is given only for exactly such a device in the catalogue', () =
 test('equal devices make one row, blanks fill the free places', () => {
   boards.setBoard({ id: board.id, places: 12 });
   const rcd = add('rcd', null, RCD);
-  breaker(rcd, 'L1'); breaker(rcd, 'L2'); breaker(rcd, 'L1', { current: 10, curve: 'B' });
+  breaker(rcd, 'L1'); breaker(rcd, 'L1'); breaker(rcd, 'L1', { current: 10, curve: 'B' });
   add('rcbo', rcd, { poles: '1N', current: 16, curve: 'C', leakage: 30, rcd_type: 'A' }); // two modules by the catalogue
   const { devices, blanks, warnings } = list();
   assert.deepEqual(devices.map(({ codes, article }) => [codes.join(' '), article]), [['QD1', 'CDA240D'], ['QF1 QF2', 'MCN116'], ['QF3', 'MBN110'], ['QFD1', 'ADA566D']]);
@@ -141,4 +142,58 @@ test('the sheet is in Ukrainian and has a row for everything', () => {
   assert.doesNotMatch(texts, /[ыъэё]/i);
   boards.load({});
   assert.deepEqual(sheets(boards.setBoard({ name: 'Порожній' }), wiring()), []);
+});
+
+test('neutrals stay apart behind an RCBO whose leakage nobody has filled in yet', () => {
+  const inlet = add('switch', null, { poles: '2', current: 40 });
+  const rcbo = add('rcbo', inlet, { poles: '1N', current: 16, curve: 'C' });
+  line(breaker(rcbo)); line(breaker(rcbo)); line(breaker(inlet));
+  const neutrals = () => list().bars.filter(({ kind }) => kind === 'N').map(({ of, needed }) => [of, needed]);
+  assert.deepEqual(neutrals(), [[null, 3], ['QFD1', 3]]);
+  boards.setDevice(board.id, { id: rcbo, leakage: 30 });
+  assert.deepEqual(neutrals(), [[null, 3], ['QFD1', 3]]);
+});
+
+test('the place of a generator in the list changes nothing', () => {
+  const generator = add('generator'), change = add('changeover', null, { poles: '2', reserve: generator });
+  const rcd = add('rcd', change, RCD);
+  line(breaker(rcd)); line(breaker(rcd));
+  const neutrals = () => list().bars.filter(({ kind }) => kind === 'N').map(({ of, needed }) => [of, needed]);
+  assert.deepEqual(neutrals(), [['QD1', 3]]);
+  boards.orderDevices(board.id, [change, generator]);
+  assert.deepEqual(neutrals(), [['QD1', 3]]);
+});
+
+test('busbars follow the rails with the widths of the chosen articles', () => {
+  boards.setBoard({ id: board.id, places: 12, per_row: 6 });
+  const inlet = add('switch', null, { poles: '2', current: 40 });
+  for (let i = 0; i < 3; i++) add('rcbo', inlet, { poles: '1N', current: 16, curve: 'C', leakage: 30, rcd_type: 'A' });
+  // 2 + 2 + 2 fill the first rail, the third RCBO stands alone on the second one.
+  assert.deepEqual(list().combs.map(({ poles, pieces }) => [poles, pieces]), [[2, [4]]]);
+});
+
+test('a one-pole busbar gives one phase', () => {
+  const rcd = add('rcd', null, RCD);
+  breaker(rcd, 'L1'); breaker(rcd, 'L2');
+  assert.deepEqual(list().warnings, ['QF1–QF2: указано фази L1 і L2, а спільна гребінка дасть їм одну.']);
+});
+
+test('pieces are cut from the fewest busbars, not from the first that fits', () => {
+  boards.setBoard({ id: board.id, places: 96, per_row: 48 });
+  const inlet = add('switch', null, { poles: '2', current: 40 });
+  for (const count of [6, 5, 4, 3, 3, 3]) {
+    const rcd = add('rcd', inlet, RCD);
+    for (let i = 0; i < count; i++) breaker(rcd);
+  }
+  const [comb] = list().combs;
+  assert.deepEqual([comb.pieces, comb.count], [[6, 5, 4, 3, 3, 3], 2]); // 6 + 3 + 3 and 5 + 4 + 3
+});
+
+test('one terminal of Hager stands for all ordinary bars of the earth', () => {
+  const inlet = add('switch', null, { poles: '2', current: 40 });
+  for (let i = 0; i < 14; i++) line(breaker(inlet));
+  // 15 wires: a bar of 12 holes and one of 8, a joint takes a hole in both.
+  const texts = [...sheets(board, wiring())[0].svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(([, text]) => text).join(' | ');
+  assert.match(texts, /Шина PE, 12 отворів .*або замість усіх 1 × Hager KM25E .*Шина PE, 8 отворів .*див\. рядок вище/);
+  assert.equal(texts.match(/KM25E/g).length, 1);
 });
