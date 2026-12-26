@@ -10,14 +10,16 @@ const wiringLayers = (() => {
                 (!layers.sockets && (props.name === 'socket_group' || props.plan?.sockets && !props.plan?.cables));
         },
         // The core counts one rise or drop for every device. A device in the middle of a chain needs one for
-        // each cable that meets there. Boards and boxes never do: every cable from them is a line of its own.
+        // each cable that meets there. A cable joined to a board or a box ends there, every further one is a line of its own.
+        // Only a cable whose free point lies in the symbol of a box goes on through it.
         // Returns the centimetres to add. Lamps and sockets on the ceiling need nothing.
         chainLifting(line, alongCeiling) {
             let extra = 0;
-            for (const id of Object.keys(line.items)) {
+            const meetings = new Map(Object.keys(line.items).map(id => [id, line.getConnectedVertexes(id).length]));
+            for (const [id, cables] of boards.reached(line)) meetings.set(id, cables);
+            for (const [id, cables] of meetings) {
                 const props = ITEMS[id.split('|s|')[0]]?.props;
-                const cables = props ? line.getConnectedVertexes(id).length : 0;
-                if (cables < 2) continue;
+                if (!props || cables < 2) continue;
                 const onFloor = ['floor_socket', 'floor_wire'].includes(props.name);
                 const height = onFloor ? 0 : global_tools[props.name]?.anchor === 'wall' && parseFloat(props.over_floor?.value);
                 if (Number.isFinite(height)) extra += (cables - 1) * (alongCeiling ? params.total_height - height : height);
@@ -46,6 +48,8 @@ const wiringLayers = (() => {
         frame = 0;
         if (plan !== 'cables') return;
         const wires = Object.values(CABLES_SOCKET);
+        // A box put over the end of a cable changes its length, and the core does not know that they belong together.
+        for (const wire of wires) wire.updateCablesLength();
         const metres = value => value.toFixed(2).replace('.', ',');
         const length = wires.reduce((sum, w) => sum + w.length, 0);
         const full = wires.reduce((sum, w) => sum + w.length_cables + w.length_lifting, 0);
