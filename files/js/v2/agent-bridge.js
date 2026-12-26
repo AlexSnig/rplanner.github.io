@@ -3,8 +3,13 @@ const agentBridge = (() => {
     const STORAGE_KEY = 'agent_access';
     // Counters and logs that move while the drawing itself stays the same.
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
-    // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later.
-    const DERIVED = ['polygons_layout'];
+    // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
+    // layouts, positions kept for dragging, and the rooms on both sides of an opening.
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r'];
+    // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
+    const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
+    const isDerived = (key, value) => DERIVED.includes(key) ||
+        MOULDINGS.includes(key) && !Object.values(value || {}).some(moulding => moulding?.exist);
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
     let rolledBack = null;
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
@@ -19,7 +24,7 @@ const agentBridge = (() => {
 
     // The revision depends on content only, so it survives a page reload.
     function revisionOf(document) {
-        const text = JSON.stringify(drawingOf(document), (key, value) => DERIVED.includes(key) ? undefined : value);
+        const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined : value);
         let a = 0xdeadbeef, b = 0x41c6ce57;
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);

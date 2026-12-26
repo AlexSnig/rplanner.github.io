@@ -1,0 +1,131 @@
+// Wiring, boards and light groups. Expected lengths are worked out by hand from docs/ELECTRICAL.md:
+// ceiling 270 cm, board at 120, sockets at 30, 0.15 m spare per connected device.
+import { after, afterEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { at, connected, saved, startEditor } from './harness.mjs';
+
+const editor = await startEditor();
+const { call } = editor;
+after(editor.close);
+const page = await editor.openPage();
+await editor.addRoom(200, 200, 900, 700);
+
+const place = async (name, x, y) => (await call('add_items', { items: [{ name, ...at(x, y) }] })).ids[0];
+const post = async id => (await call('list_objects', { collection: 'items' })).objects.find(item => item.id === id).posts[0].id;
+const board = await place('electric_shield_internal', 215, 300);
+const socketA = await post(await place('socket', 885, 300));
+const socketB = await post(await place('socket', 885, 500));
+const socketC = await post(await place('socket', 500, 690));
+const lamps = [await place('lightspot', 500, 500), await place('lightspot', 600, 500), await place('lightspot', 700, 500)];
+
+const cable = async (type, ...path) => (await call('connect', { type, path: path.map(end => typeof end === 'string' ? { id: end } : end) }));
+const lines = async type => (await call('get_quantities')).lines.filter(line => line.collection === 'cables_socket' && (!type || line.type === type));
+// Metres that the editor adds to the length on the plan: rises, drops and spare ends.
+const added = async type => { const [line] = await lines(type); return line.length_with_lifting_m - line.length_on_plan_m; };
+const near = (actual, expected) => assert(Math.abs(actual - expected) < 0.015, `${actual.toFixed(2)} m instead of ${expected} m`);
+const route = value => call('update_objects', { collection: 'items', changes: [{ id: board, set: { electric_direction: { value } } }] });
+const FLOOR = '1', CEILING = '2';
+
+afterEach(async () => {
+  await call('get_overview');
+  const { objects } = await call('list_objects', { collection: 'cables_socket' });
+  if (objects.length) await call('delete_objects', { collection: 'cables_socket', ids: objects.map(({ id }) => id) });
+});
+
+test('length of a cable from the board to a socket', async () => {
+  await cable('wire_3_25', board, socketA);
+  near(await added('wire_3_25'), 0.3 + 1.2 + 0.3); // a new board is wired along the floor
+  await route(CEILING);
+  near(await added('wire_3_25'), 0.3 + 1.5 + 2.4);
+  await call('set_ceiling_height', { height: 300 });
+  near(await added('wire_3_25'), 0.3 + 1.8 + 2.7);
+  await call('set_ceiling_height', { height: 270 });
+  await route(FLOOR);
+  near(await added('wire_3_25'), 0.3 + 1.2 + 0.3);
+});
+
+test('a cable to a ceiling lamp goes along the ceiling whatever the board says', async () => {
+  await cable('wire_3_15', board, lamps[0]);
+  near(await added('wire_3_15'), 0.15 + 1.5);
+});
+
+test('a socket in the middle of a chain needs a drop and a rise', { todo: 'the core counts them once; the owner has to confirm the new rule' }, async () => {
+  await cable('wire_3_25', board, socketA, socketC);
+  near(await added('wire_3_25'), 0.45 + 1.2 + 0.3 + 0.3 + 0.3);
+});
+
+test('two runs of the same cable from one board stay two lines', async () => {
+  await cable('wire_3_25', board, socketA);
+  await cable('wire_3_25', board, at(500, 350), socketB);
+  const [line] = await lines();
+  assert.equal(line.count, 2);
+  near(await added('wire_3_25'), 2 * (0.3 + 1.2 + 0.3));
+});
+
+test('the totals of the wiring sheet match the take-off and ignore the filter', async () => {
+  await cable('wire_3_25', board, socketA);
+  await cable('wire_3_15', board, lamps[0]);
+  await call('show_sheet', { sheet: 'cables' });
+  const rows = await lines();
+  const sum = key => rows.reduce((total, row) => total + row[key], 0).toFixed(2).replace('.', ',');
+  const expected = ['2', sum('length_on_plan_m'), sum('length_with_lifting_m')];
+  const shown = () => page.waitForFunction(values => ['wiring_line_count', 'wiring_total_length', 'wiring_full_length']
+    .every((id, i) => document.getElementById(id).textContent === values[i]), expected, { timeout: 3000 });
+  await shown();
+  await page.uncheck('#wiring_lights');
+  await shown();
+  await assert.rejects(cable('wire_3_15', board, lamps[1]), /hidden lamps or sockets/);
+  await page.check('#wiring_lights');
+  await cable('wire_3_15', board, lamps[1]);
+});
+
+// The core joins a new line to whatever lies under the cursor, so the agent must not depend on the mouse.
+test('a new line starts where the agent says, not where the mouse was left', async () => {
+  for (const [type, collection] of [['wire_3_25', 'cables_socket'], ['led_strip', 'led_strips'], ['line_light', 'line_strips']]) {
+    await cable(type, at(300, 250), at(500, 250));
+    const draw = async (cursor, y) => {
+      await page.evaluate(end => { mouse.end = end; }, cursor);
+      const { created, updated } = await cable(type, at(300, y), at(500, y));
+      assert.deepEqual([created[collection]?.length, updated[collection]], [1, undefined], `${type} is a separate line`);
+      const { objects } = await call('list_objects', { collection });
+      const { points } = objects.find(({ id }) => id === created[collection][0]);
+      assert.deepEqual(points.map(({ point }) => point), [at(300, y), at(500, y)]);
+    };
+    await draw(null, 350); // the page has just been loaded
+    await draw(at(400, 250), 400); // the mouse rests on the first line
+    const { updated } = await cable(type, at(400, 250), at(400, 300));
+    assert.equal(updated[collection].length, 1, `${type} can still branch off from a point of an existing line`);
+  }
+});
+
+test('light groups: keys of a double switch and control from two places', async () => {
+  const double = await post(await place('light_switch_double', 215, 500));
+  const through = [await post(await place('light_switch_through', 215, 600)), await post(await place('light_switch_through', 885, 600))];
+  await cable('cable', double, lamps[0]);
+  await cable('cable', double, lamps[1]);
+  for (const id of through) await cable('cable', id, lamps[2]);
+  const { light_groups: groups } = await call('get_overview');
+  assert.equal(groups.length, 3);
+  assert.deepEqual(groups.filter(group => double in group.members).map(group => group.keys[double]).sort(), [1, 2]);
+  const both = groups.find(group => lamps[2] in group.members);
+  assert.deepEqual(Object.keys(both.members).sort(), [...through, lamps[2]].sort());
+  assert.equal(new Set(groups.map(group => group.color)).size, 3, 'every group has its own colour');
+});
+
+test('wiring, light groups and lengths survive a reload unchanged', async () => {
+  await route(CEILING);
+  await cable('wire_3_25', board, at(500, 350), socketB);
+  await cable('wire_3_15', board, lamps[0]);
+  const state = async () => ({ drawing: await page.evaluate(() => {
+    const { cables, cables_socket, led_strips, line_strips, items } = JSON.parse(JSON.stringify(project.copy()));
+    return { cables, cables_socket, led_strips, line_strips, items };
+  }), lines: await lines() });
+  const before = await state();
+  assert.equal(Object.keys(before.drawing.cables).length, 3);
+  await saved(page);
+  await page.reload();
+  await connected(page);
+  await call('get_overview');
+  await call('show_sheet', { sheet: 'cables' });
+  assert.deepEqual(await state(), before);
+});

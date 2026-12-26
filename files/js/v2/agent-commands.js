@@ -178,6 +178,9 @@ const agentCommands = (() => {
         const ends = path.map(end => resolveEnd(lining, end));
         if (name === 'cable' && ends.some(end => end.point)) throw new Error('A light group connects switches and lamps directly. Remove the free points from path.');
         if (name === 'freeline_arrow' && path.length > 2) throw new Error('An arrow is one straight segment. Pass two points.');
+        for (const {target} of ends) if (name.startsWith('wire_') && target?.props && wiringLayers.hidden(target.props)) {
+            throw new Error('The user has hidden lamps or sockets on the wiring sheet, and hidden objects take no cables. Ask the user to tick "Освещение" and "Розетки" there.');
+        }
         window.tool = name;
         const explain = (index, why) => {
             throw new Error(`Cannot draw "${name}" at path[${index}]: ${notices.at(-1) || why}`);
@@ -185,8 +188,10 @@ const agentCommands = (() => {
         const isBoard = end => end.target && lining.items_any_connections[lining.get_name_item(end.target)];
         const pointOf = end => end.point || (end.node ? end.target.nodes[end.node].pc : lining.get_point('', end.target, end.id));
         const start = (end, index) => {
-            // Boards and boxes take cables at a point of their outline, which the core reads from the cursor.
-            if (isBoard(end)) mouse.end = outlineAnchor(lining, end, pointOf(ends[index + 1])).point;
+            // The core reads the cursor: a new line joins an existing one under it, and boards and boxes
+            // take cables at that point of their outline. Without this the line would start wherever
+            // the user left the mouse, or fail if it has not moved since the page was loaded.
+            mouse.end = {...(isBoard(end) ? outlineAnchor(lining, end, pointOf(ends[index + 1])).point : pointOf(ends[index]))};
             if (end.point) lining.set_source_new_node(end.point, roomAt(end.point)?.id || '');
             else lining.mousedown(end.target, end.id, end.node);
             if (!lining.source_id) explain(index, 'this object cannot start such a line');

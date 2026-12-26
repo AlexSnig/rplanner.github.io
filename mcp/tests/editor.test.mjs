@@ -1,71 +1,18 @@
-// Runs the real editor in Chromium and drives it through the MCP server, the way an agent does.
-import { after, before, test } from 'node:test';
+// General editing through MCP. Wiring is in electrical.test.mjs, the whole catalogue in catalog-*.test.mjs.
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/client';
-import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { chromium } from 'playwright';
+import { at, connected, root, saved, startEditor } from './harness.mjs';
 
-const root = fileURLToPath(new URL('../../', import.meta.url));
-const commands = createRequire(import.meta.url)(join(root, 'files/js/v2/agent-commands.js'));
-const used = new Set();
-const pageErrors = [];
-let directory, server, browser, page, client, base, revision;
-
-async function raw(name, args = {}) {
-  used.add(name);
-  const reply = await client.callTool({ name, arguments: args });
-  const text = reply.content.find(part => part.type === 'text').text;
-  if (reply.isError) throw new Error(text);
-  return { ...JSON.parse(text), image: reply.content.find(part => part.type === 'image') };
-}
-
-// Passes the latest revision along, as the instructions tell agents to.
-async function call(name, args = {}) {
-  const needsRevision = name === 'import_plan' || commands.get(name)?.kind === 'edit';
-  const result = await raw(name, needsRevision ? { revision, ...args } : args);
-  revision = result.revision ?? revision;
-  return result;
-}
-
-const at = (x, y) => ({ x, y });
-const connected = target => target.waitForFunction(() =>
-  window.project_loaded && document.getElementById('agent_access').getAttribute('aria-pressed') === 'true');
-
-before(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'rplanner-mcp-'));
-  server = spawn(process.execPath, [join(root, 'tools/server.mjs')], {
-    env: { ...process.env, RPLANNER_PORT: '0', RPLANNER_STATE_DIR: join(directory, 'state') },
-  });
-  base = (await once(server.stderr, 'data')).toString().match(/http:\S+/)[0];
-  client = new Client({ name: 'test', version: '1' });
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [join(root, 'mcp/server.mjs')],
-    env: { ...process.env, RPLANNER_URL: base, RPLANNER_PLANS_DIR: join(directory, 'plans') },
-  }));
-  browser = await chromium.launch({ executablePath: process.env.RPLANNER_CHROMIUM || undefined });
-});
-
-after(async () => {
-  await client?.close();
-  await browser?.close();
-  if (server && server.exitCode === null) { server.kill(); await once(server, 'exit'); }
-  if (directory) await rm(directory, { recursive: true, force: true });
-});
+const editor = await startEditor();
+const { base, browser, call, client, directory, raw } = editor;
+after(editor.close);
+let page;
 
 test('without a tab the agent is told what to do', async () => {
   await assert.rejects(raw('get_overview'), /open_editor/);
-  page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
-  page.on('pageerror', error => pageErrors.push(error.message));
-  page.on('dialog', dialog => dialog.accept());
-  await page.goto(base);
-  await connected(page);
+  page = await editor.openPage();
   const { tabs } = await call('list_tabs');
   assert.equal(tabs.length, 1);
   assert.match(await page.textContent('#agent_access'), new RegExp(tabs[0].id));
@@ -75,11 +22,7 @@ test('without a tab the agent is told what to do', async () => {
 let walls, door, board, socket, lightSwitch, lamps;
 
 test('builds a room with openings', async () => {
-  await call('get_overview');
-  ({ ids: walls } = await call('add_walls', { walls: [
-    { p1: at(200, 200), p2: at(600, 200) }, { p1: at(600, 200), p2: at(600, 500) },
-    { p1: at(600, 500), p2: at(200, 500) }, { p1: at(200, 500), p2: at(200, 200) },
-  ] }));
+  walls = await editor.addRoom(200, 200, 600, 500);
   await call('add_opening', { wall: walls[0], type: 'window', distance: 200 });
   ({ id: door } = await call('add_opening', { wall: walls[2], type: 'door', distance: 100 }));
   await assert.rejects(call('add_opening', { wall: walls[2], type: 'door', distance: 120 }), /overlaps/);
@@ -210,24 +153,6 @@ test('finishes, regions, new partitions and demolition', async () => {
   await call('delete_objects', { collection: 'walls', ids: [partition] });
 });
 
-test('every opening, line and finish of the catalog works', async () => {
-  const names = async kind => (await call('search_catalog', { kind, limit: 200 })).types.map(({ name }) => name);
-  for (const type of await names('opening')) {
-    const { id } = await call('add_opening', { wall: walls[3], type, distance: 150, width: type === 'ventilation_hole' ? 20 : 200 });
-    await call('delete_objects', { collection: 'openings', ids: [id] });
-  }
-  for (const type of await names('line')) {
-    if (type === 'cable') continue;
-    await call('connect', { type, path: [at(300, 280), at(420, 280)] });
-    await call('history', { direction: 'undo' });
-  }
-  await call('show_sheet', { sheet: 'create_walls' });
-  const room = (await call('get_overview')).rooms[0].id;
-  for (const type of await names('finish')) await call('set_finish', { room, type });
-  const { finishes } = (await call('get_overview')).rooms[0];
-  assert(['floor', 'ceiling', 'styazhka', 'hydroisolation', 'shtukaturka', 'walls_faces_m', 'isolation_faces_m'].every(key => key in finishes));
-});
-
 test('undo and redo step over sheet changes', async () => {
   const total = async () => (await call('list_objects', { collection: 'items' })).total;
   const before = await total();
@@ -255,12 +180,12 @@ test('a stale revision never overwrites the work of the user', async () => {
   await page.evaluate(() => { ROOMS2[Object.keys(ROOMS2)[0]].zones[0].name = 'Спальня'; project.localSave(); });
   await assert.rejects(raw('set_ceiling_height', { height: 250, revision: old }), /has changed/);
   assert.equal((await call('get_overview')).rooms[0].name, 'Спальня');
-  await assert.rejects(raw('set_ceiling_height', { height: 5, revision }), /Invalid arguments/);
+  await assert.rejects(raw('set_ceiling_height', { height: 5, revision: editor.revision }), /Invalid arguments/);
 });
 
 test('saved work survives a reload', async () => {
   await call('set_ceiling_height', { height: 280 });
-  await page.waitForFunction(() => document.getElementById('local_project').textContent === 'Сохранено локально');
+  await saved(page);
   const before = (await call('get_overview')).counts;
   await page.reload();
   await connected(page);
@@ -287,7 +212,7 @@ test('exports, imports and converts plan files', async () => {
   for (const name of ['walls', 'pillars', 'items', 'cables', 'cables_socket', 'pipes', 'led_strips', 'comments', 'rulers']) {
     assert.equal(counts[name] ?? 0, Object.keys(exported[name]).length, name);
   }
-  await page.waitForFunction(() => document.getElementById('local_project').textContent === 'Сохранено локально');
+  await saved(page);
   assert((await readdir(join(directory, 'state', 'history'))).length >= 1, 'the server keeps replaced projects');
 });
 
@@ -308,8 +233,9 @@ test('several tabs need an explicit choice, and the user can switch access off',
   await raw('get_overview');
 });
 
-test('every published tool is covered here', async () => {
+test('every published tool is called by some test', async () => {
+  const files = (await readdir(import.meta.dirname)).filter(name => name.endsWith('.test.mjs'));
+  const source = (await Promise.all(files.map(name => readFile(join(import.meta.dirname, name), 'utf8')))).join('\n');
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).filter(name => !used.has(name)), []);
-  assert.deepEqual(pageErrors, []);
+  assert.deepEqual(tools.map(({ name }) => name).filter(name => !new RegExp(`\\b(call|raw)\\('${name}'`).test(source)), []);
 });
