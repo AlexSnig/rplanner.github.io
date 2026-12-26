@@ -135,7 +135,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Перевірка змін
 
-1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для схеми й рейки — у `tests/board-diagram.test.mjs`, для наліпок — у `tests/board-labels.test.mjs`, для бланка — у `tests/board-protocol.test.mjs`, для специфікації — у `tests/board-parts.test.mjs` і `mcp/tests/board-parts.test.mjs`, для мови друку — у `tests/print-language.test.mjs`, для PDF плану — у `mcp/tests/plan-print.test.mjs`, для розгорток — у `mcp/tests/wall-elevations.test.mjs`, для коробок і креслення мишею — у `mcp/tests/junction-boxes.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
+1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для схеми й рейки — у `tests/board-diagram.test.mjs`, для наліпок — у `tests/board-labels.test.mjs`, для бланка — у `tests/board-protocol.test.mjs`, для специфікації — у `tests/board-parts.test.mjs` і `mcp/tests/board-parts.test.mjs`, для мови друку — у `tests/print-language.test.mjs`, для PDF плану — у `mcp/tests/plan-print.test.mjs`, для розгорток — у `mcp/tests/wall-elevations.test.mjs`, для коробок і креслення мишею — у `mcp/tests/junction-boxes.test.mjs`, для скасування, копій і невдалого друку — у `mcp/tests/keep-data.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
 2. Тести не бачать вигляду сторінки. Після змін в `index.html`, CSS, модулях або ядрі відкрийте окремий екземпляр у браузері, імпортуйте план із `PLANS/` і перейдіть на змінений аркуш. У консолі не має бути помилок.
 3. План у `PLANS/` містить стіни, але не має електрики. Для світла і кабелів створіть потрібні елементи, збережіть, оновіть сторінку та переконайтеся, що зв'язки, клавіші й кольори залишилися.
 
@@ -143,7 +143,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Мова
 
-Тексти інтерфейсу — російською, як в upstream. **Усе, що друкується, — лише українською** (рішення власника, 26.12.2026): тексти аркушів пишіть одразу українською, а готові назви з ядра й `boards.js` проводьте через `printLanguage.say()`. Введене користувачем друкується як є, крім звичних назв кімнат зі словника («Гостиная» → «Вітальня»). Описи та помилки інструментів MCP — англійською. `README.md` і цей файл — українською. Коментарі в коді форку та повідомлення комітів — англійською.
+Тексти інтерфейсу — російською, як в upstream. **Усе, що друкується, — лише українською** (рішення власника, 26.12.2026): тексти аркушів пишіть одразу українською, а готові назви з ядра й `boards.js` проводьте через `printLanguage.say()`. Введене користувачем друкується як є, крім звичних назв кімнат зі словника («Гостиная» → «Вітальня»). Коментар на кресленні теж лишається таким, як його набрано. Описи та помилки інструментів MCP — англійською. `README.md` і цей файл — українською. Коментарі в коді форку та повідомлення комітів — англійською.
 
 ## Git та оновлення з upstream
 
