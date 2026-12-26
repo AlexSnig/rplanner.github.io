@@ -201,6 +201,60 @@ test('light groups: keys of a double switch and control from two places', async 
   assert.equal(new Set(groups.map(group => group.color)).size, 3, 'every group has its own colour');
 });
 
+test('lighting is shown and hidden by its own switches, whatever wires are chosen', async () => {
+  await call('connect', { type: 'led_strip', path: [at(400, 300), at(600, 300)] });
+  await call('connect', { type: 'line_light', path: [at(400, 380), at(600, 380)] });
+  // How much of each kind can be seen: 1 is everything, 0 is nothing.
+  const lighting = () => page.evaluate(ids => {
+    const seen = value => Object.values(value).flatMap(image => [image?.node, image?.[0]?.node]).some(node =>
+      node instanceof SVGElement && node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && node.getBoundingClientRect().width > 0);
+    const share = list => list.filter(seen).length / list.length;
+    const strips = storage => share(Object.values(storage).filter(value => value?.vertexes));
+    return { lamps: share(ids.map(id => ITEMS[id])), led: strips(LED_STRIPS), line: strips(LINE_STRIPS) };
+  }, lamps);
+  const colour = () => page.evaluate(() => document.querySelector('[is_tree_line][LedStrip]').getAttribute('stroke'));
+  const all = { lamps: 1, led: 1, line: 1 }, none = { lamps: 0, led: 0, line: 0 };
+
+  await call('show_sheet', { sheet: 'cables' });
+  for (const tab of ['power', 'lowcurrent', 'light', 'earth', 'all']) {
+    await page.click(`.electric_wires_tab[data-type="${tab}"]`);
+    assert.deepEqual(await lighting(), all, tab);
+    await page.uncheck('#wiring_lights');
+    assert.deepEqual(await lighting(), none, `${tab}, off`);
+    await page.check('#wiring_lights');
+    assert.deepEqual(await lighting(), all, `${tab}, on again`);
+  }
+
+  await call('show_sheet', { sheet: 'light' });
+  const own = await colour();
+  const plan = () => page.evaluate(() => { const { led_strips, line_strips, items } = project.copy(); return JSON.stringify({ led_strips, line_strips, items }); });
+  const before = await plan();
+  await call('show_sheet', { sheet: 'ceiling' });
+  assert.deepEqual(await lighting(), all, 'the sheet of ceilings shows lighting from the start');
+  await call('show_sheet', { sheet: 'furniture' });
+  assert.deepEqual(await lighting(), none);
+  const press = () => page.evaluate(() => $('#lights').trigger('mousedown'));
+  await press();
+  assert.deepEqual(await lighting(), all);
+  // On a sheet of another trade it is a background: the mouse must not catch it.
+  const spot = await page.evaluate(() => {
+    const line = Object.values(LED_STRIPS).find(value => value?.vertexes), box = Object.values(line.nodes)[0].circle.node.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  });
+  await page.mouse.move(spot.x, spot.y);
+  await page.mouse.down();
+  await page.mouse.move(spot.x + 60, spot.y + 40, { steps: 5 });
+  await page.mouse.up();
+  await page.mouse.click(spot.x, spot.y, { button: 'right' });
+  assert.equal(await page.locator('.contextmenu:visible').count(), 0);
+  assert.equal(await plan(), before);
+  await press();
+  assert.deepEqual(await lighting(), none);
+  await call('show_sheet', { sheet: 'light' });
+  assert.deepEqual(await lighting(), all);
+  assert.equal(await colour(), own, 'its own sheet gives the strip its colour back');
+});
+
 test('wiring, light groups and lengths survive a reload unchanged', async () => {
   await route(CEILING);
   await cable('wire_3_25', board, at(500, 350), socketB);
