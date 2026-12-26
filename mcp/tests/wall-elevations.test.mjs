@@ -55,14 +55,27 @@ test('an elevation shows the same numbers on the screen, with "0" at each corner
   assert.equal(await page.evaluate(() => layers.prs_sockets.node.querySelectorAll('circle').length), 1, 'the junction box');
 });
 
-test('a hidden sheet of furniture leaves the devices that stay on the elevation', async () => {
-  await page.evaluate(() => {
-    visibility.furniture = 0;
-    layers.prs_dimensions.clear();
-    Object.values(ROOMS2).find(({ polygon }) => polygon).prs_draw();
-    visibility.furniture = 1;
-  });
-  assert.deepEqual((await drawn()).sort(), ['0', '0', '0', '395', '435', '95', '95']);
+test('boards and lamps stay when the furniture is hidden, and keep their numbers when the sockets are', async () => {
+  const wardrobe = await add('ward', 700, 665);
+  const seen = hidden => page.evaluate(hidden => {
+    const room = Object.values(ROOMS2).find(({ polygon }) => polygon);
+    for (const name of ['prs', 'prs_dimensions', 'prs_sockets']) layers[name].clear();
+    if (hidden) visibility[hidden] = 0;
+    room.prs_get();
+    room.prs_draw();
+    if (hidden) visibility[hidden] = 1;
+    return [layers.prs.node.querySelectorAll('g').length, layers.prs_sockets.node.querySelectorAll('g, circle').length];
+  }, hidden);
+  await call('show_sheet', { sheet: 'projections' });
+  const [everything, sockets] = await seen(), numbers = (await drawn()).sort();
+  const [electric, same] = await seen('furniture');
+  assert(electric < everything, 'the wardrobe is hidden');
+  assert.equal(same, sockets);
+  assert.deepEqual((await drawn()).sort(), numbers);
+  assert.equal(electric, 2, 'the board and the lamp');
+  assert.deepEqual(await seen('sockets'), [everything, 0]);
+  assert.deepEqual((await drawn()).sort(), ['0', '0', '195', '395']);
+  await call('delete_objects', { collection: 'items', ids: [wardrobe] });
 });
 
 test('the numbers are in the PDF of the plan', async () => {
@@ -141,4 +154,15 @@ test('a short wall takes its numbers in several rows, and millimetres keep close
   }
   const texts = (await draw('mm')).flat().map(({ text }) => text);
   assert(texts.includes('1001') && texts.includes('1004'), texts.join(' '));
+});
+
+test('a box on a casing of plasterboard is shown like the socket beside it, and a fan is measured', async () => {
+  await editor.addRoom(1200, 200, 1900, 700);
+  const { id } = await call('add_pillar', { type: 'gypsum_box', point: at(1550, 215), width: 100, height: 20 }); // 1500–1600 by 205–225
+  await call('update_objects', { collection: 'pillars', changes: [{ id, set: { total_height: 120 } }] });
+  assert.equal(await page.evaluate(id => PILLARS[id].role_, id), 'gypsum_sm');
+  const [socket, box, fan] = [await add('socket', 1530, 232), await add('electric_box_wall', 1570, 230), await add('fan_wall', 1300, 215)];
+  const { rooms } = await call('get_wall_elevations');
+  const seen = id => rooms.flatMap(({ walls }) => walls).flatMap(({ length, devices }) => devices.filter(device => device.id === id).map(({ from_left }) => [length, from_left]));
+  assert.deepEqual([socket, box, fan].map(seen), [[[690, 325]], [[690, 365]], [[690, 95]]]); // from 1205, facing north
 });
