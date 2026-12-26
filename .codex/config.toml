@@ -1,0 +1,5 @@
+# MCP server of the editor for Codex. Claude Code reads the same server from .mcp.json.
+# Codex loads this file only after you trust the project. Start Codex in the repository root.
+[mcp_servers.remplanner]
+command = "node"
+args = ["mcp/server.mjs"]
