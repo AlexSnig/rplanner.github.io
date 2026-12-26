@@ -107,7 +107,7 @@ const boardsUi = (() => {
         const survey = boards.survey();
         return [
             el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
-            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), sheets(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
+            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), sheets(board, survey), parts(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
         ];
     }
 
@@ -239,10 +239,10 @@ const boardsUi = (() => {
 
     // ---- the diagram and the rail ----
 
-    // Three sets of sheets: "diagram" goes into the documents, "labels" are cut and glued to the board, "protocol" is filled in by hand.
-    const FILES = {labels: ' наліпки', protocol: ' вимірювання'};
+    // Sets of sheets: "diagram" goes into the documents, "parts" to the shop, "labels" are cut and glued to the board, "protocol" is filled in by hand.
+    const FILES = {parts: ' специфікація', labels: ' наліпки', protocol: ' вимірювання'};
     const sheetsOf = (board, set = 'diagram', survey = boards.survey()) =>
-        ({labels: boardLabels, protocol: boardProtocol}[set] || boardDiagram).sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('uk-UA')});
+        ({parts: boardParts, labels: boardLabels, protocol: boardProtocol}[set] || boardDiagram).sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('uk-UA')});
 
     // The drawing font comes with the PDF library. The window and pictures of a sheet need it as well.
     let font = '';
@@ -271,6 +271,10 @@ const boardsUi = (() => {
     }
 
     const sheets = (board, survey) => folded(board, survey, 'diagram', 'sheets', 'Схема и DIN-рейка');
+
+    const parts = (board, survey) => folded(board, survey, 'parts', 'parts', 'Спецификация щита', el('div', {className: 'boards_settings'},
+        el('p', {className: 'boards_hint', textContent: 'Аппараты с артикулами Hager, гребёнки, шины N и PE на 8 и 12 отверстий, заглушки. Артикул есть, только если заданы полюса, ток и характеристика, а для УЗО — ток утечки и тип.'}),
+        el('div', {className: 'boards_actions'}, button('parts_pdf', 'Скачать спецификацию (PDF)', () => savePdf(board, 'parts')))));
 
     function labels(board, survey) {
         const set = values => commit(() => boards.setBoard({id: board.id, ...values}));

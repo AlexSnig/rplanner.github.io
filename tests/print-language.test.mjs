@@ -32,8 +32,8 @@ test('no Russian word of the program is left on the sheets of a board', () => {
   boards.setLine(board.id, {});
   const cables = [['wire_3_25', 'Кабель с сечением 3 x 2.5'], ['wire_earth_3_15', 'Кабель заземления 1 x 2.5'], ['wire_tv', 'Телевизионный кабель']];
   const types = cables.map(([type, title]) => ({ type, title, count: 2, length: 5 }));
-  const survey = { lines: new Map(boards.all().flatMap(({ lines }) => lines).map(({ id }) => [id, { types, length: 15 }])) };
-  const found = [board, second].flatMap(own => ['board-diagram', 'board-labels', 'board-protocol']
+  const survey = { lines: new Map(boards.all().flatMap(({ lines }) => lines).map(({ id }) => [id, { cables: [], types, length: 15 }])) };
+  const found = [board, second].flatMap(own => ['board-diagram', 'board-parts', 'board-labels', 'board-protocol']
     .flatMap(name => at(name).sheets(own, { survey, withReserve: metres => metres * 1.1, date: '26.12.2026' })))
     .flatMap(({ title, svg }) => [title, ...[...svg.matchAll(/<text[^>]*>([^<]*)</g)].map(([, text]) => text)]);
   assert(found.length > 300);

@@ -106,7 +106,30 @@ test('stickers are printed at their real size', async () => {
   await call('set_board', { id: board, pitch: 18, label_height: null });
   assert.deepEqual((({ pitch, label_height }) => [pitch, label_height])((await call('get_boards')).boards[0]), [18, null]);
   await field('labels').click();
-  await page.waitForFunction(() => document.querySelectorAll('.boards_sheets').length === 3 && !document.querySelector('[data-key="labels_pdf"]'));
+  await page.waitForFunction(() => document.querySelectorAll('.boards_sheets').length === 4 && !document.querySelector('[data-key="labels_pdf"]'));
+});
+
+test('the list of what to buy is printed from the window, agents get it as data', async () => {
+  await field('parts').click();
+  const [download] = await Promise.all([page.waitForEvent('download'), field('parts_pdf').click()]);
+  assert.match(download.suggestedFilename(), /^ЩО-1-a специфікація \d{4}-\d\d-\d\d\.pdf$/);
+  await page.waitForFunction(() => !document.querySelector('.boards_stage'));
+  const { texts, outside } = await page.evaluate(() => {
+    const section = document.querySelector('[data-key="parts"]').closest('.boards_sheets');
+    const texts = [...section.querySelectorAll('.boards_sheet svg')].flatMap(svg => [...svg.querySelectorAll('text')].map(node => ({ text: node.textContent, node: node.getBoundingClientRect(), sheet: svg.getBoundingClientRect() })));
+    return { texts: texts.map(({ text }) => text), outside: texts.filter(({ node, sheet }) => node.right > sheet.right || node.bottom > sheet.bottom).map(({ text }) => text) };
+  });
+  assert.deepEqual(outside, []);
+  assert(texts.includes('MBN116 (6 кА)'), texts.join(' | '));
+
+  const { devices, bars, revision } = await call('get_board_parts', { board });
+  assert.equal(revision, (await call('get_overview')).revision);
+  assert.deepEqual(devices.filter(({ hager }) => hager).map(({ count, hager }) => [count, hager]), [[1, 'SPA931'], [12, 'MBN116']]);
+  // Inlet, SPD and RCD; feed, seven devices of 3P+N and twelve breakers; inlet, SPD and nineteen lines.
+  assert.deepEqual(bars.map(({ kind, behind_rcd: of, conductors }) => [kind, of, conductors]), [['N', null, 1 + 1 + 1], ['N', 'QD1', 1 + 7 + 12], ['PE', undefined, 1 + 1 + 19]]);
+  assert.deepEqual([...new Set((await call('get_board_diagram', { board, set: 'parts' })).sheets)], ['Специфікація']);
+  await field('parts').click();
+  await page.waitForFunction(() => !document.querySelector('[data-key="parts_pdf"]'));
 });
 
 test('the form for measurements is printed from the window', async () => {
