@@ -143,6 +143,24 @@ test('cables behind junction boxes take the line of the cable that comes in', ()
   assert.equal(boards.survey(drawing).owner.get('in').inherited, true);
 });
 
+test('lines that a cable meets in boxes, whatever it was given itself', () => {
+  const { id } = boards.setBoard({ item: 'board' });
+  const kitchen = boards.setLine(id, { cables: ['in'] }), hall = boards.setLine(id, {});
+  const drawing = {
+    boxes: new Set(['box1', 'box2']),
+    cables: [cable('in', 'wire_3_25', 1, 'board', 'box1'), cable('a', 'wire_3_25', 1, 'box1', 'box2'), cable('b', 'wire_3_25', 1, 'box2', 'lamp'), cable('far', 'wire_3_25', 1, 'board', 'socket')],
+  };
+  const look = () => {
+    const { through, isBehindBox } = boards.survey(drawing);
+    return Object.fromEntries(['in', 'a', 'b', 'far'].map(id => [id, [through(id), isBehindBox(id)]]));
+  };
+  assert.deepEqual(look(), { in: [[], false], a: [[kitchen.id], true], b: [[kitchen.id], true], far: [[], false] });
+  boards.assign('b', kitchen.id);
+  assert.deepEqual(look(), { in: [[kitchen.id], false], a: [[kitchen.id], true], b: [[kitchen.id], true], far: [[], false] }, 'the cable from the board does not come through a box');
+  boards.assign('b', hall.id);
+  assert.deepEqual(look(), { in: [[hall.id], false], a: [[kitchen.id, hall.id], false], b: [[kitchen.id], false], far: [[], false] });
+});
+
 test('a table for the estimate', () => {
   const main = boards.setBoard({ name: 'ГРЩ' });
   const board = boards.setBoard({ name: 'ЩО-1', fed_by: boards.setLine(main.id, { name: 'Квартира' }).id });

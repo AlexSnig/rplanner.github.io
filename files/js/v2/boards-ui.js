@@ -13,6 +13,11 @@ const boardsUi = (() => {
     const metres = value => value.toFixed(2).replace('.', ',') + ' м';
     const cableTitle = title => title.replace(/^Кабель (с сечением )?/, '');
     const lineIn = (board, line) => (board.name || 'Щит') + ' · ' + boards.lineTitle(line);
+    const titleOf = id => {
+        const {board, line} = boards.findLine(id);
+        return lineIn(board, line);
+    };
+    const throughBox = id => titleOf(id) + ' (через коробку)';
     const isSymbol = item => boards.SYMBOLS.includes(item?.props?.name);
 
     // Names come from the user and from files, so they only ever become text nodes.
@@ -368,30 +373,33 @@ const boardsUi = (() => {
         const own = cable.getClassName() === cabling_socket.class_name_obj;
         row.style.display = own ? '' : 'none';
         if (!own) return;
-        const {owner, conflicts} = boards.survey(), current = owner.get(cable.id);
-        const ends = cable.vertexes.map(({id}) => id.split('|s|')[0]);
+        const {owner, through, isBehindBox} = boards.survey(), current = owner.get(cable.id), meets = through(cable.id);
+        const ends = boards.itemsOf(cable);
         const near = board => ends.includes(board.item) ? 0 : 1;
         const group = (label, options) => {
             const node = el('optgroup', {label});
             node.append(...options.map(([value, title]) => new Option(title, value)));
             return node;
         };
-        const found = current && boards.findLine(current.line);
         const select = row.querySelector('select');
+        // One line in the boxes is taken without asking. Of several the user chooses one, and it stays marked as coming through a box.
         select.replaceChildren(
-            new Option(current?.inherited ? lineIn(found.board, found.line) + ' (через коробку)' : conflicts.has(cable.id) ? 'В коробке разные линии' : 'Без линии', ''),
+            new Option(meets.length === 1 ? throughBox(meets[0]) : meets.length ? 'В коробке разные линии' : 'Без линии', ''),
+            ...meets.length > 1 ? [group('Через коробку', meets.map(id => [id, throughBox(id)]))] : [],
             ...boards.all().sort((a, b) => near(a) - near(b)).map(board =>
                 group(board.name || 'Щит', [...board.lines.map(line => [line.id, boards.lineTitle(line)]), ['board:' + board.id, '＋ Новая линия']])),
             ...ends.filter(id => isSymbol(ITEMS[id]) && !boards.all().some(({item}) => item === id))
                 .map(id => group(symbolTitle(id), [['symbol:' + id, '＋ Новый щит и линия']]))
         );
-        select.value = current && !current.inherited ? current.line : '';
+        const isTaken = current && (current.inherited || meets.length === 1 && meets[0] === current.line && isBehindBox(cable.id));
+        select.value = current && !isTaken ? current.line : '';
         select.onchange = () => {
             const [kind, id] = select.value.split(':');
             commit(() => {
                 if (kind === 'symbol') boards.setLine(boards.setBoard({item: id}).id, {cables: [cable.id]});
                 else if (kind === 'board') boards.setLine(id, {cables: [cable.id]});
-                else boards.assign(cable.id, select.value || null);
+                // The line that comes through the box anyway needs no note of its own, so the cable follows its box later too.
+                else boards.assign(cable.id, meets.length === 1 && meets[0] === select.value ? null : select.value || null);
             });
             RESET();
         };
@@ -400,8 +408,8 @@ const boardsUi = (() => {
     // HTML for the hint shown over a cable.
     function cableNote(id) {
         if (!boards.all().length) return '';
-        const {owner, conflicts} = boards.survey(), found = owner.has(id) && boards.findLine(owner.get(id).line);
-        const text = found ? lineIn(found.board, found.line) : conflicts.has(id) ? 'В коробке сходятся разные линии' : '';
+        const {owner, conflicts, isBehindBox} = boards.survey(), line = owner.get(id)?.line;
+        const text = isBehindBox(id) ? throughBox(line) : line ? titleOf(line) : conflicts.has(id) ? 'В коробке сходятся разные линии' : '';
         return text && ' ' + el('em', {textContent: text}).outerHTML;
     }
 

@@ -394,6 +394,27 @@ const boards = (() => {
 
     // ---- cables ----
 
+    // Junction boxes and boards that a cable reaches → how many of its ends meet there. The core joins a cable only to what
+    // lay there when it was drawn. When a box is put or moved over a ready cable, a free point inside its symbol is in it too.
+    function reached(cable) {
+        const symbols = Object.values(ITEMS).filter(({props}) => BOXES.includes(props?.name) || SYMBOLS.includes(props?.name));
+        const places = new Map(cable.vertexes.map(({id, type, point}) => {
+            const symbol = type === 'node' && point ? symbols.find(({polygon}) => polygon?.length && LIB.isPointOverPolygon(point, polygon)) : ITEMS[id];
+            return [id, symbols.includes(symbol) ? symbol.props.id : null];
+        }));
+        const found = new Map();
+        for (const [id, place] of places) {
+            if (place) found.set(place, (found.get(place) || 0) + cable.getConnectedVertexes(id).filter(other => places.get(other) !== place).length);
+        }
+        return found;
+    }
+
+    // For the core: IDs of everything a cable is joined to, and of the boxes and boards where it has a free point.
+    function itemsOf(cable) {
+        const joined = Object.keys(cable.items).map(id => id.split('|s|')[0]);
+        return [...joined, ...[...reached(cable).keys()].filter(id => !joined.includes(id))];
+    }
+
     // What this module needs to know about the drawing.
     function wiring() {
         return {
@@ -401,12 +422,13 @@ const boards = (() => {
             cables: Object.values(CABLES_SOCKET).map(cable => ({
                 id: cable.id, type: cable.type, title: global_tools[cable.type]?.title || cable.type,
                 length: (cable.length_cables || 0) + (cable.length_lifting || 0),
-                ends: cable.vertexes.map(({id}) => id.split('|s|')[0]),
+                ends: itemsOf(cable),
                 // How many ends meet in each junction box: a cable that branches there or goes on has more than one.
-                joints: Object.fromEntries(cable.vertexes.filter(({id}) => BOXES.includes(ITEMS[id]?.props?.name)).map(({id}) => [id, cable.getConnectedVertexes(id).length])),
+                joints: Object.fromEntries([...reached(cable)].filter(([id]) => BOXES.includes(ITEMS[id].props.name))),
                 keys: cable.vertexes.reduce((sum, {id}) => {
                     const [item, post] = id.split('|s|');
-                    return sum + (cabling.switches_list[ITEMS[item]?.props?.socket_group?.find(({id}) => id === post)?.name] || 0);
+                    const keys = cabling.switches_list[ITEMS[item]?.props?.socket_group?.find(({id}) => id === post)?.name] || 0;
+                    return sum + (keys > 3 ? 1 : keys); // the core gives a dimmer 1000 keys, which means "no limit"
                 }, 0)
             }))
         };
@@ -421,44 +443,59 @@ const boards = (() => {
     // Finds the line of every cable. A power cable without a line of its own takes the line of the cables it meets in
     // junction boxes, however many boxes lie between. If those belong to different lines, nobody can tell which it is.
     function survey({cables, boxes} = wiring()) {
-        const owner = new Map(), conflicts = new Map(), met = new Map(), seen = new Set();
-        for (const board of all()) for (const line of board.lines) for (const id of line.cables) owner.set(id, {line: line.id, inherited: false});
+        const owner = new Map(), conflicts = new Map(), met = new Map(), seen = new Set(), own = new Map();
+        for (const board of all()) for (const line of board.lines) for (const id of line.cables) own.set(id, line.id);
+        for (const [id, line] of own) owner.set(id, {line, inherited: false});
         const power = cables.filter(({type}) => isPower(type));
         for (const cable of power) {
             for (const end of cable.ends) if (boxes.has(end)) met.set(end, [...met.get(end) || [], cable]);
         }
-        for (const start of power) {
-            if (owner.has(start.id) || seen.has(start.id)) continue;
-            const group = [start], found = new Set();
-            seen.add(start.id);
+        // From a cable through the boxes: "group" = cables without a line of their own, "found" = lines of the others.
+        const spread = start => {
+            const group = new Set([start]), found = new Set();
             for (const cable of group) {
                 for (const next of cable.ends.flatMap(end => met.get(end) || [])) {
-                    if (seen.has(next.id)) continue;
-                    if (owner.has(next.id)) found.add(owner.get(next.id).line);
-                    else {
-                        seen.add(next.id);
-                        group.push(next);
-                    }
+                    if (next === start) continue;
+                    if (own.has(next.id)) found.add(own.get(next.id));
+                    else group.add(next);
                 }
             }
+            return {group, found};
+        };
+        for (const start of power) {
+            if (own.has(start.id) || seen.has(start.id)) continue;
+            const {group, found} = spread(start);
             for (const {id} of group) {
+                seen.add(id);
                 if (found.size > 1) conflicts.set(id, [...found]);
                 else if (found.size) owner.set(id, {line: [...found][0], inherited: true});
             }
         }
         const lines = new Map(all().flatMap(board => board.lines).map(line => [line.id, {cables: [], types: [], length: 0}]));
         for (const cable of cables) {
-            const own = owner.get(cable.id);
-            if (!own) continue;
-            const line = lines.get(own.line);
-            line.cables.push({...cable, inherited: own.inherited});
+            const given = owner.get(cable.id);
+            if (!given) continue;
+            const line = lines.get(given.line);
+            line.cables.push({...cable, inherited: given.inherited});
             line.length += cable.length;
             let type = line.types.find(({type}) => type === cable.type);
             if (!type) line.types.push(type = {type: cable.type, title: cable.title, count: 0, length: 0});
             type.count++;
             type.length += cable.length;
         }
-        return {owner, conflicts, lines, free: power.filter(({id}) => !owner.has(id) && !conflicts.has(id))};
+        // IDs of lines that a cable meets in junction boxes, whatever line it has itself.
+        const through = id => {
+            const cable = power.find(cable => cable.id === id);
+            return cable ? [...spread(cable).found] : [];
+        };
+        // Does the line reach the cable only through a box? The one that comes from the board of the line does not need it.
+        const isBehindBox = id => {
+            const given = owner.get(id);
+            if (!given || given.inherited) return Boolean(given);
+            const {item} = findLine(given.line).board;
+            return Boolean(item) && !power.find(cable => cable.id === id)?.ends.includes(item) && through(id).includes(given.line);
+        };
+        return {owner, conflicts, lines, through, isBehindBox, free: power.filter(({id}) => !owner.has(id) && !conflicts.has(id))};
     }
 
     // ---- texts and numbers for people ----
@@ -561,7 +598,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, outgoing, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, outgoing, itemsOf, reached, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();
