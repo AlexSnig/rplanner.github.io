@@ -4,8 +4,8 @@ const agentBridge = (() => {
     // Counters and logs that move while the drawing itself stays the same.
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
-    // layouts, positions kept for dragging, and the rooms on both sides of an opening.
-    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r'];
+    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it.
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections'];
     // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
     const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
     const isDerived = (key, value) => DERIVED.includes(key) ||

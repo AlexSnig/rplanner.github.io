@@ -315,6 +315,24 @@ const agentCommands = (() => {
         }
     });
 
+    define('get_wall_elevations', {
+        kind: 'read',
+        description: 'Walls of the rooms as seen from inside, with the electrical devices on them: "from_left" is the distance in centimetres from the left corner of the wall to the middle of the device, as on the sheet of elevations. A column up to the ceiling divides a wall in two.',
+        input: {room: text('Only this room ID.')},
+        run({room}, bridge) {
+            if (room) record('rooms2', room);
+            const rooms = Object.values(ROOMS2).filter(({id, polygon}) => polygon && (!room || id === room));
+            return {revision: bridge.revisionOf(bridge.copy()), rooms: rooms.map(one => ({
+                id: one.id, name: one.name, walls: wallElevations.survey(one).map(({length, devices}, index) => ({
+                    number: index + 1, length: round(length), devices: devices.map(({item: {props}, at, height}) => ({
+                        id: props.id, name: props.name, from_left: round(at), height: round(height),
+                        ...(props.socket_group ? {posts: props.socket_group.map(({name}) => name)} : {title: toolTitle(props.name)})
+                    }))
+                }))
+            }))};
+        }
+    });
+
     define('search_catalog', {
         kind: 'read',
         description: 'Find everything that can be put on the plan. Titles are in Russian ("розетка", "ламинат", "кабель"). "command" names the tool that takes the type.',
