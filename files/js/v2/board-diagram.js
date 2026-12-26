@@ -156,16 +156,8 @@ const boardDiagram = (() => {
 
     // The phase of a line is given by the nearest device that has one, even in a board above. Behind a three-phase device it is unknown.
     function phaseOf(board, line) {
-        for (let id = line.device; board;) {
-            for (let device = board.devices.find(device => device.id === id); device; device = board.devices.find(({id}) => id === device.from)) {
-                if (['3', '3N', '4'].includes(device.poles)) return '';
-                if (device.phase) return device.phase;
-            }
-            const source = model.findLine(board.fed_by);
-            board = source?.board;
-            id = source?.line.device;
-        }
-        return '';
+        const known = model.upstream(board, line.device).find(({poles, phase}) => phase || ['3', '3N', '4'].includes(poles));
+        return known && !['3', '3N', '4'].includes(known.poles) ? known.phase : '';
     }
 
     // Rows of the table under the diagram: [title, height, text of a line].
@@ -249,8 +241,8 @@ const boardDiagram = (() => {
 
     // Lines under a device. When there is no room for all names, each is cut, and only many lines are left with numbers alone.
     // A number is never cut: «Л1…» could be any of ten lines.
-    function under(lines, width, size) {
-        const rows = Math.floor((UNDER - 1) / (size * LEADING)), each = Math.floor(rows / lines.length);
+    function under(lines, width, size, height = UNDER - 1) {
+        const rows = Math.floor(height / (size * LEADING)), each = Math.floor(rows / lines.length);
         const whole = lines.flatMap(line => wrap(model.lineTitle(line), width, size));
         if (whole.length <= rows && lines.every(({number}) => measure('Л' + number, size) <= width)) return {size, lines: whole};
         const cut = each ? lines.map(line => wrap(model.lineTitle(line), width, size, each)) : [];
@@ -301,6 +293,9 @@ const boardDiagram = (() => {
         return finish([...diagram(board, survey, withReserve, codes), ...rail(board, codes)], board.name || 'Щит', date);
     }
 
-    return {WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, sheets};
+    return {
+        WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, sheets,
+        parts: {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf} // for board-labels.js
+    };
 })();
 if (typeof module !== 'undefined') module.exports = boardDiagram;

@@ -77,6 +77,38 @@ test('the PDF file has the same sheets', async () => {
   assert.equal(await page.locator('.boards_message').isVisible(), false);
 });
 
+test('stickers are printed at their real size', async () => {
+  await field('labels').click();
+  await field('label_height').fill('15');
+  await field('label_height').press('Tab');
+  await page.waitForFunction(() => boards.all()[0].label_height === 15);
+  const [download] = await Promise.all([page.waitForEvent('download'), field('labels_pdf').click()]);
+  assert.match(download.suggestedFilename(), /^ЩО-1-a наклейки \d{4}-\d\d-\d\d\.pdf$/);
+  const pdf = (await readFile(await download.path())).toString('latin1');
+  assert.match(pdf, /\/MediaBox \[0 0 841\.8\d* 595\.2\d*\]/, 'A4, lying');
+  // Everything is drawn in millimetres: a point is 25.4 / 72 of them, and nothing else scales the sheet.
+  const scales = [...pdf.matchAll(/([\d.]+) 0\. 0\. (-?[\d.]+) [\d.]+ [\d.]+ cm/g)].map(([, x]) => Number(x)).filter(x => x !== 1);
+  assert(scales.length && scales.every(x => Math.abs(x - 72 / 25.4) < 1e-6), scales.join());
+  assert.match(pdf, /\n0\. 0\. m\n100\. 0\. l/, 'the ruler is 100 mm long');
+  assert.match(pdf, /\n0\. 4\. m\n[\d.]+ 4\. l\n[\d.]+ 19\. l/, 'a sticker is 15 mm high');
+  await page.waitForFunction(() => !document.querySelector('.boards_stage'));
+
+  const outside = await page.evaluate(() => [...document.querySelectorAll('.boards_sheets')].at(-1).querySelectorAll('.boards_sheet svg').values().flatMap(svg => {
+    const sheet = svg.getBoundingClientRect();
+    return [...svg.querySelectorAll('text')].filter(node => { const { right, bottom } = node.getBoundingClientRect(); return right > sheet.right || bottom > sheet.bottom; }).map(node => node.textContent);
+  }).toArray());
+  assert.deepEqual(outside, []);
+
+  const { image, sheets } = await call('get_board_diagram', { board, set: 'labels', pixels: 1000 });
+  assert.deepEqual([...new Set(sheets)], ['Наклейки', 'Перечень линий']);
+  assert.equal(Buffer.from(image.data, 'base64').toString('latin1', 1, 4), 'PNG');
+  assert.equal((await call('get_boards')).boards[0].label_height, 15); // reads the project again after the edit in the window
+  await call('set_board', { id: board, pitch: 18, label_height: null });
+  assert.deepEqual((({ pitch, label_height }) => [pitch, label_height])((await call('get_boards')).boards[0]), [18, null]);
+  await field('labels').click();
+  await page.waitForFunction(() => document.querySelectorAll('.boards_sheets').length === 2 && !document.querySelector('[data-key="labels_pdf"]'));
+});
+
 test('the number of places on a rail is set in the window', async () => {
   const rails = () => page.locator('.boards_sheet svg').last().evaluate(svg => [...svg.querySelectorAll('text')].filter(node => node.textContent.startsWith('Ряд ')).length);
   assert.equal(await field('per_row').getAttribute('placeholder'), '12');
