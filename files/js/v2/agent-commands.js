@@ -9,6 +9,7 @@
 //         Whatever it returns is the result. Throw an Error with advice the agent can act on.
 const agentCommands = (() => {
     const commands = new Map();
+    const boardModel = typeof boards === 'undefined' ? require('./boards.js') : boards;
 
     // Record collections of a plan, schema 3. Every one is an object keyed by record ID.
     const LINES = ['cables', 'cables_socket', 'cables_conditioner', 'cables_warm_floor', 'led_strips', 'line_strips',
@@ -270,6 +271,7 @@ const agentCommands = (() => {
                 ...(!Object.keys(document.rooms2).length && Object.keys(ROOMS1).length && {rooms_note: 'The plan has closed rooms. They get IDs when a sheet after demolition is opened: call show_sheet "create_walls", then get_overview.'}),
                 light_groups: Object.values(CABLES).map(group => ({id: group.id, number: group.control_number, color: group.color,
                     keys: group.control_keys, members: group.items})),
+                ...(boardModel.all().length && {boards: boardModel.all().map(({id, name, devices, lines}) => ({id, name, devices: devices.length, lines: lines.length}))}),
                 saved: window.document.getElementById('local_project').textContent
             };
         }
@@ -434,7 +436,7 @@ const agentCommands = (() => {
 
     // What the user has drawn, without the fields each sheet recalculates.
     function drawn(state) {
-        return JSON.stringify(collections.map(name => Object.values(state[name] || {}).map(value => describe(name, value))));
+        return JSON.stringify([state.boards, collections.map(name => Object.values(state[name] || {}).map(value => describe(name, value)))]);
     }
 
     // ---- building ----
@@ -1052,6 +1054,126 @@ const agentCommands = (() => {
         required: ['percent'],
         run({percent}) {
             wiringLayers.reserve = percent;
+        }
+    });
+
+    // ---- electrical boards ----
+
+    // Boards are not in "collections": they have no place on the plan, and only their own rules may change them.
+    const nullable = schema => ({...schema, type: [schema.type, 'null'], ...(schema.enum && {enum: [...schema.enum, null]})});
+    const DEVICE_FIELDS = Object.fromEntries(Object.entries(boardModel.FIELDS).map(([name, {values, flag, max}]) => [name, nullable({
+        ...(flag ? {type: 'boolean'} : values ? {type: 'string', enum: Object.keys(values)} : {type: 'number', exclusiveMinimum: 0, maximum: max}),
+        description: {
+            poles: '1N and 3N have a switched neutral.', current: 'Rated current, A', curve: 'Tripping characteristic', leakage: 'Rated residual current, mA',
+            rcd_type: 'Type of residual current', selective: 'Time-delayed, type S', spd_type: 'Type (class) of the surge protection device',
+            phase: 'Phase of a single-phase device in a three-phase board',
+            width: 'DIN modules. Breakers, RCDs, switches and SPDs take one per pole unless set. Others depend on the maker.'
+        }[name]
+    })]));
+
+    function boardReport(board, survey) {
+        const metres = cables => round(cables.reduce((sum, {length}) => sum + length, 0));
+        return {
+            id: board.id, name: board.name, item: board.item, ...(board.item && !ITEMS[board.item] && {item_note: 'This symbol is not on the plan any more.'}),
+            fed_by: board.fed_by, places: board.places ?? null, modules: boardModel.modules(board),
+            devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
+            lines: board.lines.map(line => {
+                const {cables, length} = survey.lines.get(line.id);
+                return {id: line.id, number: line.number, name: line.name, device: line.device,
+                    cables: cables.map(({id, type, length, inherited}) => ({id, type, length_with_lifting_m: round(length), ...(inherited && {through_box: true})})),
+                    length_with_lifting_m: metres(cables), length_with_reserve_m: round(wiringLayers.withReserve(length))};
+            })
+        };
+    }
+
+    define('get_boards', {
+        kind: 'read',
+        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, used DIN modules. Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
+        run(args, bridge) {
+            manager_lining.project_update_length();
+            const survey = boardModel.survey();
+            const list = boardModel.all();
+            return {
+                revision: bridge.revisionOf(bridge.copy()), boards: list.map(board => boardReport(board, survey)),
+                cables_without_line: survey.free.map(({id, type, length}) => ({id, type, length_with_lifting_m: round(length)})),
+                cables_between_lines: [...survey.conflicts].map(([id, lines]) => ({id, lines})),
+                symbols_without_board: Object.values(ITEMS).filter(({props}) => boardModel.SYMBOLS.includes(props.name) && !list.some(({item}) => item === props.id)).map(({props}) => props.id)
+            };
+        }
+    });
+
+    define('set_board', {
+        kind: 'edit',
+        description: 'Create an electrical board, or change one when "id" is given. A board may exist without a symbol on the plan, e.g. a meter board on the staircase.',
+        input: {
+            id: text('Board to change. Omit to create one.'), name: text('Name such as "ЩО-1". A new board gets the next free one.'),
+            item: nullable(text('ID of its symbol on the plan: electric_shield, electric_shield_internal or electric_shield_old.')),
+            fed_by: nullable(text('ID of the line of another board that feeds this one. null = its own supply.')),
+            places: nullable({type: 'integer', minimum: 1, maximum: 1000, description: 'DIN modules that fit into the enclosure'})
+        },
+        run({id, ...values}) {
+            if (values.item && !boardModel.SYMBOLS.includes(record('items', values.item).props.name)) throw new Error(`"${values.item}" is not a board symbol. Use list_objects with name "electric_shield" or "electric_shield_internal".`);
+            return {board: boardModel.setBoard({id, ...values}).id};
+        }
+    });
+
+    define('set_board_devices', {
+        kind: 'edit',
+        description: 'Add devices to a board, or change those whose "id" is given. Chain them with "from". An RCD may feed several breakers; a surge protection device (spd) is a branch and feeds nothing. New devices go last; "order" rearranges them. Ratings are never guessed: ask the user or leave them out.',
+        input: {
+            board: text('Board ID'),
+            devices: list(object({
+                id: text('Device to change. Omit to add one.'),
+                key: text('Any name for a new device, so that later entries of this call can use it in "from".'),
+                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection, spd = surge protection, switch = load switch, other = describe it in "name".'},
+                from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board.')),
+                name: nullable({type: 'string', description: 'Designation, e.g. "QF1"'}), note: nullable({type: 'string', description: 'Maker, model, anything else'}),
+                ...DEVICE_FIELDS
+            }), 'Devices to add or change'),
+            order: list(text('ID or key of a device'), 'Devices of this board from left to right. Only the named ones change places, with each other. Those fed from the same device stand in this order.')
+        },
+        required: ['board'],
+        run({board, devices = [], order}) {
+            if (!devices.length && !order) throw new Error('Give "devices", "order" or both.');
+            const keys = new Map();
+            const ids = devices.map(({key, ...values}) => {
+                if (!values.id && !values.kind) throw new Error('A new device needs "kind".');
+                if (keys.has(values.from)) values.from = keys.get(values.from);
+                const {id} = boardModel.setDevice(board, values);
+                if (key) keys.set(key, id);
+                return id;
+            });
+            if (order) boardModel.orderDevices(board, order.map(id => keys.get(id) ?? id));
+            return {devices: ids};
+        }
+    });
+
+    define('set_board_lines', {
+        kind: 'edit',
+        description: 'Add lines (circuits) to a board, or change those whose "id" is given: number, name, the device that protects the line, and its cables from cables_socket. A cable belongs to one line; giving it to another moves it. A number taken by another line of the board is exchanged with it.',
+        input: {
+            board: text('Board ID'),
+            lines: list(object({
+                id: text('Line to change. Omit to add one.'), number: {type: 'integer', minimum: 1, maximum: 9999, description: 'Defaults to the next number of this board.'},
+                name: {type: 'string', description: 'What the line feeds'}, device: nullable(text('Device ID')),
+                cables: {type: 'array', items: text('Cable ID'), maxItems: 200, description: 'All cables of the line; replaces the previous list. Cables behind a junction box need not be listed.'}
+            }), 'Lines')
+        },
+        required: ['board', 'lines'],
+        run({board, lines}) {
+            for (const id of lines.flatMap(({cables}) => cables || [])) record('cables_socket', id);
+            return {lines: lines.map(line => boardModel.setLine(board, line).id)};
+        }
+    });
+
+    define('delete_from_boards', {
+        kind: 'edit',
+        destructive: true,
+        description: 'Delete boards, devices or lines by ID. Cables and symbols stay on the plan. What a deleted device fed moves to its source, its lines stay without a device.',
+        input: {ids: list(text('ID of a board, device or line'), 'IDs to delete')},
+        required: ['ids'],
+        run({ids}) {
+            for (const id of ids) boardModel.remove(id);
         }
     });
 

@@ -1,0 +1,191 @@
+// The model of electrical boards without a browser. Drawing, saving and the window are tested in mcp/tests/boards.test.mjs.
+import { beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const boards = createRequire(import.meta.url)('../files/js/v2/boards.js');
+const saved = () => { const plan = {}; boards.save(plan); return JSON.parse(JSON.stringify(plan)); };
+const cable = (id, type, length, ...ends) => ({ id, type, title: type, length, ends });
+
+beforeEach(() => boards.load({}));
+
+test('devices form a tree and a loop is refused', () => {
+  const { id } = boards.setBoard({ name: ' ЩО-1 ' });
+  const add = (kind, from, fields) => boards.setDevice(id, { kind, from, ...fields }).id;
+  const inlet = add('breaker', null, { poles: '2', current: 40, curve: 'C' });
+  const spd = add('spd', inlet, { poles: '2', spd_type: '2' });
+  const fire = add('rcd', inlet, { poles: '2', current: 63, leakage: 300, selective: true });
+  const group = add('rcd', fire, { poles: '2', current: 40, leakage: 30, rcd_type: 'A' });
+  const kitchen = add('breaker', group, { poles: '1', current: 16, curve: 'C', phase: 'L1' });
+  const light = add('breaker', fire, { poles: '1', current: 10, curve: 'B' });
+
+  const board = boards.get(id);
+  assert.equal(board.name, 'ЩО-1');
+  assert.deepEqual(boards.tree(board).map(({ device, depth }) => [device.id, depth]),
+    [[inlet, 0], [spd, 1], [fire, 1], [group, 2], [kitchen, 3], [light, 2]]);
+  assert.equal(boards.ratings(board.devices[0]), 'C40 · 2P');
+  assert.equal(boards.ratings(board.devices[2]), '63 А · 2P · 300 мА · S');
+  assert.equal(boards.ratings(board.devices[4]), 'C16 · 1P · L1');
+
+  assert.throws(() => boards.setDevice(id, { id: fire, from: kitchen }), /cannot be fed from itself/);
+  assert.throws(() => boards.setDevice(id, { id: fire, from: fire }), /cannot be fed from itself/);
+  assert.throws(() => add('breaker', spd), /surge protection/);
+  assert.throws(() => boards.setDevice(id, { id: group, kind: 'spd' }), /feeds others/);
+  assert.throws(() => add('rcd', null, { curve: 'C' }), /does not apply to rcd/);
+  assert.throws(() => add('breaker', null, { poles: '5' }), /must be one of/);
+  assert.throws(() => add('breaker', null, { current: -1 }), /must be a number/);
+  assert.throws(() => add('fuse'), /must be one of/);
+  assert.equal(board.devices.length, 6, 'a refused device leaves nothing behind');
+
+  boards.moveDevice(light, -1);
+  assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, light, group, kitchen]);
+  boards.moveDevice(light, -1);
+  assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, light, group, kitchen]);
+
+  boards.orderDevices(id, [group, light]);
+  assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, group, kitchen, light]);
+  boards.orderDevices(id, [light, group]);
+  assert.throws(() => boards.orderDevices(id, [group, group]), /twice/);
+  assert.throws(() => boards.orderDevices(id, [group, 'none']), /No device "none"/);
+  assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, light, group, kitchen]);
+
+  // Another kind keeps only the values that make sense for it.
+  boards.setDevice(id, { id: light, kind: 'rcd' });
+  assert.deepEqual(board.devices.find(device => device.id === light), { id: light, kind: 'rcd', from: fire, poles: '1', current: 10 });
+
+  // What a removed device fed moves up to its source.
+  const line = boards.setLine(id, { name: 'Кухня', device: group });
+  boards.remove(group);
+  assert.equal(board.devices.find(device => device.id === kitchen).from, fire);
+  assert.equal(line.device, null);
+});
+
+test('modules are counted only where the width is known', () => {
+  const { id } = boards.setBoard({ places: 12 });
+  boards.setDevice(id, { kind: 'breaker', poles: '2' });
+  boards.setDevice(id, { kind: 'rcd', poles: '4' });
+  const relay = boards.setDevice(id, { kind: 'voltage_relay', poles: '2' });
+  boards.setDevice(id, { kind: 'breaker', poles: '1N' });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 6, unknown: 2, free: 6 });
+  boards.setDevice(id, { id: relay.id, width: 3 });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 9, unknown: 1, free: 3 });
+  boards.setDevice(id, { id: relay.id, width: null });
+  assert.equal('width' in relay, false);
+  assert.throws(() => boards.setBoard({ id, places: 2.5 }), /whole number/);
+});
+
+test('every board numbers its own lines, and a taken number is exchanged', () => {
+  const first = boards.setBoard({}), second = boards.setBoard({});
+  assert.deepEqual([first.name, second.name], ['ЩО-1', 'ЩО-2']);
+  const [a, b, c] = ['Свет', 'Кухня', 'Ванная'].map(name => boards.setLine(first.id, { name }));
+  const other = boards.setLine(second.id, { name: 'Улица' });
+  assert.deepEqual([a, b, c, other].map(line => line.number), [1, 2, 3, 1]);
+  boards.setLine(first.id, { id: c.id, number: 1 });
+  assert.deepEqual(first.lines.map(boards.lineTitle), ['Л1 Ванная', 'Л2 Кухня', 'Л3 Свет']);
+  assert.throws(() => boards.setLine(first.id, { number: 2 }), /already exists/);
+  boards.remove(b.id);
+  assert.equal(boards.setLine(first.id, {}).number, 4, 'a free number in the middle is not reused by itself');
+  assert.throws(() => boards.setLine(second.id, { id: a.id }), /No line/);
+});
+
+test('a board can feed other boards but not itself', () => {
+  const [main, floor, garage] = ['ГРЩ', 'ЩО-2', 'Гараж'].map(name => boards.setBoard({ name }));
+  const toFloor = boards.setLine(main.id, {}), toGarage = boards.setLine(floor.id, {}), back = boards.setLine(garage.id, {});
+  boards.setBoard({ id: floor.id, fed_by: toFloor.id });
+  boards.setBoard({ id: garage.id, fed_by: toGarage.id });
+  assert.throws(() => boards.setBoard({ id: main.id, fed_by: toFloor.id }), /cannot feed itself/);
+  assert.throws(() => boards.setBoard({ id: main.id, fed_by: back.id }), /cannot feed itself/);
+  boards.setBoard({ id: floor.id, item: 'symbol' });
+  assert.throws(() => boards.setBoard({ id: main.id, item: 'symbol' }), /already belongs/);
+  boards.remove(toFloor.id);
+  assert.equal(floor.fed_by, null);
+  boards.remove(floor.id);
+  assert.equal(garage.fed_by, null);
+});
+
+test('cables behind junction boxes take the line of the cable that comes in', () => {
+  const { id } = boards.setBoard({});
+  const kitchen = boards.setLine(id, { cables: ['in', 'gone'] }), hall = boards.setLine(id, {});
+  const drawing = {
+    boxes: new Set(['box1', 'box2', 'box3']),
+    cables: [
+      cable('in', 'wire_3_25', 10, 'board', 'box1'), cable('mid', 'wire_3_25', 4, 'box1', 'box2'),
+      cable('end', 'wire_3_15', 2.5, 'box2', 'lamp'), cable('tv', 'wire_tv', 7, 'box1', 'tv'),
+      cable('own', 'wire_3_25', 5, 'board', 'box3'), cable('both', 'wire_3_25', 1, 'box3', 'box2'),
+      cable('alone', 'wire_3_25', 3, 'board', 'socket'),
+    ],
+  };
+  let result = boards.survey(drawing);
+  const ids = line => result.lines.get(line.id).cables.map(({ id, inherited }) => id + (inherited ? '*' : ''));
+  assert.deepEqual(ids(kitchen), ['in', 'mid*', 'end*', 'own*', 'both*']);
+  assert.equal(result.lines.get(kitchen.id).length, 22.5);
+  assert.deepEqual(result.lines.get(kitchen.id).types.map(({ type, count, length }) => [type, count, length]), [['wire_3_25', 4, 20], ['wire_3_15', 1, 2.5]]);
+  assert.deepEqual(result.free.map(({ id }) => id), ['alone'], 'a TV cable needs no line');
+
+  // Now two lines come together through boxes 1, 2 and 3.
+  boards.assign('own', hall.id);
+  result = boards.survey(drawing);
+  assert.deepEqual(ids(kitchen), ['in']);
+  assert.deepEqual(ids(hall), ['own']);
+  assert.deepEqual([...result.conflicts.keys()].sort(), ['both', 'end', 'mid']);
+  for (const found of result.conflicts.values()) assert.deepEqual(found, [kitchen.id, hall.id]);
+  boards.assign('both', hall.id);
+  boards.assign('mid', kitchen.id);
+  boards.assign('end', kitchen.id);
+  result = boards.survey(drawing);
+  assert.deepEqual([ids(kitchen), ids(hall), result.conflicts.size], [['in', 'mid', 'end'], ['own', 'both'], 0]);
+
+  boards.assign('in', hall.id);
+  assert.deepEqual(kitchen.cables, ['gone', 'mid', 'end'], 'a cable belongs to one line');
+  boards.assign('in', null);
+  assert.equal(boards.survey(drawing).owner.get('in').inherited, true);
+});
+
+test('a table for the estimate', () => {
+  const main = boards.setBoard({ name: 'ГРЩ' });
+  const board = boards.setBoard({ name: 'ЩО-1', fed_by: boards.setLine(main.id, { name: 'Квартира' }).id });
+  const inlet = boards.setDevice(board.id, { kind: 'switch', poles: '2', current: 63 });
+  const breaker = boards.setDevice(board.id, { kind: 'breaker', from: inlet.id, poles: '1', current: 16, curve: 'C', name: 'QF1', note: 'верхний ряд' });
+  boards.setLine(board.id, { name: 'Кухня', device: breaker.id, cables: ['a', 'b'] });
+  boards.setLine(board.id, { name: 'Резерв' });
+  const survey = boards.survey({ boxes: new Set(), cables: [cable('a', 'wire_3_25', 10.004, 'x', 'y'), cable('b', 'wire_3_15', 2, 'x', 'y')] });
+  assert.deepEqual(boards.csvRows(board, survey, metres => metres * 1.1), [
+    ['Аппараты', 1, 'Выключатель нагрузки', '63 А · 2P', 'ГРЩ Л1 Квартира', '2', '', '', '', ''],
+    ['Аппараты', 2, 'Автомат «QF1»', 'C16 · 1P', 'Выключатель нагрузки 63 А · 2P', '1', '', '', '', 'верхний ряд'],
+    ['Линии', 1, 'Кухня', '', 'Автомат «QF1» C16 · 1P', '', 'wire_3_25', '10,00', '11,00', ''],
+    ['Линии', 1, 'Кухня', '', 'Автомат «QF1» C16 · 1P', '', 'wire_3_15', '2,00', '2,20', ''],
+    ['Линии', 2, 'Резерв', '', '', '', '', '', '', 'Нет кабеля на плане'],
+  ]);
+  for (const row of boards.csvRows(board, survey)) assert.equal(row.length, boards.CSV_HEADER.length);
+});
+
+test('a plan keeps the boards, and a damaged one opens with the broken links cut', () => {
+  assert.deepEqual(saved(), {}, 'a plan without boards stays as it was');
+  const { id } = boards.setBoard({ places: 24 });
+  const device = boards.setDevice(id, { kind: 'rcbo', current: 16 });
+  boards.setLine(id, { device: device.id, cables: ['a'] });
+  const plan = saved();
+  boards.setBoard({ id, name: 'другое' });
+  assert.equal(plan.boards[id].name, 'ЩО-1', 'the saved copy is independent');
+  boards.load(plan);
+  assert.deepEqual(saved(), plan);
+
+  boards.load({ boards: {
+    a: { id: 'a', devices: [{ id: '1', kind: 'breaker', from: '2' }, { id: '2', kind: 'laser', from: '1', power: 5 }, { id: '3', kind: 'spd', from: 'none' }, null, 'x'],
+      lines: [{ id: 'l1', device: 'none', cables: 'x' }, { id: 'l2', number: '2', device: '2', cables: ['c'] }], fed_by: 'l1' },
+    b: { id: 'b', name: 5, fed_by: 'none', item: 'gone' }, c: null, d: 'text',
+  } });
+  const [a, b] = boards.all();
+  assert.deepEqual(boards.tree(a).map(({ device, depth }) => [device.id, depth]), [['1', 0], ['2', 1], ['3', 0]]);
+  assert.equal(a.devices[1].power, 5, 'fields of a newer version are kept');
+  assert.equal(boards.title(a.devices[1]), 'Другой аппарат');
+  assert.deepEqual(a.lines.map(({ number, device, cables }) => [number, device, cables]), [[3, null, []], [2, '2', ['c']]]);
+  assert.deepEqual([a.fed_by, b.fed_by, b.name, b.item, b.lines], [null, null, '5', 'gone', []]);
+  const once = saved();
+  boards.load(once);
+  assert.deepEqual(saved(), once);
+  for (const bad of [undefined, {}, { boards: [] }, { boards: 'x' }, { boards: null }]) {
+    boards.load(bad);
+    assert.deepEqual(boards.all(), []);
+  }
+});

@@ -1,0 +1,423 @@
+// Contents of electrical boards: the devices, what feeds what, and the lines with their cables.
+// The browser and Node.js both load this file. boards-ui.js shows the data, agent-commands.js gives it to agents.
+//
+//   board  {id, name, item, fed_by, places, devices, lines}
+//          item = ID of the symbol on the plan or null, fed_by = ID of a line of another board or null,
+//          places = DIN modules that fit into the enclosure
+//   device {id, kind, from, name, note, width, …fields of its kind}
+//          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
+//   line   {id, number, name, device, cables}
+//          cables = IDs from cables_socket. IDs of deleted cables may stay here and are ignored.
+//
+// The plan keeps this as boards: {<id>: board}, and only when there is a board, so other plans stay as they were.
+const boards = (() => {
+    const FIELDS = {
+        poles: {title: 'Полюса', values: {'1': '1P', '1N': '1P+N', '2': '2P', '3': '3P', '3N': '3P+N', '4': '4P'}},
+        current: {title: 'Ток, А', max: 6300},
+        curve: {title: 'Характеристика', values: {B: 'B', C: 'C', D: 'D', K: 'K', Z: 'Z'}},
+        leakage: {title: 'Ток утечки, мА', max: 30000},
+        rcd_type: {title: 'Тип УЗО', values: {AC: 'AC', A: 'A', F: 'F', B: 'B'}},
+        selective: {title: 'Селективное (S)', flag: true},
+        spd_type: {title: 'Тип УЗИП', values: {'1': '1', '1+2': '1+2', '2': '2', '3': '3'}},
+        phase: {title: 'Фаза', values: {L1: 'L1', L2: 'L2', L3: 'L3'}},
+        width: {title: 'Ширина, мод.', max: 100}
+    };
+    // "wide" kinds take one module per pole. The width of the others differs between makers, so it is never guessed.
+    const KINDS = {
+        breaker: {title: 'Автомат', fields: ['poles', 'current', 'curve', 'phase'], wide: true},
+        rcd: {title: 'УЗО', fields: ['poles', 'current', 'leakage', 'rcd_type', 'selective', 'phase'], wide: true},
+        rcbo: {title: 'Дифавтомат', fields: ['poles', 'current', 'curve', 'leakage', 'rcd_type', 'selective', 'phase']},
+        afdd: {title: 'УЗДП', fields: ['poles', 'current', 'phase']},
+        spd: {title: 'УЗИП', fields: ['poles', 'spd_type'], wide: true},
+        voltage_relay: {title: 'Реле напряжения', fields: ['poles', 'current', 'phase']},
+        switch: {title: 'Выключатель нагрузки', fields: ['poles', 'current', 'phase'], wide: true},
+        contactor: {title: 'Контактор', fields: ['poles', 'current', 'phase']},
+        meter: {title: 'Счётчик', fields: ['poles', 'current']},
+        other: {title: 'Другой аппарат', fields: ['poles', 'current', 'phase']}
+    };
+    const COMMON = ['kind', 'from', 'name', 'note', 'width'];
+    const BOXES = ['electric_box', 'electric_box_wall'];
+    const SYMBOLS = ['electric_shield', 'electric_shield_internal', 'electric_shield_old'];
+
+    let state = new Map();
+    let changed = () => {};
+
+    const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const kindOf = device => KINDS[device.kind] || KINDS.other;
+    const isPower = type => /^wire_[235]_/.test(type);
+    const newId = () => '_' + Math.random().toString(36).slice(2, 10);
+    const round = value => Math.round(value * 100) / 100;
+    const all = () => [...state.values()];
+
+    // ---- the plan ----
+
+    // Files may come from anywhere, so broken links are cut here. Unknown fields and kinds are kept.
+    function load(document) {
+        const records = list => (Array.isArray(list) ? list : []).filter(value => isRecord(value) && value.id)
+            .map(value => ({...value, id: String(value.id)}));
+        state = new Map();
+        for (const source of isRecord(document?.boards) ? Object.values(document.boards) : []) {
+            if (!isRecord(source) || !source.id) continue;
+            const board = {...source, id: String(source.id), name: String(source.name ?? ''), devices: records(source.devices), lines: records(source.lines)};
+            for (const device of board.devices) {
+                const feeder = board.devices.find(({id}) => id === device.from);
+                device.from = feeder && feeder.kind !== 'spd' ? feeder.id : null;
+            }
+            for (const device of board.devices) if (below(board, device.id).has(device.id)) device.from = null;
+            for (const line of board.lines) {
+                line.name = String(line.name ?? '');
+                line.device = board.devices.some(({id}) => id === line.device) ? line.device : null;
+                line.cables = (Array.isArray(line.cables) ? line.cables : []).map(String);
+                const number = Number(line.number);
+                line.number = Number.isInteger(number) && number > 0 ? number : nextNumber(board);
+            }
+            state.set(board.id, board);
+        }
+        for (const board of all()) if (!board.fed_by || !findLine(board.fed_by) || feeds(board.id, board.id)) board.fed_by = null;
+        changed();
+    }
+
+    function save(document) {
+        if (state.size) document.boards = JSON.parse(JSON.stringify(Object.fromEntries(state)));
+    }
+
+    // ---- looking up ----
+
+    function getBoard(id) {
+        const board = state.get(id);
+        if (!board) throw new Error(`No board "${id}". Use get_boards to find IDs.`);
+        return board;
+    }
+
+    const findLine = id => {
+        for (const board of all()) {
+            const line = board.lines.find(line => line.id === id);
+            if (line) return {board, line};
+        }
+    };
+    const findDevice = id => {
+        for (const board of all()) {
+            const device = board.devices.find(device => device.id === id);
+            if (device) return {board, device};
+        }
+    };
+
+    // IDs of everything fed through a device. Contains the device itself only when the links form a loop.
+    function below(board, id) {
+        const found = new Set(), queue = [id];
+        for (const next of queue) {
+            for (const device of board.devices) {
+                if (device.from !== next || found.has(device.id)) continue;
+                found.add(device.id);
+                queue.push(device.id);
+            }
+        }
+        return found;
+    }
+
+    // Does the first board feed the second one, directly or through other boards?
+    function feeds(first, second) {
+        const seen = new Set();
+        for (let id = findLine(state.get(second)?.fed_by)?.board.id; id && !seen.has(id); id = findLine(state.get(id)?.fed_by)?.board.id) {
+            if (id === first) return true;
+            seen.add(id);
+        }
+        return false;
+    }
+
+    const nextNumber = board => Math.max(0, ...board.lines.map(({number}) => Number(number) || 0)) + 1;
+
+    // Devices from the inlet down, each with its depth and its lines.
+    function tree(board) {
+        const rows = [];
+        (function walk(from, depth) {
+            for (const device of board.devices) {
+                if (device.from !== from) continue;
+                rows.push({device, depth, lines: board.lines.filter(line => line.device === device.id)});
+                walk(device.id, depth + 1);
+            }
+        })(null, 0);
+        return rows;
+    }
+
+    // ---- changing ----
+
+    function checked(field, value) {
+        const {values, flag, max} = FIELDS[field];
+        if (flag) return value ? true : null;
+        if (value === null || value === undefined || value === '') return null;
+        if (values) {
+            if (!Object.hasOwn(values, value)) throw new Error(`"${field}" must be one of ${Object.keys(values).join(', ')}.`);
+            return String(value);
+        }
+        if (!(Number(value) > 0 && Number(value) <= max)) throw new Error(`"${field}" must be a number above 0 and up to ${max}.`);
+        return Number(value);
+    }
+
+    // Writes the given values and leaves the rest alone. Empty values are not stored.
+    function put(record, values) {
+        for (const [key, value] of Object.entries(values)) {
+            if (value === null || value === '') delete record[key];
+            else record[key] = value;
+        }
+    }
+
+    function setBoard({id, ...given}) {
+        const board = id ? getBoard(id) : {id: newId(), name: '', item: null, fed_by: null, devices: [], lines: []};
+        const next = {};
+        if ('name' in given) next.name = String(given.name ?? '').trim();
+        if ('places' in given) {
+            next.places = given.places || null;
+            if (next.places && !(Number.isInteger(next.places) && next.places > 0 && next.places <= 1000)) throw new Error('"places" must be a whole number up to 1000.');
+        }
+        if ('item' in given) {
+            next.item = given.item || null;
+            const other = next.item && all().find(other => other.id !== board.id && other.item === next.item);
+            if (other) throw new Error(`This symbol already belongs to the board "${other.id}".`);
+        }
+        if ('fed_by' in given) {
+            next.fed_by = given.fed_by || null;
+            const source = next.fed_by && findLine(next.fed_by);
+            if (next.fed_by && !source) throw new Error(`No line "${next.fed_by}". Use get_boards to find IDs.`);
+            if (source && (source.board.id === board.id || feeds(board.id, source.board.id))) throw new Error('A board cannot feed itself, not even through other boards.');
+        }
+        if (!id && !next.name) next.name = freeName();
+        for (const key of Object.keys(next)) {
+            if (key === 'places') put(board, {places: next.places});
+            else board[key] = next[key];
+        }
+        state.set(board.id, board);
+        changed();
+        return board;
+    }
+
+    function freeName() {
+        for (let i = 1; ; i++) if (!all().some(({name}) => name === 'ЩО-' + i)) return 'ЩО-' + i;
+    }
+
+    function setDevice(boardId, {id, ...given}) {
+        const board = getBoard(boardId);
+        const old = id && board.devices.find(device => device.id === id);
+        if (id && !old) throw new Error(`No device "${id}" in the board "${boardId}".`);
+        const kind = given.kind ?? old?.kind;
+        if (!Object.hasOwn(KINDS, kind) && kind !== old?.kind) throw new Error(`"kind" must be one of ${Object.keys(KINDS).join(', ')}.`);
+        const own = (KINDS[kind] || KINDS.other).fields;
+        const next = {};
+        for (const [key, value] of Object.entries(given)) {
+            if (key === 'name' || key === 'note') next[key] = String(value ?? '').trim();
+            else if (own.includes(key) || key === 'width') next[key] = checked(key, value);
+            else if (!COMMON.includes(key) && value !== null) throw new Error(`"${key}" does not apply to ${kind}. It has: ${own.join(', ')}, width.`);
+        }
+        const from = 'from' in given ? given.from || null : old?.from ?? null;
+        if (from) {
+            const feeder = board.devices.find(device => device.id === from);
+            if (!feeder) throw new Error(`No device "${from}" in the board "${boardId}" to feed from.`);
+            if (feeder.kind === 'spd') throw new Error('Nothing can be fed from a surge protection device: it is a branch of its own.');
+            if (id && (from === id || below(board, id).has(from))) throw new Error('A device cannot be fed from itself or from what it feeds.');
+        }
+        if (kind === 'spd' && old && (below(board, id).size || board.lines.some(line => line.device === id))) {
+            throw new Error('This device feeds others, so it cannot become a surge protection device.');
+        }
+        const device = old || {id: newId()};
+        // A device of another kind keeps only what both kinds have.
+        if (old && old.kind !== kind) for (const field of Object.keys(FIELDS)) if (field !== 'width' && !own.includes(field)) delete device[field];
+        device.kind = kind;
+        device.from = from;
+        put(device, next);
+        if (!old) board.devices.push(device);
+        changed();
+        return device;
+    }
+
+    // Moves a device one step among those fed from the same place.
+    function moveDevice(id, step) {
+        const {board, device} = findDevice(id);
+        const siblings = board.devices.filter(({from}) => from === device.from);
+        const other = siblings[siblings.indexOf(device) + step];
+        if (!other) return;
+        const [a, b] = [board.devices.indexOf(device), board.devices.indexOf(other)];
+        [board.devices[a], board.devices[b]] = [other, device];
+        changed();
+    }
+
+    // Puts the given devices in the given order. They share the places they already have, the others do not move.
+    function orderDevices(boardId, ids) {
+        const board = getBoard(boardId);
+        const devices = ids.map(id => {
+            const device = board.devices.find(device => device.id === id);
+            if (!device) throw new Error(`No device "${id}" in the board "${boardId}".`);
+            return device;
+        });
+        if (new Set(ids).size !== ids.length) throw new Error('"order" names a device twice.');
+        const places = devices.map(device => board.devices.indexOf(device)).sort((a, b) => a - b);
+        places.forEach((place, i) => { board.devices[place] = devices[i]; });
+        changed();
+    }
+
+    // A number taken by another line is exchanged with it, the way keys of a switch are.
+    function setLine(boardId, {id, ...given}) {
+        const board = getBoard(boardId);
+        const old = id && board.lines.find(line => line.id === id);
+        if (id && !old) throw new Error(`No line "${id}" in the board "${boardId}".`);
+        if (given.device) {
+            const device = board.devices.find(device => device.id === given.device);
+            if (!device) throw new Error(`No device "${given.device}" in the board "${boardId}".`);
+            if (device.kind === 'spd') throw new Error('A surge protection device has no lines.');
+        }
+        const number = given.number ?? old?.number ?? nextNumber(board);
+        if (!(Number.isInteger(number) && number > 0 && number < 10000)) throw new Error('"number" must be a whole number above 0.');
+        const taken = board.lines.find(line => line.number === number && line !== old);
+        if (taken && !old) throw new Error(`Line ${number} already exists in this board.`);
+        const line = old || {id: newId(), number, name: '', device: null, cables: []};
+        if (taken) taken.number = line.number;
+        line.number = number;
+        if ('name' in given) line.name = String(given.name ?? '').trim();
+        if ('device' in given) line.device = given.device || null;
+        if (!old) board.lines.push(line);
+        if ('cables' in given) {
+            line.cables = [];
+            for (const cable of given.cables || []) assign(cable, line.id);
+        }
+        board.lines.sort((a, b) => a.number - b.number);
+        changed();
+        return line;
+    }
+
+    // A cable belongs to one line at most. Without a line ID it becomes free.
+    function assign(cable, lineId) {
+        const target = lineId && findLine(lineId);
+        if (lineId && !target) throw new Error(`No line "${lineId}". Use get_boards to find IDs.`);
+        for (const board of all()) for (const line of board.lines) line.cables = line.cables.filter(id => id !== cable);
+        target?.line.cables.push(cable);
+        changed();
+    }
+
+    // Removes a board, a device or a line. What a removed device fed moves up to its own source; its lines stay without a device.
+    function remove(id) {
+        const device = findDevice(id), line = findLine(id);
+        if (state.has(id)) {
+            state.delete(id);
+        } else if (device) {
+            for (const other of device.board.devices) if (other.from === id) other.from = device.device.from;
+            for (const other of device.board.lines) if (other.device === id) other.device = null;
+            device.board.devices = device.board.devices.filter(other => other !== device.device);
+        } else if (line) {
+            line.board.lines = line.board.lines.filter(other => other !== line.line);
+        } else {
+            throw new Error(`No board, device or line "${id}". Use get_boards to find IDs.`);
+        }
+        for (const board of all()) if (board.fed_by && !findLine(board.fed_by)) board.fed_by = null;
+        changed();
+    }
+
+    // ---- cables ----
+
+    // What this module needs to know about the drawing.
+    function wiring() {
+        return {
+            boxes: new Set(Object.keys(ITEMS).filter(id => BOXES.includes(ITEMS[id].props?.name))),
+            cables: Object.values(CABLES_SOCKET).map(cable => ({
+                id: cable.id, type: cable.type, title: global_tools[cable.type]?.title || cable.type,
+                length: (cable.length_cables || 0) + (cable.length_lifting || 0),
+                ends: cable.vertexes.map(({id}) => id.split('|s|')[0])
+            }))
+        };
+    }
+
+    // Finds the line of every cable. A power cable without a line of its own takes the line of the cables it meets in
+    // junction boxes, however many boxes lie between. If those belong to different lines, nobody can tell which it is.
+    function survey({cables, boxes} = wiring()) {
+        const owner = new Map(), conflicts = new Map(), met = new Map(), seen = new Set();
+        for (const board of all()) for (const line of board.lines) for (const id of line.cables) owner.set(id, {line: line.id, inherited: false});
+        const power = cables.filter(({type}) => isPower(type));
+        for (const cable of power) {
+            for (const end of cable.ends) if (boxes.has(end)) met.set(end, [...met.get(end) || [], cable]);
+        }
+        for (const start of power) {
+            if (owner.has(start.id) || seen.has(start.id)) continue;
+            const group = [start], found = new Set();
+            seen.add(start.id);
+            for (const cable of group) {
+                for (const next of cable.ends.flatMap(end => met.get(end) || [])) {
+                    if (seen.has(next.id)) continue;
+                    if (owner.has(next.id)) found.add(owner.get(next.id).line);
+                    else {
+                        seen.add(next.id);
+                        group.push(next);
+                    }
+                }
+            }
+            for (const {id} of group) {
+                if (found.size > 1) conflicts.set(id, [...found]);
+                else if (found.size) owner.set(id, {line: [...found][0], inherited: true});
+            }
+        }
+        const lines = new Map(all().flatMap(board => board.lines).map(line => [line.id, {cables: [], types: [], length: 0}]));
+        for (const cable of cables) {
+            const own = owner.get(cable.id);
+            if (!own) continue;
+            const line = lines.get(own.line);
+            line.cables.push({...cable, inherited: own.inherited});
+            line.length += cable.length;
+            let type = line.types.find(({type}) => type === cable.type);
+            if (!type) line.types.push(type = {type: cable.type, title: cable.title, count: 0, length: 0});
+            type.count++;
+            type.length += cable.length;
+        }
+        return {owner, conflicts, lines, free: power.filter(({id}) => !owner.has(id) && !conflicts.has(id))};
+    }
+
+    // ---- texts and numbers for people ----
+
+    const widthOf = device => Number(device.width) || (kindOf(device).wide && Number(device.poles)) || 0;
+
+    function modules(board) {
+        const widths = board.devices.map(widthOf);
+        const used = widths.reduce((sum, width) => sum + width, 0);
+        return {used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null};
+    }
+
+    const title = device => kindOf(device).title + (device.name ? ` «${device.name}»` : '');
+
+    function ratings(device) {
+        const {fields} = kindOf(device);
+        const has = field => fields.includes(field) && device[field];
+        return [
+            has('current') ? has('curve') ? device.curve + device.current : device.current + ' А' : has('curve') && 'хар. ' + device.curve,
+            has('poles') && FIELDS.poles.values[device.poles], has('leakage') && device.leakage + ' мА',
+            has('rcd_type') && 'тип ' + device.rcd_type, has('selective') && 'S', has('spd_type') && 'тип ' + device.spd_type, has('phase')
+        ].filter(Boolean).join(' · ');
+    }
+
+    const lineTitle = line => `Л${line.number}` + (line.name ? ' ' + line.name : '');
+
+    const CSV_HEADER = ['Раздел', '№', 'Наименование', 'Параметры', 'Питание от', 'Модулей', 'Кабель', 'Длина, м', 'С запасом, м', 'Примечание'];
+
+    // A line with several types of cable takes several rows, so that metres can be summed by type.
+    function csvRows(board, {lines} = survey(), withReserve = metres => metres) {
+        const metres = value => round(value).toFixed(2).replace('.', ',');
+        const nameOf = id => {
+            const device = board.devices.find(device => device.id === id);
+            return device ? [title(device), ratings(device)].filter(Boolean).join(' ') : '';
+        };
+        const source = findLine(board.fed_by);
+        const inlet = source ? `${source.board.name} ${lineTitle(source.line)}` : 'Ввод';
+        return [
+            ...tree(board).map(({device}, i) => ['Аппараты', i + 1, title(device), ratings(device),
+                device.from ? nameOf(device.from) : inlet, String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
+            ...board.lines.flatMap(line => {
+                const {types} = lines.get(line.id);
+                const start = ['Линии', line.number, line.name, '', nameOf(line.device), ''];
+                return types.length ? types.map(type => [...start, type.title, metres(type.length), metres(withReserve(type.length)), ''])
+                    : [[...start, '', '', '', 'Нет кабеля на плане']];
+            })
+        ];
+    }
+
+    return {
+        FIELDS, KINDS, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, modules, title, ratings, lineTitle, csvRows,
+        set onchange(listener) { changed = listener; }
+    };
+})();
+if (typeof module !== 'undefined') module.exports = boards;
