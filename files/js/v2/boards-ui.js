@@ -6,7 +6,7 @@ const boardsUi = (() => {
     let symbol = null; // ID of a symbol that has no board yet, when the window was opened from it
     let selected = null; // ID of the device whose fields are open
     let message = '';
-    let timer = 0, pointerDown = false;
+    let timer = 0, pointerDown = false, delayed = false;
 
     const metres = value => value.toFixed(2).replace('.', ',') + ' м';
     const cableTitle = title => title.replace(/^Кабель (с сечением )?/, '');
@@ -54,10 +54,11 @@ const boardsUi = (() => {
         schedule();
     }
 
-    // Drawing the window anew under a pressed mouse button would swallow the click.
+    // Drawing the window anew under a pressed mouse button would swallow the click. A click that changed nothing draws
+    // nothing either: it would throw away what is typed right after it.
     function schedule() {
-        if (timer || pointerDown || !dialog?.open) return;
-        timer = setTimeout(render);
+        if (pointerDown) delayed = true;
+        else if (!timer && dialog?.open) timer = setTimeout(render);
     }
 
     function symbolTitle(id) {
@@ -315,9 +316,9 @@ const boardsUi = (() => {
         dialog.addEventListener('pointerdown', () => { pointerDown = true; });
         for (const type of ['pointerup', 'pointercancel']) {
             window.addEventListener(type, () => {
-                if (!pointerDown) return;
                 pointerDown = false;
-                setTimeout(schedule);
+                if (delayed) setTimeout(schedule);
+                delayed = false;
             }, true);
         }
     });

@@ -83,6 +83,18 @@ test('an agent fills a board in one step', async () => {
   assert.deepEqual((await call('get_overview')).boards.map(({ name, devices, lines }) => [name, devices, lines]), [['ЩО-1', 5, 2], ['Гараж', 0, 0]]);
 });
 
+test('an agent rearranges devices without losing their lines', async () => {
+  const before = await report();
+  const [first, second] = before[0].devices.slice(3).map(({ id }) => id);
+  await call('set_board_devices', { board: main, order: [second, first] });
+  const [board] = await report();
+  assert.deepEqual(board.devices.slice(3).map(({ id }) => id), [second, first]);
+  assert.deepEqual(board.lines, before[0].lines);
+  await assert.rejects(call('set_board_devices', { board: main }), /Give "devices"/);
+  await call('set_board_devices', { board: main, order: [first, second] });
+  assert.deepEqual(await report(), before);
+});
+
 test('what makes no sense is refused and changes nothing', async () => {
   const before = await report();
   const [board] = before, [inlet, spd, group] = board.devices;
@@ -145,6 +157,12 @@ test('the window edits the board and keeps its keys to itself', async () => {
   await page.waitForFunction(id => document.querySelector(`[data-key="tab:${id}"]`).textContent === 'Квартира', main);
   assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'item', 'Tab goes on to the next field');
   assert.equal(await page.evaluate(id => id in ITEMS, symbol), true, 'Delete in a field must not reach the plan');
+
+  // A click alone draws nothing anew: what is typed right after it would be lost.
+  await field('name').evaluate(node => { node.dataset.same = '1'; });
+  await field('name').click();
+  await page.waitForTimeout(100);
+  assert.equal(await field('name').getAttribute('data-same'), '1');
 
   // A new device opens its fields; a click that ends the editing of a field still counts.
   const group = (await report())[0].devices[2].id;

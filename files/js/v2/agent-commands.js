@@ -1119,7 +1119,7 @@ const agentCommands = (() => {
 
     define('set_board_devices', {
         kind: 'edit',
-        description: 'Add devices to a board, or change those whose "id" is given. Chain them with "from". An RCD may feed several breakers; a surge protection device (spd) is a branch and feeds nothing. Ratings are never guessed: ask the user or leave them out.',
+        description: 'Add devices to a board, or change those whose "id" is given. Chain them with "from". An RCD may feed several breakers; a surge protection device (spd) is a branch and feeds nothing. New devices go last; "order" rearranges them. Ratings are never guessed: ask the user or leave them out.',
         input: {
             board: text('Board ID'),
             devices: list(object({
@@ -1129,18 +1129,22 @@ const agentCommands = (() => {
                 from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board.')),
                 name: nullable({type: 'string', description: 'Designation, e.g. "QF1"'}), note: nullable({type: 'string', description: 'Maker, model, anything else'}),
                 ...DEVICE_FIELDS
-            }), 'Devices, in the order they stand in the board')
+            }), 'Devices to add or change'),
+            order: list(text('ID or key of a device'), 'Devices of this board from left to right. Only the named ones change places, with each other. Those fed from the same device stand in this order.')
         },
-        required: ['board', 'devices'],
-        run({board, devices}) {
+        required: ['board'],
+        run({board, devices = [], order}) {
+            if (!devices.length && !order) throw new Error('Give "devices", "order" or both.');
             const keys = new Map();
-            return {devices: devices.map(({key, ...values}) => {
+            const ids = devices.map(({key, ...values}) => {
                 if (!values.id && !values.kind) throw new Error('A new device needs "kind".');
                 if (keys.has(values.from)) values.from = keys.get(values.from);
                 const {id} = boardModel.setDevice(board, values);
                 if (key) keys.set(key, id);
                 return id;
-            })};
+            });
+            if (order) boardModel.orderDevices(board, order.map(id => keys.get(id) ?? id));
+            return {devices: ids};
         }
     });
 

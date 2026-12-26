@@ -240,6 +240,20 @@ const boards = (() => {
         changed();
     }
 
+    // Puts the given devices in the given order. They share the places they already have, the others do not move.
+    function orderDevices(boardId, ids) {
+        const board = getBoard(boardId);
+        const devices = ids.map(id => {
+            const device = board.devices.find(device => device.id === id);
+            if (!device) throw new Error(`No device "${id}" in the board "${boardId}".`);
+            return device;
+        });
+        if (new Set(ids).size !== ids.length) throw new Error('"order" names a device twice.');
+        const places = devices.map(device => board.devices.indexOf(device)).sort((a, b) => a - b);
+        places.forEach((place, i) => { board.devices[place] = devices[i]; });
+        changed();
+    }
+
     // A number taken by another line is exchanged with it, the way keys of a switch are.
     function setLine(boardId, {id, ...given}) {
         const board = getBoard(boardId);
@@ -402,7 +416,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
-        setBoard, setDevice, moveDevice, setLine, assign, remove, survey, widthOf, modules, title, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, modules, title, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

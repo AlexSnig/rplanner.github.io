@@ -42,6 +42,13 @@ test('devices form a tree and a loop is refused', () => {
   boards.moveDevice(light, -1);
   assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, light, group, kitchen]);
 
+  boards.orderDevices(id, [group, light]);
+  assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, group, kitchen, light]);
+  boards.orderDevices(id, [light, group]);
+  assert.throws(() => boards.orderDevices(id, [group, group]), /twice/);
+  assert.throws(() => boards.orderDevices(id, [group, 'none']), /No device "none"/);
+  assert.deepEqual(boards.tree(board).map(({ device }) => device.id), [inlet, spd, fire, light, group, kitchen]);
+
   // Another kind keeps only the values that make sense for it.
   boards.setDevice(id, { id: light, kind: 'rcd' });
   assert.deepEqual(board.devices.find(device => device.id === light), { id: light, kind: 'rcd', from: fire, poles: '1', current: 10 });
