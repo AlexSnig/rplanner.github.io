@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -38,6 +38,13 @@ test('disk save, stale tab, bad data, old-client protection and project history'
   const saved = JSON.parse(await readFile(join(dir, 'remplanner-state.json')));
   assert.deepEqual(JSON.parse(saved.data), plan);
   assert.equal((await save('1', empty.data, {parent_id: 1})).status, 200);
+  // Autosaves keep the version they replace, but not an empty canvas.
+  assert.deepEqual(await readdir(join(dir, 'backups')), []);
+  assert.equal((await save('2', JSON.stringify(plan))).status, 200);
+  assert.equal((await save('3', empty.data)).status, 200);
+  const [backup, ...others] = await readdir(join(dir, 'backups'));
+  assert.deepEqual(others, []);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'backups', backup))).plan, plan);
   const history = JSON.parse(await readFile(join(dir, 'history', 'project-1.plan')));
   assert.deepEqual(history.plan, plan);
 });

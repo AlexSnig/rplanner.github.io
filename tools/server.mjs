@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { extname, join, resolve, sep } from 'node:path';
 import { createAgentRelay } from './agent-relay.mjs';
+import { createBackups } from './backups.mjs';
 
 const PORT = Number(process.env.RPLANNER_PORT ?? 4319);
 const HOME_DIR = process.env.HOME;
@@ -65,6 +66,7 @@ if (!plannerState) {
   await persistState(plannerState);
 }
 let saving = false;
+const backUp = createBackups(join(STATE_DIR, 'backups'));
 
 function readVisual() {
   const { visual } = plannerState;
@@ -72,6 +74,12 @@ function readVisual() {
     try { return JSON.parse(visual); } catch { /* keep opaque legacy data */ }
   }
   return visual;
+}
+
+// The saved version as a standalone .plan file, or null for an empty canvas.
+function savedDocument() {
+  const plan = JSON.parse(plannerState.data);
+  return Object.keys(plan.walls).length || Object.keys(plan.items).length ? { plan, visual: readVisual() } : null;
 }
 
 function send(res, status, body, contentType = 'application/json; charset=utf-8', extraHeaders = {}, isHead = false) {
@@ -187,13 +195,16 @@ const server = createServer(async (req, res) => {
           // File imports and New project replace the working copy. Preserve the
           // preceding version as a standalone file outside the static directory.
           if (fields.parent_id) {
-            const previous = JSON.parse(plannerState.data);
-            if (Object.keys(previous.walls).length || Object.keys(previous.items).length) {
+            const previous = savedDocument();
+            if (previous) {
               const history = join(STATE_DIR, 'history');
               await mkdir(history, { recursive: true, mode: 0o700 });
               await writeFile(join(history, 'project-' + plannerState.save_id + '.plan'),
-                JSON.stringify({ plan: previous, visual: readVisual() }), { mode: 0o600 });
+                JSON.stringify(previous), { mode: 0o600 });
             }
+          } else {
+            // A full disk or a bad backup directory must not stop the user from saving.
+            await backUp(savedDocument).catch(error => console.error('Backup failed:', error.message));
           }
           await persistState(next);
           plannerState = next;
