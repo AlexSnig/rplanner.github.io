@@ -166,9 +166,9 @@ const boardParts = (() => {
             if (model.isSource(device) || !hasNeutral(device) || device === inlets[0]) continue;
             put(device.from ? groupOf(model.upstream(board, device.from)) : null, codes.get(device.id));
         }
-        // The electronics of a voltage relay and the coil of a contactor need a neutral too, even when only the phase goes through.
+        // The electronics of a voltage relay and the coil of a contactor need a neutral too when only the phase goes through.
         for (const device of board.devices) {
-            if (device.kind === 'contactor' || (device.kind === 'voltage_relay' && !hasNeutral(device))) put(device.from ? groupOf(model.upstream(board, device.from)) : null, codes.get(device.id));
+            if (['contactor', 'voltage_relay'].includes(device.kind) && !hasNeutral(device)) put(device.from ? groupOf(model.upstream(board, device.from)) : null, codes.get(device.id));
         }
         let earths = 1 + board.devices.filter(({kind}) => kind === 'spd').length; // the inlet and the surge protection
         for (const line of board.lines) {
