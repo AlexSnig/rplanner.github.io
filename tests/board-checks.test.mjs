@@ -58,6 +58,7 @@ test('a board that follows the norm gets no remarks', () => {
 const HIGHEST = {
   A2: { 3: [10, 16, 20, 25, 32], 5: [10, 13, 20, 25, 32] },
   B2: { 3: [13, 20, 25, 32, 40], 5: [13, 16, 20, 25, 40] },
+  B1: { 3: [13, 20, 25, 32, 50], 5: [13, 16, 25, 32, 40] },
   C: { 3: [16, 20, 32, 40, 50], 5: [13, 20, 25, 32, 50] },
 };
 const RATINGS = [6, 10, 13, 16, 20, 25, 32, 40, 50, 63];
@@ -82,13 +83,14 @@ test('the way a cable is laid decides the highest breaker', () => {
       // Not said how: fine up to the worst way, a question up to the best one, a mistake above it.
       const [worst, best] = [HIGHEST.A2[cores][column], HIGHEST.C[cores][column]], own = { 15: 10, 25: 16 }[size] ?? Infinity;
       for (const current of RATINGS) {
-        const expected = current > best ? ['must:breaker_cable'] : current > own ? ['advice:owner_limit'] : current > worst ? ['unknown:laying'] : [];
+        const expected = current > best ? ['must:breaker_cable']
+          : [current > own && 'advice:owner_limit', current > worst && 'unknown:laying'].filter(Boolean);
         assert.deepEqual(levels(null, current), expected, `${current} A on ${cores}x${size}, laid in an unknown way`);
       }
       boards.remove(id);
     }
   });
-  assert.throws(() => boards.setLine(board, { laying: 'E' }), /"laying" must be one of B2, C, A2/);
+  assert.throws(() => boards.setLine(board, { laying: 'E' }), /"laying" must be one of B2, B1, C, A2/);
 });
 
 test('the breaker has to protect the thinnest cable of the line', () => {
@@ -97,13 +99,13 @@ test('the breaker has to protect the thinnest cable of the line', () => {
   line(device, 'wire_3_40', [socket]);
   const [{ level, clause, text }] = run();
   assert.deepEqual([level, clause], ['unknown', 'п. 8.7, ПУЕ:2026 п. 3.1.32']);
-  assert.equal(text, 'Л1: Автомат C25 · 1P подходит для кабеля 4 мм², если он не в утеплённой стене. Укажите прокладку линии.');
+  assert.equal(text, 'Л1: Автомат C25 · 1P подходит для кабеля 4 мм², только если он проложен в трубе, в пустоте без трубы, в штукатурке или по стене. Укажите прокладку линии.');
   boards.setDevice(board, { id: device, current: 32 });
-  assert.match(run()[0].text, /подходит для кабеля 4 мм², только в штукатурке или открыто\./);
+  assert.match(run()[0].text, /только если он проложен в штукатурке или по стене\./);
 
   const id = line(device, 'wire_3_25', [socket], [socket]);
   cables.at(-1).type = 'wire_3_15';
-  assert.match(only('breaker_cable')[0].text, /^Л2: Автомат C32 · 1P слишком велик для кабеля 1,5 мм²: в штукатурке или открыто не больше 16\u00a0А\.$/);
+  assert.match(only('breaker_cable')[0].text, /^Л2: Автомат C32 · 1P слишком велик для кабеля 1,5 мм²: в штукатурке или по стене не больше 16\u00a0А\.$/);
   boards.setLine(board, { id, device: add('breaker', group, { poles: '1', current: 16 }), laying: 'C' });
   assert.match(only('owner_limit')[0].text, /у вас принято не больше 10\u00a0А/);
   boards.setDevice(board, { id: device, current: null });
@@ -136,7 +138,7 @@ test('sockets need an RCD of 30 mA, and RCDs in a row have to be selective', () 
 
   boards.setDevice(board, { id: device, leakage: 30 });
   boards.setDevice(board, { id: fire, leakage: 30, selective: false });
-  assert.deepEqual(rules(), ['must:rcd_ratio', 'must:rcd_delay'], 'told once, however many RCDs follow');
+  assert.deepEqual(rules(), ['must:rcd_ratio', 'unknown:rcd_delay'], 'told once, however many RCDs follow');
   assert.match(only('rcd_ratio')[0].text, /не меньше 90 мА/);
   boards.setDevice(board, { id: fire, leakage: 100, selective: true });
   assert.deepEqual(rules(), []);
@@ -191,6 +193,7 @@ test('cables: section, cores, stoves and mixed lines', () => {
   cables.at(-1).type = 'wire_2_25'; // from the board to a junction box
   expect('no_earth', mixed);
   line(breaker(10), 'wire_2_15', [keys, lamp]);
+  expect('no_earth', line(breaker(10), 'wire_2_15', [{ kind: 'heat', wet: false }]));
   expect('stove_section', line(breaker(20, '2'), 'wire_3_40', [stove]));
   line(breaker(13, '3', fire), 'wire_5_25', [stove]);
   expect('stove_line', line(breaker(25, '2'), 'wire_3_60', [stove, socket]));
@@ -249,8 +252,11 @@ test('an SPD protects what is fed from its board and below, not above', () => {
   add('spd', null, { poles: '2', spd_type: '2' });
   assert.deepEqual(only('no_spd'), [], 'the board on the staircase feeds nothing but this one');
   board = main;
-  line(inlet, 'wire_3_100', [socket]);
+  // A socket on the way to the other board is fed from here, whatever else the line does.
+  consumers.set(cables[0].id, [socket]);
+  cables[0].type = 'wire_2_60';
   assert.deepEqual(only('no_spd').map(({ board }) => board), [main]);
+  assert.deepEqual(only('no_earth').map(({ line }) => line), [feeder]);
 });
 
 test('a missing residual current is told even when others are known', () => {
@@ -264,13 +270,16 @@ test('a missing residual current is told even when others are known', () => {
   const plan = {};
   boards.save(plan);
   const file = JSON.parse(JSON.stringify(plan));
-  const [, , , upper, group, last] = file.boards[board].devices;
+  const [first, , , upper, group, last] = file.boards[board].devices;
+  first.current = true;
+  last.selective = 'false';
   upper.leakage = '300';
   group.leakage = null;
   last.leakage = 'x';
   boards.load(file);
   assert.deepEqual(boards.get(board).devices.slice(3).map(({ leakage }) => leakage), [300, undefined, undefined]);
   line(add('breaker', group.id, { poles: '1', current: 16 }), 'wire_3_25', [socket]);
-  assert.deepEqual(rules(), ['unknown:no_leakage', 'unknown:rcd_leakage']);
-  assert.equal(boards.findDevice(blank).device.current, 25);
+  assert.deepEqual(rules(), ['unknown:no_leakage', 'unknown:afdd_current', 'unknown:rcd_leakage']);
+  const { device } = boards.findDevice(blank);
+  assert.deepEqual([device.current, 'selective' in device, 'current' in boards.get(board).devices[0]], [25, false, false]);
 });

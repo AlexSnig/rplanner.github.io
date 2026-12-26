@@ -51,6 +51,17 @@ test('a thermostat counts as heating once a heating cable is joined to it', asyn
   await call('connect', { type: 'warm_floor_wire', path: [{ id: thermostat }, at(400, 500)] });
   assert.deepEqual(await about(id), ['must:heat']);
   assert.match((await findings()).find(({ line }) => line === id).text, /нужно УЗДП/);
+
+  // The mat of another thermostat lies in the bathroom, on the other side of the wall.
+  const far = await place('socket_thermo', 685, 500);
+  await call('connect', { type: 'warm_floor_wire', path: [{ id: far }, at(1150, 600)] });
+  await call('set_board_devices', { board, devices: [{ id: group, leakage: 100 }] });
+  await call('set_board_lines', { board, lines: [{ id, cables: [await cable('wire_3_100', symbol, far)] }] });
+  assert.deepEqual(await about(id), ['must:heat']);
+  const bath = await place('bathtub_acryl', 1100, 300);
+  assert.deepEqual(await about(id), ['must:heat', 'must:wet_rcd']);
+  await call('delete_objects', { collection: 'items', ids: [bath] });
+  await call('set_board_devices', { board, devices: [{ id: group, leakage: 30 }] });
   await call('delete_from_boards', { ids: [id] });
 });
 
