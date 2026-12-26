@@ -115,6 +115,8 @@ test('with two lines in a box the menu offers both', async () => {
   assert.equal(await chosen(first), 'Л2 Світло');
   third = await draw(at(508, 457), at(400, 560));
   assert.equal(await hint(third), 'В коробке сходятся разные линии');
+  assert.equal(await page.isVisible('#wiring_free'), true);
+  assert.equal(await page.textContent('#wiring_free_count'), '2', 'this one and the one drawn before it');
   await openMenu(third);
   const group = select.locator('optgroup').first();
   assert.equal(await group.getAttribute('label'), 'Через коробку');
@@ -139,4 +141,49 @@ test('connectors are counted for the free end too, a box moved away takes nothin
   assert.deepEqual(await cablesOf(1), [main]);
   await call('history', { direction: 'undo' });
   assert.deepEqual(await cablesOf(1), [main, first, second, third].sort());
+});
+
+test('a divided or joined cable keeps its line', async () => {
+  const long = await feed(at(250, 640), at(400, 640), at(600, 640), at(750, 640));
+  await call('set_board_lines', { board, lines: [{ id: light, cables: [long] }] });
+  await call('show_sheet', { sheet: 'cables' });
+  const erase = async point => {
+    await page.click('#eraser');
+    const [x, y] = await screen(point);
+    await page.mouse.move(x - 5, y - 20);
+    await page.mouse.move(x, y, { steps: 3 });
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.evaluate(() => tool_deactivate());
+    await idle();
+    await call('get_overview');
+  };
+  await erase(at(500, 640));
+  const parts = await cablesOf(2);
+  assert.equal(parts.length, 2);
+  assert.equal(parts.includes(long), false, 'the core made two new cables');
+
+  // Drawn from the end of one part to the end of the other, they are one cable again.
+  const join = async (from, to) => {
+    await page.evaluate(() => document.getElementById('plannertool_wire_3_25').click());
+    await page.mouse.move(...await screen(from), { steps: 4 });
+    await page.mouse.down();
+    await page.mouse.move(...await screen(to), { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.press('Escape');
+    await idle();
+    await call('get_overview');
+  };
+  await join(at(400, 640), at(600, 640));
+  assert.equal((await cablesOf(2)).length, 1);
+
+  // A cable without a line that takes in one with a line gets it, whichever of the two IDs stays.
+  await feed(at(800, 500), at(800, 640));
+  await feed(at(200, 500), at(210, 640));
+  await call('show_sheet', { sheet: 'cables' });
+  await join(at(800, 640), at(750, 640));
+  await join(at(250, 640), at(210, 640));
+  const [whole, ...others] = await cablesOf(2);
+  assert.deepEqual(others, []);
+  assert.equal(await page.evaluate(id => CABLES_SOCKET[id].vertexes.length, whole), 8);
 });

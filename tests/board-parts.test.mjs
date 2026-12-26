@@ -102,6 +102,10 @@ test('only cables that begin at the board take holes', () => {
   const given = wiring(['c1', 'wire_3_25', ['panel', 'x']], ['c2', 'wire_3_25', ['panel', 'y']], ['c3', 'wire_3_25', ['x', 'z']], ['c4', 'wire_2_15', ['panel', 'w']]);
   // Three neutrals and the feed; the cable of two cores has no PE.
   assert.deepEqual(list(given).bars.map(({ kind, needed }) => [kind, needed]), [['N', 4], ['PE', 3]]);
+  // A cable that leaves the board twice, and a line of a television and a computer: no neutral and no earth of its own.
+  boards.assign('c5', line(null, 'Інтернет'));
+  const more = wiring(['c1', 'wire_3_25', ['panel', 'x'], { exits: { panel: 2 } }], ['c4', 'wire_2_15', ['panel', 'w']], ['c5', 'wire_utp', ['panel', 'v']]);
+  assert.deepEqual(list(more).bars.map(({ kind, needed }) => [kind, needed]), [['N', 4], ['PE', 3]]);
 });
 
 test('bars of 8 and 12 holes: a joint takes a hole in both', () => {
@@ -113,7 +117,7 @@ test('in a box the cables of a line are joined core to core', () => {
   for (const [id, cable] of [[sockets, 's1'], [sockets, 's2'], [light, 'l1'], [light, 'l2'], [light, 'l3'], [stove, 'p1'], [stove, 'p2'], [thick, 't1']]) boards.assign(cable, id);
   const { connectors, warnings } = list(wiring(
     ['s1', 'wire_3_25', [], { joints: { A: 1 } }], ['s2', 'wire_3_25', [], { joints: { A: 3, B: 1 } }], // four ends in A, one in B
-    ['l1', 'wire_3_15', [], { joints: { A: 1 } }], ['l2', 'wire_3_15', [], { joints: { A: 1 }, keys: 2 }], ['l3', 'wire_2_15', [], { joints: { A: 1 } }], // a switch of two keys, a lamp without PE
+    ['l1', 'wire_3_15', [], { joints: { A: 1 } }], ['l2', 'wire_3_15', [], { joints: { A: 1, D: 1 }, keys: { A: 2 } }], ['l3', 'wire_2_15', [], { joints: { A: 1 } }], // a switch of two keys, a lamp without PE; box D has one end only
     ['p1', 'wire_5_60', [], { joints: { C: 1 } }], ['p2', 'wire_5_60', [], { joints: { C: 1 } }],
     ['t1', 'wire_3_100', [], { joints: { C: 2 } }]
   ));

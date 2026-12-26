@@ -415,7 +415,7 @@ const boardsUi = (() => {
 
     // Called with the summary of the wiring sheet.
     function renderSummary() {
-        const count = boards.all().length ? boards.survey().free.length : 0;
+        const {free, conflicts} = boards.survey(), count = boards.all().length ? free.length + conflicts.size : 0;
         document.getElementById('wiring_free').hidden = !count;
         document.getElementById('wiring_free_count').textContent = count;
     }

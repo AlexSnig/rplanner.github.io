@@ -175,16 +175,16 @@ const boardParts = (() => {
         const found = new Map(), thick = new Set();
         for (const line of board.lines) {
             const boxes = new Map();
-            for (const {type, joints = {}, keys = 0} of survey.lines.get(line.id).cables) {
+            for (const {type, joints = {}, keys = {}} of survey.lines.get(line.id).cables) {
                 const {cores, mm2} = checks.sectionOf(type) || {};
                 if (!cores) continue;
-                for (const [i, [id, count]] of Object.entries(joints).entries()) {
+                for (const [id, count] of Object.entries(joints)) {
                     const box = boxes.get(id) || {all: 0, earth: 0, phases: 0, mm2: 0, keys: 0};
                     box.all += count;
                     if (cores > 2) box.earth += count;
                     if (cores > 3) box.phases += count;
                     box.mm2 = Math.max(box.mm2, mm2);
-                    if (!i) box.keys += keys;
+                    box.keys += keys[id] || 0;
                     boxes.set(id, box);
                 }
             }

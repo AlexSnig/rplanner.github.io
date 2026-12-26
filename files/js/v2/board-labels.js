@@ -128,7 +128,7 @@ const boardLabels = (() => {
     function tags(board, survey) {
         const WIDTH = 46, HEIGHT = 16, GAP = 0.2, inRow = Math.floor(INNER / WIDTH), inColumn = Math.floor((SPACE - 8) / HEIGHT);
         const all = board.lines.flatMap(own => {
-            const cables = model.outgoing(board, own, survey);
+            const cables = model.outgoing(board, own, survey, () => true);
             return cables.flatMap(({title}, i) => Array(2).fill([`${board.name || 'Щит'} · Л${own.number}${cables.length > 1 ? '.' + (i + 1) : ''}`, own.name, title && cableNames([{title, count: 1}])[0]]));
         });
         const drawn = all.map(([code, name, cable], i) => {
