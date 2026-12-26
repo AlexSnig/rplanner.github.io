@@ -47,6 +47,12 @@ test('disk save, stale tab, bad data, old-client protection and project history'
   assert.deepEqual(JSON.parse(await readFile(join(dir, 'backups', backup))).plan, plan);
   const history = JSON.parse(await readFile(join(dir, 'history', 'project-1.plan')));
   assert.deepEqual(history.plan, plan);
+
+  // A board filled in before anything is drawn is work to keep as well.
+  const boards = {...JSON.parse(empty.data), boards: {b: {id: 'b', name: 'ЩО-1', devices: [], lines: []}}};
+  assert.equal((await save('4', JSON.stringify(boards))).status, 200);
+  assert.equal((await save('5', empty.data, {parent_id: 1})).status, 200);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'history', 'project-5.plan'))).plan, boards);
 });
 
 test('agent relay: only the editor page is a tab, only local processes give commands', async t => {

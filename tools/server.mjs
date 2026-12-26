@@ -76,10 +76,10 @@ function readVisual() {
   return visual;
 }
 
-// The saved version as a standalone .plan file, or null for an empty canvas.
+// The saved version as a standalone .plan file, or null for an empty canvas. Boards may be filled in before anything is drawn.
 function savedDocument() {
   const plan = JSON.parse(plannerState.data);
-  return Object.keys(plan.walls).length || Object.keys(plan.items).length ? { plan, visual: readVisual() } : null;
+  return [plan.walls, plan.items, plan.boards].some(list => Object.keys(list || {}).length) ? { plan, visual: readVisual() } : null;
 }
 
 function send(res, status, body, contentType = 'application/json; charset=utf-8', extraHeaders = {}, isHead = false) {

@@ -62,7 +62,7 @@ test('the sheet on the screen is printed in Ukrainian and shown in Russian', asy
   const captions = () => page.evaluate(() => [...document.querySelectorAll('#main_svg text')].map(node => node.textContent).filter(text => /щиток/.test(text)));
   const before = await captions();
   assert(before.includes('Электрощиток'));
-  await page.evaluate(() => { window.printJS = () => { window.copied = document.getElementById('main_svg').textContent; }; PRNT(); });
+  await page.evaluate(() => { window.printJS = () => { window.copied = document.getElementById('main_svg').textContent; }; clickEvent(); });
   const copied = await page.evaluate(() => window.copied);
   assert(copied.includes('Електрощиток') && !copied.includes('Электрощиток'));
   assert.deepEqual(await captions(), before);

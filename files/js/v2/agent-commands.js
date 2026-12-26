@@ -443,7 +443,6 @@ const agentCommands = (() => {
                 to = JSON.parse(storage[copy_counter + delta] || '{}');
                 const button = document.querySelector('.footer_bar_tool.' + direction + '.available');
                 if (!button || !to.walls) throw new Error(`Nothing to ${direction}.`);
-                if (!Object.keys(to.walls).length) throw new Error('The editor cannot step back to a plan without walls. Use delete_objects.');
                 button.click();
                 await bridge.settled();
                 // Opening a sheet is a step of its own. Go on to the one that changed the drawing.

@@ -29,7 +29,64 @@ const planPrint = (() => {
     // All sheets that have something on them.
     function save() {
         if (!WALLS.length() && !PILLARS.length()) return warning.show('yellow', l10n.pdf_project_empty); // print3() would stay in its printing mode
-        print3('l', '', new Date().toLocaleDateString('uk-UA'), [0], undefined, 1);
+        const {x, y, width, height, zoom} = svg.viewbox(), sheet = plan, message = document.getElementById('fog_message');
+        let failed = false, seen = '', quiet = 0;
+        const fail = () => { failed = true; };
+        window.addEventListener('error', fail);
+        // print3() draws every sheet in a timer of its own and puts the editor back in the last one. An error in a timer skips a
+        // sheet, an error in the last one leaves the editor covered. "quiet" = seconds without a new sheet after an error.
+        const watch = setInterval(() => {
+            quiet = failed && message.textContent === seen ? quiet + 1 : 0;
+            seen = message.textContent;
+            if (project.print_mode && quiet < 5) return;
+            clearInterval(watch);
+            window.removeEventListener('error', fail);
+            if (project.print_mode) recover({x, y, width, height}, zoom, sheet);
+            if (failed) warning.show('red', 'Не удалось подготовить PDF полностью. Чертёж не изменился, попробуйте ещё раз.', 8000);
+        }, 1000);
+        try {
+            print3('l', '', new Date().toLocaleDateString('uk-UA'), [0], undefined, 1);
+        } catch (error) {
+            failed = true;
+            console.error(error);
+        }
+    }
+
+    // What print3() does at its end.
+    function recover(view, zoom, sheet) {
+        plan = sheet;
+        plans = ['a', 'b'].includes(sheet) ? 'ab' : 'cd';
+        plan_group = ['a', 'b', 'c'].includes(sheet) ? 'a' : 'b';
+        plan_ = 0;
+        Object.assign(project, {patternScale: 1, font: 'normal', print_mode: false});
+        for (const name of ['prs', 'prs_signs', 'prs_dimensions', 'prs_sockets', 'prs_additions']) layers[name].clear();
+        for (const room of Object.values(ROOMS2)) room.SIGNS?.clear();
+        stamp.clear();
+        project.show();
+        visibility.set(plan);
+        project.draw({rooms: 1});
+        svg.viewbox(view);
+        svg.zoom(zoom);
+        grid.init();
+        grid.update();
+        serviceLayer.show();
+        $('#fog, #fog_message').hide();
+    }
+
+    // Prints the sheet on the screen without the grid and puts everything back whatever happens.
+    function sheet(print) {
+        const hidden = ['SvgjsG1012', 'SvgjsG1352'].map(id => document.getElementById(id)).filter(node => node && node.style.display !== 'none');
+        const displays = hidden.map(node => node.style.display);
+        for (const node of hidden) node.style.display = 'none';
+        if (hidden.length) pdfprint = 0; // the core must not scale the drawing when the print window changes the size of the page
+        try {
+            translated(print);
+        } catch (error) {
+            pdfprint = 1;
+            throw error;
+        } finally {
+            hidden.forEach((node, i) => { node.style.display = displays[i]; });
+        }
     }
 
     // Shows the ready-made captions of the drawing in Ukrainian while the browser copies it.
@@ -50,5 +107,5 @@ const planPrint = (() => {
         document.getElementById('save_pdf').onclick = save;
     });
 
-    return {save, translated};
+    return {save, sheet};
 })();

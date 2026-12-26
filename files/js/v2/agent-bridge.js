@@ -8,8 +8,10 @@ const agentBridge = (() => {
     const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections'];
     // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
     const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
+    // So does drawing the elevations of a room with its signs: {disable: 0} for every wall.
     const isDerived = (key, value) => DERIVED.includes(key) ||
-        MOULDINGS.includes(key) && !Object.values(value || {}).some(moulding => moulding?.exist);
+        MOULDINGS.includes(key) && !Object.values(value || {}).some(moulding => moulding?.exist) ||
+        key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
     let rolledBack = null;
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
@@ -19,6 +21,8 @@ const agentBridge = (() => {
     function drawingOf(document) {
         const drawing = {...document};
         for (const key of VOLATILE) delete drawing[key];
+        // The PDF sorts the rooms by area, which is no edit either.
+        if (drawing.rooms2) drawing.rooms2 = Object.fromEntries(Object.entries(drawing.rooms2).sort(([a], [b]) => a < b ? -1 : 1));
         return drawing;
     }
 
