@@ -191,3 +191,61 @@ test('a plan keeps the boards, and a damaged one opens with the broken links cut
     assert.deepEqual(boards.all(), []);
   }
 });
+
+// ---- a second supply ----
+
+test('a change-over switch has two supplies, and every way to a line is known', () => {
+  const { id } = boards.setBoard({ name: 'ЩК' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+  const inlet = add('breaker'), into = add('breaker', inlet), inverter = add('inverter', into), generator = add('generator'), guard = add('breaker', generator);
+  const first = add('changeover', inlet, { reserve: guard }), second = add('changeover', first, { reserve: inverter });
+  const board = boards.get(id), ways = of => boards.routes(board, of).map(route => route.map(device => device.id));
+  assert.deepEqual(ways(second), [[second, first, inlet], [second, first, guard, generator], [second, inverter, into, inlet], [second, inverter]]);
+  assert.deepEqual(boards.upstream(board, second).map(device => device.id), [second, first, inlet]);
+  assert.deepEqual(boards.sourcesOf(board, second).map(device => device.id), [generator, inverter]);
+  assert.deepEqual([boards.sourcesOf(board, inlet), boards.below(board, generator)], [[], new Set([guard, first, second])]);
+
+  // The board behind such a line is backed as well.
+  const feeder = boards.setLine(id, { device: second }).id, other = boards.setBoard({ name: 'ЩД', fed_by: feeder });
+  const last = boards.setDevice(other.id, { kind: 'breaker' }).id;
+  assert.deepEqual(boards.sourcesOf(other, last).map(device => device.id), [generator, inverter]);
+});
+
+test('links of a second supply that make no sense are refused', () => {
+  const { id } = boards.setBoard({}), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+  const inlet = add('breaker'), spd = add('spd', inlet), change = add('changeover', inlet), rcd = add('rcd', change);
+  const set = values => () => boards.setDevice(id, values);
+  assert.throws(set({ id: change, reserve: rcd }), /from itself or from what it feeds/);
+  assert.throws(set({ id: change, reserve: change }), /from itself/);
+  assert.throws(set({ id: change, reserve: inlet }), /same device/);
+  assert.throws(set({ id: change, reserve: spd }), /surge protection/);
+  assert.throws(set({ id: change, reserve: 'none' }), /No device "none"/);
+  assert.throws(set({ id: rcd, reserve: spd }), /Only a change-over switch/);
+  assert.throws(set({ kind: 'generator', from: inlet }), /supply of its own/);
+  assert.throws(set({ kind: 'generator', width: 2 }), /does not apply/);
+  const inverter = add('inverter', rcd);
+  assert.throws(set({ id: change, reserve: inverter }), /from itself or from what it feeds/);
+});
+
+test('a second supply survives saving, changes of kind and removals', () => {
+  const { id } = boards.setBoard({ places: 12 }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+  const inlet = add('breaker', null, { poles: '2' }), generator = add('generator', null, { current: 20 }), guard = add('breaker', generator, { poles: '2' });
+  const change = add('changeover', inlet, { reserve: guard, width: 4, transfer: 'manual' });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 8, unknown: 0, free: 4, missing: 0, unplaced: 0 }, 'a generator takes no modules');
+  const document = {}, reserve = () => boards.findDevice(change).device.reserve;
+  boards.save(document);
+  boards.load(JSON.parse(JSON.stringify(document)));
+  assert.equal(reserve(), guard);
+  boards.remove(guard);
+  assert.equal(reserve(), generator);
+  boards.remove(generator);
+  assert.equal(reserve(), undefined);
+
+  // A file in which the switch feeds itself is opened without the wrong link.
+  const broken = JSON.parse(JSON.stringify(document)).boards[id];
+  broken.devices.find(device => device.id === guard).from = change;
+  boards.load({ boards: { [id]: broken } });
+  assert.deepEqual([reserve(), boards.findDevice(guard).device.from], [undefined, change]);
+  boards.load(document);
+  boards.setDevice(id, { id: change, kind: 'switch' });
+  assert.equal(reserve(), undefined);
+});

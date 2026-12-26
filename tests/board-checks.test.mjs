@@ -283,3 +283,58 @@ test('a missing residual current is told even when others are known', () => {
   const { device } = boards.findDevice(blank);
   assert.deepEqual([device.current, 'selective' in device, 'current' in boards.get(board).devices[0]], [25, false, false]);
 });
+
+// ---- a second supply ----
+
+test('protection before a change-over switch does not count on the second supply', () => {
+  const inlet = add('breaker', null, { poles: '2', current: 16, curve: 'C' }), rcd = add('rcd', inlet, { poles: '2', current: 40, leakage: 30 });
+  const generator = add('generator', null, { current: 20 });
+  const change = add('changeover', rcd, { reserve: generator, poles: '2', transfer: 'manual' });
+  line(change, 'wire_3_25', [socket]);
+  assert.match(only('backup_no_breaker')[0].text, /при питании от «G1 Генератор»/);
+  assert.equal(only('backup_rcd').length, 1);
+  assert(!rules().includes('must:socket_rcd'), 'from the grid the socket is protected');
+
+  // A breaker of the generator that is too big for the cable, then a proper one, then an RCD behind the switch.
+  const guard = add('breaker', generator, { poles: '2', current: 32, curve: 'C' });
+  boards.setDevice(board, { id: change, reserve: guard });
+  assert.equal(only('backup_no_breaker').length, 0);
+  assert.match(only('backup_breaker_cable')[0].text, /«G1 Генератор»: .*C32.* слишком велик/);
+  boards.setDevice(board, { id: guard, current: 16 });
+  assert.equal(only('backup_breaker_cable').length, 0);
+  const group = add('rcd', change, { poles: '2', current: 40, leakage: 30 });
+  boards.setLine(board, { id: boards.get(board).lines[0].id, device: group });
+  assert.equal(only('backup_rcd').length, 0);
+});
+
+test('on its battery an inverter leaves behind it only what stands after it', () => {
+  const inlet = add('breaker', null, { poles: '2', current: 16, curve: 'C' }), rcd = add('rcd', inlet, { poles: '2', current: 40, leakage: 30 });
+  const inverter = add('inverter', rcd, { current: 16 });
+  const kitchen = line(inverter, 'wire_3_25', [socket]);
+  assert.deepEqual([only('backup_no_breaker').length, only('backup_rcd').length], [1, 1]);
+  const own = add('rcbo', inverter, { poles: '1N', current: 16, curve: 'C', leakage: 30 });
+  boards.setLine(board, { id: kitchen, device: own });
+  assert.deepEqual([only('backup_no_breaker').length, only('backup_rcd').length], [0, 0]);
+  assert.match(only('backup_earth')[0].text, /своё заземление/);
+});
+
+test('what is unknown about a change-over switch is asked for', () => {
+  const change = add('changeover', add('breaker', null, { poles: '2', current: 16, curve: 'C' }));
+  line(change, 'wire_3_25', [lamp]);
+  const asked = () => run().filter(({ device }) => device === change).map(({ rule }) => rule).sort();
+  assert.deepEqual(asked(), ['no_poles', 'no_second_supply', 'transfer']);
+  assert.equal(only('transfer')[0].clause, 'п. 14.6');
+  const second = add('breaker', null, { poles: '2', current: 16, curve: 'C' });
+  boards.setDevice(board, { id: change, reserve: second, transfer: 'auto', poles: '1' });
+  assert.deepEqual(asked(), ['backup_neutral', 'same_supply']);
+  const generator = add('generator', null);
+  assert.equal(only('unused_source').length, 1);
+  boards.setDevice(board, { id: change, reserve: generator, poles: '2' });
+  assert.deepEqual([asked(), only('unused_source').length, only('backup_earth').length], [[], 0, 1]);
+});
+
+test('a board without a second supply hears nothing about it', () => {
+  const inlet = add('breaker', null, { poles: '2', current: 16, curve: 'C' });
+  line(inlet, 'wire_3_25', [socket]);
+  assert(!rules().some(rule => /backup|second|transfer|source/.test(rule)));
+});

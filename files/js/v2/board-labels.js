@@ -8,7 +8,7 @@ const boardLabels = (() => {
     const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
     const diagram = typeof boardDiagram === 'undefined' ? require('./board-diagram.js') : boardDiagram;
     const {wrap, measure, HEIGHT} = diagram;
-    const {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf} = diagram.parts;
+    const {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf, sourceNames} = diagram.parts;
 
     // «Л2, Л3, Л4, Л6» → «Л2–Л4, Л6»
     function ranges(lines) {
@@ -81,7 +81,7 @@ const boardLabels = (() => {
         });
         const ruler = line(0, 0, 100, 0) + Array.from({length: 11}, (_, i) => line(i * 10, i % 5 ? -1.5 : -2.5, i * 10, 0)).join('') +
             text(103, 0, 'Эта линия — 100 мм. Печатайте в масштабе 100 % («Фактический размер») и проверьте её линейкой.', {size: 2.8});
-        const unknown = board.devices.filter(device => !model.widthOf(device)).map(({id}) => codes.get(id));
+        const unknown = board.devices.filter(device => !model.isSource(device) && !model.widthOf(device)).map(({id}) => codes.get(id));
         const note = unknown.length ? text(0, 6, wrap(`Ширина не указана, наклейка наименьшая: ${unknown.join(', ')}. Разрежьте ряд по аппаратам.`, INNER, 2.8, 1)[0], {size: 2.8, fill: RED}) : '';
         const perSheet = Math.max(1, Math.floor((SPACE - bottom + 3) / step));
         return Array.from({length: Math.ceil(drawn.length / perSheet)}, (_, page) => ({
@@ -111,13 +111,15 @@ const boardLabels = (() => {
             const device = find(own, hasRcd);
             return device ? [nameOf(device), device.leakage && `${device.leakage} мА`].filter(Boolean).join(' ') : '';
         };
+        const backed = board.lines.filter(own => sourceNames(board, own.device));
         const columns = [
             ['Линия', 13, own => 'Л' + own.number],
             ['Назначение', 72, own => own.name],
             ['Автомат', 34, breaker],
             ['УЗО', 36, rcd],
             ['Кабель', 30, own => cableNames(survey.lines.get(own.id).types).join(', ')],
-            board.lines.some(own => phaseOf(board, own)) && ['Фаза', 11, own => phaseOf(board, own)]
+            board.lines.some(own => phaseOf(board, own)) && ['Фаза', 11, own => phaseOf(board, own)],
+            backed.length && ['Резерв', 22, own => sourceNames(board, own.device)]
         ].filter(Boolean);
         const width = columns.reduce((sum, [, width]) => sum + width, 0), size = 3.2;
         const row = cells => {
@@ -126,9 +128,12 @@ const boardLabels = (() => {
         };
         const roots = board.devices.filter(({from}) => !from);
         // All lines go off with one device only when nothing stands beside it. Its own upper terminals stay live, so it is not "the whole board".
-        const main = roots.length === 1 && ['switch', 'breaker', 'rcbo', 'rcd'].includes(roots[0].kind) && board.lines.every(({device}) => device) &&
+        // A generator or an inverter in the board keeps its lines alive when the inlet is off.
+        const main = !board.devices.some(model.isSource) && roots.length === 1 && ['switch', 'breaker', 'rcbo', 'rcd'].includes(roots[0].kind) && board.lines.every(({device}) => device) &&
             `Отключить все линии: ${codes.get(roots[0].id)}`;
-        const head = row(columns.map(([title]) => title)), top = 9;
+        const kinds = new Set(backed.map(own => sourceNames(board, own.device, undefined, (at, device) => `${model.KINDS[device.kind].title.toLowerCase()} ${model.codes(at).get(device.id)}`)));
+        const warning = backed.length ? wrap(`Есть резервное питание: ${[...kinds].join(', ')}. Без сети под напряжением могут быть: ${ranges(backed)}.`, width - 4, size) : [];
+        const head = row(columns.map(([title]) => title)), top = 9 + (warning.length && warning.length * size * LEADING + 1);
         const pages = [];
         let y = Infinity;
         for (const own of board.lines) {
@@ -145,6 +150,7 @@ const boardLabels = (() => {
             const title = wrap(board.name || 'Щит', main ? width / 2 : width - 4, 5, 1)[0];
             parts.push(text(2, 6.2, title, {size: 5}));
             if (main) parts.push(text(width - 2, 6.2, squeeze(main, width / 2 - 6, size, 1).lines[0], {size, align: 1}));
+            parts.push(block(2, 9 + size, warning, {size, fill: RED}));
             for (const {rows: cells, y, height} of [{...head, y: top}, ...rows]) {
                 parts.push(line(0, y, width, y, {width: 0.2}));
                 let x = 0;

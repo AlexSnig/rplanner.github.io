@@ -1065,7 +1065,7 @@ const agentCommands = (() => {
         ...(flag ? {type: 'boolean'} : values ? {type: 'string', enum: Object.keys(values)} : {type: 'number', exclusiveMinimum: 0, maximum: max}),
         description: {
             poles: '1N and 3N have a switched neutral.', current: 'Rated current, A', curve: 'Tripping characteristic', leakage: 'Rated residual current, mA',
-            rcd_type: 'Type of residual current', selective: 'Time-delayed, type S', spd_type: 'Type (class) of the surge protection device',
+            rcd_type: 'Type of residual current', selective: 'Time-delayed, type S', transfer: 'Change-over by hand (three positions, I-0-II) or automatic', spd_type: 'Type (class) of the surge protection device',
             phase: 'Phase of a single-phase device in a three-phase board',
             width: 'DIN modules. Breakers, RCDs, switches and SPDs take one per pole unless set. Others depend on the maker.'
         }[name]
@@ -1080,7 +1080,8 @@ const agentCommands = (() => {
             devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, code: codes.get(device.id), title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
             lines: board.lines.map(line => {
                 const {cables, length} = survey.lines.get(line.id);
-                return {id: line.id, number: line.number, name: line.name, device: line.device, laying: line.laying ?? null,
+                const backup = line.device ? boardModel.sourcesOf(board, line.device).map(({id}) => id) : [];
+                return {id: line.id, number: line.number, name: line.name, device: line.device, laying: line.laying ?? null, ...(backup.length && {backup}),
                     cables: cables.map(({id, type, length, inherited}) => ({id, type, length_with_lifting_m: round(length), ...(inherited && {through_box: true})})),
                     length_with_lifting_m: metres(cables), length_with_reserve_m: round(wiringLayers.withReserve(length))};
             })
@@ -1089,7 +1090,7 @@ const agentCommands = (() => {
 
     define('get_boards', {
         kind: 'read',
-        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, used DIN modules ("missing" = do not fit at all, "unplaced" = do not fit on the rails in this order). Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
+        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, "backup" = generators and inverters that can feed the line without the grid, used DIN modules ("missing" = do not fit at all, "unplaced" = do not fit on the rails in this order). Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
         run(args, bridge) {
             manager_lining.project_update_length();
             const survey = boardModel.survey();
@@ -1152,8 +1153,9 @@ const agentCommands = (() => {
             devices: list(object({
                 id: text('Device to change. Omit to add one.'),
                 key: text('Any name for a new device, so that later entries of this call can use it in "from".'),
-                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection (a combined one also has "curve" for its breaker and "leakage" for its RCD), spd = surge protection, switch = load switch, other = describe it in "name".'},
+                kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection (a combined one also has "curve" for its breaker and "leakage" for its RCD), spd = surge protection, switch = load switch, changeover = change-over switch between two supplies ("from" = position I, "reserve" = position II), generator and inverter = sources beside the board that take no modules; an inverter may have "from", its mains input, a generator may not, other = describe it in "name".'},
                 from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board.')),
+                reserve: nullable(text('Only for a changeover: ID or key of the device at its second input, e.g. a generator, or the breaker behind it.')),
                 name: nullable({type: 'string', description: 'Designation, e.g. "QF1"'}), note: nullable({type: 'string', description: 'Maker, model, anything else'}),
                 ...DEVICE_FIELDS
             }), 'Devices to add or change'),
@@ -1165,7 +1167,7 @@ const agentCommands = (() => {
             const keys = new Map();
             const ids = devices.map(({key, ...values}) => {
                 if (!values.id && !values.kind) throw new Error('A new device needs "kind".');
-                if (keys.has(values.from)) values.from = keys.get(values.from);
+                for (const field of ['from', 'reserve']) if (keys.has(values[field])) values[field] = keys.get(values[field]);
                 const {id} = boardModel.setDevice(board, values);
                 if (key) keys.set(key, id);
                 return id;

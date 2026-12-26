@@ -139,3 +139,15 @@ test('a long list goes on over sheets, and an empty board has none', () => {
   assert(sheets.length > 1);
   assert.deepEqual(sheets.flatMap(({ svg }) => texts(svg).filter(text => /^Л\d+$/.test(text))), board.lines.map(({ number }) => 'Л' + number));
 });
+
+test('the list warns of lines that a generator or an inverter keeps alive', () => {
+  const inlet = add('switch', null, { poles: '2' }), inverter = add('inverter', inlet);
+  line(add('breaker', inverter, { poles: '1' }), 'Котёл');
+  const heavy = add('breaker', inlet, { poles: '1' });
+  line(heavy, 'Плита');
+  const found = texts(page('Перечень линий')[0].svg);
+  assert(found.includes('Есть резервное питание: инвертор UZ1. Без сети под напряжением могут быть: Л1.'), found.join('; '));
+  assert(!found.some(text => text.startsWith('Отключить')), 'QS1 does not switch off what the inverter feeds');
+  assert.deepEqual(found.slice(found.indexOf('Л2')).includes('UZ1'), false);
+  assert(!stickers(page('Наклейки')[0].svg).some(({ texts }) => texts.some(({ text }) => text === 'UZ1')), 'an inverter stands beside the board');
+});

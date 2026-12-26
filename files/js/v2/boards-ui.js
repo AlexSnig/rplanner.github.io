@@ -174,8 +174,8 @@ const boardsUi = (() => {
                 indent(el('div', {className: 'boards_device'},
                     button('device:' + id, boards.title(device), () => { selected = selected === id ? null : id; schedule(); }, {className: 'boards_title', ariaExpanded: String(selected === id)}),
                     device.name ? '' : el('span', {className: 'boards_code', textContent: codes.get(id)}),
-                    el('span', {className: 'boards_ratings', textContent: boards.ratings(device)}),
-                    el('span', {className: 'boards_width', textContent: width ? String(width).replace('.', ',') + ' мод.' : 'ширина?'}),
+                    el('span', {className: 'boards_ratings', textContent: [boards.ratings(device), device.reserve && 'II от ' + codes.get(device.reserve)].filter(Boolean).join(' · ')}),
+                    el('span', {className: 'boards_width', textContent: boards.isSource(device) ? 'вне щита' : width ? String(width).replace('.', ',') + ' мод.' : 'ширина?'}),
                     button('up:' + id, '↑', () => commit(() => boards.moveDevice(id, -1)), {disabled: siblings[0] === device, ariaLabel: 'Выше'}),
                     button('down:' + id, '↓', () => commit(() => boards.moveDevice(id, 1)), {disabled: siblings.at(-1) === device, ariaLabel: 'Ниже'}),
                     device.kind === 'spd' ? el('span', {className: 'boards_add'}) : adder(board, id, '＋ Добавить'))),
@@ -194,10 +194,12 @@ const boardsUi = (() => {
         const isFeeder = boards.below(board, id).size || board.lines.some(line => line.device === id);
         const options = kinds().filter(([kind]) => kind !== 'spd' || !isFeeder);
         const feeders = board.devices.filter(other => other !== device && other.kind !== 'spd' && !boards.below(board, id).has(other.id));
+        const feederChoice = (key, first, value) => choice(key, [['', first], ...feeders.map(other => [other.id, [boards.label(other), boards.ratings(other)].filter(Boolean).join(' ')])], value, id => set({[key]: id}));
         return el('div', {className: 'boards_editor'},
             labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? options : [[device.kind, device.kind], ...options], device.kind, kind => set({kind}))),
-            labelled('Питание от', choice('from', [['', 'Ввод щита'], ...feeders.map(other => [other.id, [boards.label(other), boards.ratings(other)].filter(Boolean).join(' ')])], device.from, from => set({from}))),
-            ...[...fields, 'width'].map(field => {
+            device.kind !== 'generator' && labelled(device.kind === 'changeover' ? 'Ввод I от' : 'Питание от', feederChoice('from', 'Ввод щита', device.from)),
+            device.kind === 'changeover' && labelled('Ввод II от', feederChoice('reserve', 'Не выбран', device.reserve)),
+            ...[...fields, ...boards.isSource(device) ? [] : ['width']].map(field => {
                 const {title, values, flag, max} = boards.FIELDS[field];
                 if (flag) return labelled(title, el('input', {type: 'checkbox', key: field, checked: Boolean(device[field]), onchange: event => set({[field]: event.target.checked})}));
                 if (values) return labelled(title, choice(field, [['', '—'], ...Object.entries(values)], device[field], value => set({[field]: value})));

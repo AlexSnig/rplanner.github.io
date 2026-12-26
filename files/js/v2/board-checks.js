@@ -159,6 +159,29 @@ const boardChecks = (() => {
                     }
                 }
 
+                // ---- on every other supply ----
+                // What stands before a change-over switch or an inverter does nothing while another source feeds the line.
+                const isFine = devices => devices.some(device => hasRcd(device) && device.leakage <= 30), told = new Set();
+                for (const route of model.routes(board, line.device).slice(1)) {
+                    const source = route.at(-1), from = `при питании от ${model.isSource(source) ? `«${model.label(source)}»` : 'второго ввода'}`;
+                    const other = route.find(hasBreaker);
+                    const once = (level, rule, clause, text) => {
+                        if (!told.has(rule)) say(level, rule, clause, `${from}: ${text}`);
+                        told.add(rule);
+                    };
+                    if (breaker && !other) {
+                        once('must', 'backup_no_breaker', 'п. 8.4, HD 60364-5-551 п. 551.4.1', 'между источником и линией нет автомата, который защищает её от сверхтока.');
+                    } else if (other !== breaker && other?.current) {
+                        for (const loaded of [2, 3]) {
+                            const mm2 = thinnest(wires.filter(wire => MM2.includes(wire.mm2) && (phases(wire) === 3 ? 3 : 2) === loaded));
+                            if (mm2 < Infinity) overload((level, rule, clause, text) => once(level, 'backup_' + rule, clause, text), other, line.laying, loaded, mm2);
+                        }
+                    }
+                    if ((has('socket') || wet) && isFine(chain) && !isFine(route)) {
+                        once('must', 'backup_rcd', 'п. 7.24, HD 60364-5-551 п. 551.4.2', 'между источником и линией нет УЗО до 30 мА, а то, что стоит на вводе от сети, тогда не действует.');
+                    }
+                }
+
                 // ---- residual current ----
                 if ((has('socket') || wet) && !rcds.some(({leakage}) => leakage <= 30)) {
                     const clause = [has('socket') && 'п. 7.24', wet && 'п. 7.25, ДСТУ HD 60364-7-701'].filter(Boolean).join(', ');
@@ -191,6 +214,19 @@ const boardChecks = (() => {
                 if (hasRcd(device)) {
                     const upper = before.find(hasRcd);
                     if (upper) below.set(upper, [...below.get(upper) || [], device]);
+                }
+                if (device.kind === 'changeover') {
+                    if (!device.reserve) say('unknown', 'no_second_supply', null, `${nameOf(device)}: не выбран второй ввод.`);
+                    else if (!model.sourcesOf(board, device.reserve).length) say('unknown', 'same_supply', null, `${nameOf(device)}: на втором вводе нет ни генератора, ни инвертора. Если это не второй ввод от сети, добавьте источник в щит.`);
+                    if (!device.transfer) say('unknown', 'transfer', 'п. 14.6', `${nameOf(device)}: укажите, ручной он (I-0-II) или АВР. Источники не должны включаться параллельно, а сам переключатель должен отвечать ДСТУ EN 60947-6-1.`);
+                    if (!device.poles) say('unknown', 'no_poles', 'HD 60364-5-551 п. 551.6.2', `${nameOf(device)}: укажите полюса, чтобы проверить, отключается ли N.`);
+                    else if (['1', '3'].includes(device.poles)) say('unknown', 'backup_neutral', 'HD 60364-5-551 п. 551.6.2', `${nameOf(device)}: N не переключается. В сети TN-S проверьте, что второй путь между N и PE не заставит УЗО срабатывать без причины.`);
+                }
+                if (model.isSource(device)) {
+                    // Some switch or line has to depend on it.
+                    const used = model.below(board, device.id);
+                    if (!used.size && !board.lines.some(line => line.device === device.id)) say('unknown', 'unused_source', null, `${nameOf(device)} ничего не питает. Выберите его как второй ввод переключателя.`);
+                    else say('unknown', 'backup_earth', 'HD 60364-5-551 п. 551.4.3.2', `${nameOf(device)}: без сети защита не должна зависеть от заземления сети. Проверьте, что у установки есть своё заземление.`);
                 }
                 if (isAfdd(device) && !hasBreaker(device)) {
                     const breaker = before.find(hasBreaker);

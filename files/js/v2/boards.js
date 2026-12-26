@@ -7,6 +7,8 @@
 //          pitch = width of a module in mm, label_height = height of its stickers in mm
 //   device {id, kind, from, name, note, width, …fields of its kind}
 //          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
+//          A change-over switch also has reserve = ID of the device at its second input. A generator and an inverter are sources:
+//          they stand beside the board and take no modules. An inverter may be fed from the board, a generator is not.
 //   line   {id, number, name, device, laying, cables}
 //          laying = how its cables are laid, a key of LAYING; it decides how much current they stand.
 //          cables = IDs from cables_socket. IDs of deleted cables may stay here and are ignored.
@@ -22,6 +24,7 @@ const boards = (() => {
         selective: {title: 'Селективное (S)', flag: true},
         spd_type: {title: 'Тип УЗИП', values: {'1': '1', '1+2': '1+2', '2': '2', '3': '3'}},
         phase: {title: 'Фаза', values: {L1: 'L1', L2: 'L2', L3: 'L3'}},
+        transfer: {title: 'Переключение', values: {manual: 'I-0-II', auto: 'АВР'}},
         width: {title: 'Ширина, мод.', max: 100}
     };
     // "wide" kinds take one module per pole. The width of the others differs between makers, so it is never guessed.
@@ -36,6 +39,9 @@ const boards = (() => {
         switch: {title: 'Выключатель нагрузки', fields: ['poles', 'current', 'phase'], wide: true},
         contactor: {title: 'Контактор', fields: ['poles', 'current', 'phase']},
         meter: {title: 'Счётчик', fields: ['poles', 'current']},
+        changeover: {title: 'Переключатель вводов', fields: ['poles', 'current', 'transfer', 'phase']},
+        generator: {title: 'Генератор', fields: ['poles', 'current'], source: true},
+        inverter: {title: 'Инвертор', fields: ['poles', 'current', 'phase'], source: true},
         other: {title: 'Другой аппарат', fields: ['poles', 'current', 'phase']}
     };
     // Reference methods of IEC 60364-5-52, table B.52.1, for a cable with several cores: items 60, 42 and 40, 40, 57 and 20, 2.
@@ -43,8 +49,8 @@ const boards = (() => {
     const LAYING = {B2: 'В трубе, гофре или узкой пустоте', B1: 'Без трубы в пустоте от 5 диаметров кабеля', C: 'В штукатурке или по стене', A2: 'В утеплённой стене'};
     // Letters of ГОСТ 2.710-81. It has none for residual current and arc fault devices: QD and QFD are customary, Q stands for any
     // switchgear of a power circuit, A for any device.
-    const CODES = {breaker: 'QF', rcd: 'QD', rcbo: 'QFD', afdd: 'Q', spd: 'FV', voltage_relay: 'KV', switch: 'QS', contactor: 'KM', meter: 'PI', other: 'A'};
-    const COMMON = ['kind', 'from', 'name', 'note', 'width'];
+    const CODES = {breaker: 'QF', rcd: 'QD', rcbo: 'QFD', afdd: 'Q', spd: 'FV', voltage_relay: 'KV', switch: 'QS', contactor: 'KM', meter: 'PI', changeover: 'QS', generator: 'G', inverter: 'UZ', other: 'A'};
+    const COMMON = ['kind', 'from', 'reserve', 'name', 'note', 'width'];
     const BOXES = ['electric_box', 'electric_box_wall'];
     const SYMBOLS = ['electric_shield', 'electric_shield_internal', 'electric_shield_old'];
 
@@ -53,6 +59,7 @@ const boards = (() => {
 
     const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
     const kindOf = device => KINDS[device.kind] || KINDS.other;
+    const isSource = device => Boolean(kindOf(device).source);
     const isPower = type => /^wire_[235]_/.test(type);
     const newId = () => '_' + Math.random().toString(36).slice(2, 10);
     const round = value => Math.round(value * 100) / 100;
@@ -76,8 +83,11 @@ const boards = (() => {
                     try { put(device, {[field]: checked(field, device[field])}); } catch { delete device[field]; }
                 }
                 const feeder = board.devices.find(({id}) => id === device.from);
-                device.from = feeder && feeder.kind !== 'spd' ? feeder.id : null;
+                device.from = feeder && feeder.kind !== 'spd' && device.kind !== 'generator' ? feeder.id : null;
+                const second = board.devices.find(({id}) => id === device.reserve);
+                if (device.kind !== 'changeover' || !second || second.kind === 'spd') delete device.reserve;
             }
+            for (const device of board.devices) if (below(board, device.id).has(device.id)) delete device.reserve;
             for (const device of board.devices) if (below(board, device.id).has(device.id)) device.from = null;
             for (const line of board.lines) {
                 line.name = String(line.name ?? '');
@@ -118,12 +128,12 @@ const boards = (() => {
         }
     };
 
-    // IDs of everything fed through a device. Contains the device itself only when the links form a loop.
+    // IDs of everything fed through a device, also as the second supply. Contains the device itself only when the links form a loop.
     function below(board, id) {
         const found = new Set(), queue = [id];
         for (const next of queue) {
             for (const device of board.devices) {
-                if (device.from !== next || found.has(device.id)) continue;
+                if ((device.from !== next && device.reserve !== next) || found.has(device.id)) continue;
                 found.add(device.id);
                 queue.push(device.id);
             }
@@ -141,19 +151,30 @@ const boards = (() => {
         return false;
     }
 
-    // Devices between a line and the supply, the nearest first. Goes on through the boards that feed this one.
-    function upstream(board, deviceId) {
-        const found = [], seen = new Set();
-        while (board && !seen.has(board.id)) {
-            seen.add(board.id);
-            const next = id => board.devices.find(device => device.id === id);
-            for (let device = next(deviceId); device; device = next(device.from)) found.push(device);
-            const source = findLine(board.fed_by);
-            board = source?.board;
-            deviceId = source?.line.device;
-        }
+    // Every way the supply can come to a device: lists of devices, the nearest first. The first list is the normal supply: change-over
+    // switches in position I and the grid behind an inverter. Goes on through the boards that feed this one.
+    function routes(board, deviceId) {
+        const found = [];
+        (function walk(board, id, path, passed) {
+            const device = board.devices.find(device => device.id === id);
+            if (!device) {
+                const feeder = findLine(board.fed_by);
+                if (feeder && !passed.includes(feeder.board)) walk(feeder.board, feeder.line.device, path, [...passed, feeder.board]);
+                else found.push(path);
+                return;
+            }
+            const next = [...path, device];
+            if (device.from || !isSource(device)) walk(board, device.from, next, passed);
+            if (isSource(device)) found.push(next); // a generator, or an inverter on its battery
+            if (device.reserve) walk(board, device.reserve, next, passed);
+        })(board, deviceId, [], [board]);
         return found;
     }
+
+    const upstream = (board, deviceId) => routes(board, deviceId)[0];
+
+    // Generators and inverters that can feed what stands behind a device, whichever way the switches are turned.
+    const sourcesOf = (board, deviceId) => [...new Set(routes(board, deviceId).flat().filter(isSource))];
 
     function nextNumber(board) {
         const taken = board.lines.map(({number}) => Number(number) || 0), next = Math.max(0, ...taken) + 1;
@@ -248,8 +269,8 @@ const boards = (() => {
         const next = {};
         for (const [key, value] of Object.entries(given)) {
             if (key === 'name' || key === 'note') next[key] = String(value ?? '').trim();
-            else if (own.includes(key) || key === 'width') next[key] = checked(key, value);
-            else if (!COMMON.includes(key) && value !== null) throw new Error(`"${key}" does not apply to ${kind}. It has: ${own.join(', ')}, width.`);
+            else if (own.includes(key) || (key === 'width' && !KINDS[kind]?.source)) next[key] = checked(key, value);
+            else if ((key === 'width' || !COMMON.includes(key)) && value !== null) throw new Error(`"${key}" does not apply to ${kind}. It has: ${own.join(', ')}${KINDS[kind]?.source ? '' : ', width'}.`);
         }
         const from = 'from' in given ? given.from || null : old?.from ?? null;
         if (from) {
@@ -258,14 +279,25 @@ const boards = (() => {
             if (feeder.kind === 'spd') throw new Error('Nothing can be fed from a surge protection device: it is a branch of its own.');
             if (id && (from === id || below(board, id).has(from))) throw new Error('A device cannot be fed from itself or from what it feeds.');
         }
+        if (from && kind === 'generator') throw new Error('A generator is a supply of its own, so it has no "from". Give its ID as "reserve" of a change-over switch.');
+        const reserve = kind !== 'changeover' ? null : 'reserve' in given ? given.reserve || null : old?.reserve ?? null;
+        if (given.reserve && kind !== 'changeover') throw new Error('Only a change-over switch (changeover) has a second supply, "reserve".');
+        if (reserve) {
+            const second = board.devices.find(device => device.id === reserve);
+            if (!second) throw new Error(`No device "${reserve}" in the board "${boardId}" for the second supply.`);
+            if (second.kind === 'spd') throw new Error('Nothing can be fed from a surge protection device: it is a branch of its own.');
+            if (reserve === from) throw new Error('Both supplies of a change-over switch come from the same device.');
+            if (id && (reserve === id || below(board, id).has(reserve))) throw new Error('A device cannot be fed from itself or from what it feeds.');
+        }
         if (kind === 'spd' && old && (below(board, id).size || board.lines.some(line => line.device === id))) {
             throw new Error('This device feeds others, so it cannot become a surge protection device.');
         }
         const device = old || {id: newId()};
         // A device of another kind keeps only what both kinds have.
-        if (old && old.kind !== kind) for (const field of Object.keys(FIELDS)) if (field !== 'width' && !own.includes(field)) delete device[field];
+        if (old && old.kind !== kind) for (const field of Object.keys(FIELDS)) if (field === 'width' ? KINDS[kind]?.source : !own.includes(field)) delete device[field];
         device.kind = kind;
         device.from = from;
+        put(device, {reserve});
         put(device, next);
         if (!old) board.devices.push(device);
         changed();
@@ -343,7 +375,12 @@ const boards = (() => {
         if (state.has(id)) {
             state.delete(id);
         } else if (device) {
-            for (const other of device.board.devices) if (other.from === id) other.from = device.device.from;
+            const {from} = device.device;
+            for (const other of device.board.devices) {
+                if (other.from === id) other.from = from;
+                // Behind a source stood another supply, so its neighbour does not take its place.
+                if (other.reserve === id) put(other, {reserve: isSource(device.device) || from === other.from ? null : from});
+            }
             for (const other of device.board.lines) if (other.device === id) other.device = null;
             device.board.devices = device.board.devices.filter(other => other !== device.device);
         } else if (line) {
@@ -432,6 +469,7 @@ const boards = (() => {
         const capacity = i => i < known ? Math.min(inRow, board.places - i * inRow) : inRow;
         const rows = [{used: 0, devices: []}];
         for (const {device, lines} of tree(board)) {
+            if (isSource(device)) continue;
             const width = leastWidth(device);
             while (rows.at(-1).used + width > capacity(rows.length - 1) && (rows.at(-1).used || (width <= inRow && rows.length < known))) rows.push({used: 0, devices: []});
             const row = rows.at(-1);
@@ -445,10 +483,10 @@ const boards = (() => {
     // "missing" = modules that surely do not fit. "unplaced" = those left over when the rails are filled in the order of the board.
     function modules(board) {
         const sum = widths => widths.reduce((sum, width) => sum + width, 0);
-        const widths = board.devices.map(widthOf), used = sum(widths);
+        const own = board.devices.filter(device => !isSource(device)), widths = own.map(widthOf), used = sum(widths);
         return {
             used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null,
-            missing: board.places ? Math.max(0, sum(board.devices.map(leastWidth)) - board.places) : 0,
+            missing: board.places ? Math.max(0, sum(own.map(leastWidth)) - board.places) : 0,
             // Without "per_row" the length of the rails of a big enclosure is only a guess.
             unplaced: board.per_row || board.places <= 12 ? sum(pack(board).filter(({extra}) => extra).map(({used, places}) => used - (places || 0))) : 0
         };
@@ -480,7 +518,7 @@ const boards = (() => {
         return [
             has('current') ? has('curve') ? device.curve + device.current : device.current + ' А' : has('curve') && 'хар. ' + device.curve,
             has('poles') && FIELDS.poles.values[device.poles], has('leakage') && device.leakage + ' мА',
-            has('rcd_type') && 'тип ' + device.rcd_type, has('selective') && 'S', has('spd_type') && 'тип ' + device.spd_type, has('phase')
+            has('rcd_type') && 'тип ' + device.rcd_type, has('selective') && 'S', has('spd_type') && 'тип ' + device.spd_type, has('transfer') && FIELDS.transfer.values[device.transfer], has('phase')
         ].filter(Boolean).join(' · ');
     }
 
@@ -499,7 +537,7 @@ const boards = (() => {
         const inlet = source ? `${source.board.name} ${lineTitle(source.line)}` : 'Ввод';
         return [
             ...tree(board).map(({device}, i) => ['Аппараты', i + 1, label(device), ratings(device),
-                device.from ? nameOf(device.from) : inlet, String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
+                [device.from ? nameOf(device.from) : device.kind === 'generator' ? '' : inlet, device.reserve && 'II: ' + nameOf(device.reserve)].filter(Boolean).join('; '), String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
             ...board.lines.flatMap(line => {
                 const {types} = lines.get(line.id);
                 const start = ['Линии', line.number, line.name, LAYING[line.laying] || '', nameOf(line.device), ''];
@@ -510,7 +548,7 @@ const boards = (() => {
     }
 
     return {
-        FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, upstream, feeds, tree,
+        FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
         setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
