@@ -134,7 +134,7 @@ test('places that make no sense do not come in from a file', () => {
   Object.assign(file.boards[board.id], { places: 1e9, per_row: '12' });
   boards.load(file);
   assert.deepEqual(['places' in boards.get(board.id), 'per_row' in boards.get(board.id)], [false, false]);
-  for (const per_row of [0.5, -1, 49]) assert.throws(() => boards.setBoard({ id: board.id, per_row }), /whole number up to 48/);
+  for (const per_row of [0.5, -1, 49]) assert.throws(() => boards.setBoard({ id: board.id, per_row }), /whole number from 1 to 48/);
 });
 
 test('no rating of a device gets lost, neither on the diagram nor on a narrow rail', () => {

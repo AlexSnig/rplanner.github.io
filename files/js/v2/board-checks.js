@@ -74,20 +74,6 @@ const boardChecks = (() => {
         return new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cable.vertexes.map(consumer).filter(Boolean)]));
     }
 
-    // Devices between a line and the supply, the nearest first. Goes on through the boards that feed this one.
-    function upstream(board, deviceId) {
-        const found = [], seen = new Set();
-        while (board && !seen.has(board.id)) {
-            seen.add(board.id);
-            const next = id => board.devices.find(device => device.id === id);
-            for (let device = next(deviceId); device; device = next(device.from)) found.push(device);
-            const source = model.findLine(board.fed_by);
-            board = source?.board;
-            deviceId = source?.line.device;
-        }
-        return found;
-    }
-
     // A board and all boards that feed it.
     function aboveOf(board) {
         const found = new Set();
@@ -132,7 +118,7 @@ const boardChecks = (() => {
                 const has = kind => to.some(point => point.kind === kind);
                 const light = to.some(isLight), wet = to.some(({wet}) => wet);
                 const wetSocket = to.some(({kind, wet}) => kind === 'socket' && wet), wetLight = to.some(point => isLight(point) && point.wet);
-                const chain = line.device ? upstream(board, line.device) : [];
+                const chain = line.device ? model.upstream(board, line.device) : [];
                 const breaker = chain.find(hasBreaker), rcds = chain.filter(hasRcd), afdd = chain.some(isAfdd);
                 // Five cores behind a single-phase breaker are one phase with several switched cores.
                 const phases = ({cores}) => cores === 5 && !['1', '1N', '2'].includes(breaker?.poles) ? 3 : 1;
@@ -200,7 +186,7 @@ const boardChecks = (() => {
             if (noAfdd.length) report('advice', 'afdd', 'п. 7.26', board, `${listed(noAfdd)}: нет УЗДП. Для новых жилых домов его рекомендуют, для гостиниц и общежитий оно обязательно. Хватит одного общего в щите. На линии пожарной защиты его ставить нельзя (п. Д.3.5).`);
 
             for (const device of board.devices) {
-                const before = upstream(board, device.id).slice(1);
+                const before = model.upstream(board, device.id).slice(1);
                 const say = (level, rule, clause, text) => report(level, rule, clause, board, text, {device: device.id});
                 if (hasRcd(device)) {
                     const upper = before.find(hasRcd);

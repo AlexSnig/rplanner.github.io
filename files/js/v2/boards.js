@@ -1,9 +1,10 @@
 // Contents of electrical boards: the devices, what feeds what, and the lines with their cables.
 // The browser and Node.js both load this file. boards-ui.js shows the data, agent-commands.js gives it to agents.
 //
-//   board  {id, name, item, fed_by, places, per_row, devices, lines}
+//   board  {id, name, item, fed_by, places, per_row, pitch, label_height, devices, lines}
 //          item = ID of the symbol on the plan or null, fed_by = ID of a line of another board or null,
-//          places = DIN modules that fit into the enclosure, per_row = how many of them one rail takes
+//          places = DIN modules that fit into the enclosure, per_row = how many of them one rail takes,
+//          pitch = width of a module in mm, label_height = height of its stickers in mm
 //   device {id, kind, from, name, note, width, …fields of its kind}
 //          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
 //   line   {id, number, name, device, laying, cables}
@@ -67,8 +68,8 @@ const boards = (() => {
         for (const source of isRecord(document?.boards) ? Object.values(document.boards) : []) {
             if (!isRecord(source) || !source.id) continue;
             const board = {...source, id: String(source.id), name: String(source.name ?? ''), devices: records(source.devices), lines: records(source.lines)};
-            for (const field of ['places', 'per_row']) {
-                try { put(board, {[field]: wholePlaces(field, board[field])}); } catch { delete board[field]; }
+            for (const field of Object.keys(LIMITS)) {
+                try { put(board, {[field]: limited(field, board[field])}); } catch { delete board[field]; }
             }
             for (const device of board.devices) {
                 for (const field of Object.keys(FIELDS).filter(field => field in device)) {
@@ -140,6 +141,20 @@ const boards = (() => {
         return false;
     }
 
+    // Devices between a line and the supply, the nearest first. Goes on through the boards that feed this one.
+    function upstream(board, deviceId) {
+        const found = [], seen = new Set();
+        while (board && !seen.has(board.id)) {
+            seen.add(board.id);
+            const next = id => board.devices.find(device => device.id === id);
+            for (let device = next(deviceId); device; device = next(device.from)) found.push(device);
+            const source = findLine(board.fed_by);
+            board = source?.board;
+            deviceId = source?.line.device;
+        }
+        return found;
+    }
+
     function nextNumber(board) {
         const taken = board.lines.map(({number}) => Number(number) || 0), next = Math.max(0, ...taken) + 1;
         return next < 10000 ? next : taken.findIndex((number, i) => !taken.includes(i + 1)) + 1;
@@ -181,17 +196,23 @@ const boards = (() => {
         }
     }
 
-    function wholePlaces(field, value) {
-        const max = field === 'places' ? 1000 : 48;
-        if (value && !(Number.isInteger(value) && value > 0 && value <= max)) throw new Error(`"${field}" must be a whole number up to ${max}.`);
-        return value || null;
+    // Numbers of a board: [least, greatest, whole].
+    const LIMITS = {places: [1, 1000, true], per_row: [1, 48, true], pitch: [17, 18.5], label_height: [8, 45]};
+
+    function limited(field, value) {
+        const [min, max, whole] = LIMITS[field];
+        if (value === null || value === undefined || value === '') return null;
+        if (!(typeof value === 'number' && value >= min && value <= max && (!whole || Number.isInteger(value)))) {
+            throw new Error(`"${field}" must be a ${whole ? 'whole ' : ''}number from ${min} to ${max}.`);
+        }
+        return value;
     }
 
     function setBoard({id, ...given}) {
         const board = id ? getBoard(id) : {id: newId(), name: '', item: null, fed_by: null, devices: [], lines: []};
         const next = {};
         if ('name' in given) next.name = String(given.name ?? '').trim();
-        for (const field of ['places', 'per_row']) if (field in given) next[field] = wholePlaces(field, given[field]);
+        for (const field of Object.keys(LIMITS)) if (field in given) next[field] = limited(field, given[field]);
         if ('item' in given) {
             next.item = given.item || null;
             const other = next.item && all().find(other => other.id !== board.id && other.item === next.item);
@@ -205,7 +226,7 @@ const boards = (() => {
         }
         if (!id && !next.name) next.name = freeName();
         for (const key of Object.keys(next)) {
-            if (key === 'places' || key === 'per_row') put(board, {[key]: next[key]});
+            if (key in LIMITS) put(board, {[key]: next[key]});
             else board[key] = next[key];
         }
         state.set(board.id, board);
@@ -398,6 +419,10 @@ const boards = (() => {
     // The least a device can take when its width is unknown: a module per phase for kinds that take one per pole.
     const leastWidth = device => widthOf(device) || (kindOf(device).wide && parseInt(device.poles)) || 1;
 
+    // Modules of different makers are 17.5 to 18 mm wide. A sticker that is a little narrower than its device does no harm.
+    const pitchOf = board => board.pitch || 17.5;
+    const labelHeightOf = board => board.label_height || 20;
+
     const perRow = board => board.per_row || Math.min(board.places || 12, 12);
 
     // Puts the devices on rails in the order of the tree. A device is never split between two rails.
@@ -485,8 +510,8 @@ const boards = (() => {
     }
 
     return {
-        FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, upstream, feeds, tree,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();
