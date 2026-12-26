@@ -129,7 +129,7 @@ test('protection in a board above is named with its board', () => {
   const garage = boards.setBoard({ name: 'ЩГ', fed_by: feeder });
   const socket = boards.setDevice(garage.id, { kind: 'switch', poles: '2' }).id;
   boards.setLine(garage.id, { device: socket, name: 'Розетка' });
-  assert(texts(draw(garage).at(-1).svg).includes('ЩО-1: QF1 C32'));
+  assert(texts(draw(garage).find(({ title }) => title === 'Перелік ліній').svg).includes('ЩО-1: QF1 C32'));
 });
 
 test('a long list goes on over sheets, and an empty board has none', () => {
@@ -150,4 +150,18 @@ test('the list warns of lines that a generator or an inverter keeps alive', () =
   assert(!found.some(text => text.startsWith('Вимкнути')), 'QS1 does not switch off what the inverter feeds');
   assert.deepEqual(found.slice(found.indexOf('Л2')).includes('UZ1'), false);
   assert(!stickers(page('Наліпки')[0].svg).some(({ texts }) => texts.some(({ text }) => text === 'UZ1')), 'an inverter stands beside the board');
+});
+
+test('every cable that leaves the board gets two equal tags', () => {
+  boards.setBoard({ id: board.id, item: 'panel' });
+  const breaker = add('breaker', null, { poles: '1', current: 16, curve: 'C' }), kitchen = line(breaker, 'Розетки кухні, робоча поверхня'), hall = line(breaker, 'Світло');
+  for (const id of ['a', 'b', 'c']) boards.assign(id, kitchen);
+  const cable = (id, ends) => ({ id, type: 'wire_3_25', title: 'Кабель с сечением 3 x 2.5', length: 5, ends });
+  const survey = boards.survey({ cables: [cable('a', ['panel', 'x']), cable('b', ['panel', 'y']), cable('c', ['x', 'z'])], boxes: new Set() }); // "c" goes on from another place
+  const [tags, ...rest] = labels.sheets(board, { survey }).filter(({ title }) => title === 'Бирки кабелів');
+  const found = texts(tags.svg);
+  assert.equal(rest.length, 0);
+  assert.deepEqual(found.filter(text => text.startsWith('ЩО-1 · ')), ['ЩО-1 · Л1.1', 'ЩО-1 · Л1.1', 'ЩО-1 · Л1.2', 'ЩО-1 · Л1.2', 'ЩО-1 · Л2', 'ЩО-1 · Л2']);
+  assert.equal(found.filter(text => text === '3×2,5 мм²').length, 4, 'nothing is known of the cable that is not drawn');
+  assert.deepEqual([boards.findLine(hall).line.name, found.filter(text => text === 'Світло').length], ['Світло', 2]);
 });

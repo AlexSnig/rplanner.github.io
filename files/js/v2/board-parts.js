@@ -1,13 +1,14 @@
-// What to buy for a board: devices with their Hager articles, comb busbars, N and PE bars and blanks for the free places.
+// What to buy for a board and its lines: devices with their Hager articles, comb busbars, N and PE bars, blanks, WAGO connectors for the boxes.
 // The browser and Node.js both load this file. boards-ui.js shows the sheets and saves them as a PDF of their own, agent-commands.js gives them to agents.
 //
-//   parts(board, {survey}) returns {devices, combs, bars, blanks, warnings}
+//   parts(board, {survey}) returns {devices, combs, bars, blanks, connectors, warnings}
 //   sheets(board, {survey, date}) returns [{title, svg}] like board-diagram.js
 //
 // Articles, poles, currents and widths were read in the Ukrainian catalogue, https://hager.com/ua/catalog, on 26.12.2026. An article is
 // given only for an exact match. Do not add one that you have not seen there.
 const boardParts = (() => {
     const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
+    const checks = typeof boardChecks === 'undefined' ? require('./board-checks.js') : boardChecks;
     const diagram = typeof boardDiagram === 'undefined' ? require('./board-diagram.js') : boardDiagram;
     const {say} = typeof printLanguage === 'undefined' ? require('./print-language.js') : printLanguage;
     const {MARGIN, TOP, INNER, SPACE, LEADING, RED, block, box, table, finish} = diagram.parts;
@@ -130,15 +131,16 @@ const boardParts = (() => {
     const hasNeutral = ({kind, poles}) => poles ? ['1N', '2', '3N', '4'].includes(poles) : ['rcd', 'rcbo'].includes(kind);
     const isRcd = device => hasNeutral(device) && (device.kind === 'rcd' || Number(device.leakage) > 0);
 
-    // The fewest and then the smallest bars. Two bars are joined by a wire that takes a hole in each.
-    function barsFor(needed) {
+    // The fewest and then the smallest pieces for so many wires, big ones first. Two pieces are joined by a wire that takes a place in each.
+    function fit(needed, sizes) {
+        const sum = list => list.reduce((sum, own) => sum + own, 0);
+        const sets = (count, most) => count ? sizes.filter(size => size <= most).flatMap(size => sets(count - 1, size).map(rest => [size, ...rest])) : [[]];
         for (let count = 1; ; count++) {
-            for (let big = 0; big <= count; big++) {
-                const holes = [...Array(big).fill(HOLES[1]), ...Array(count - big).fill(HOLES[0])];
-                if (holes.reduce((sum, own) => sum + own, 0) - 2 * (count - 1) >= needed) return holes;
-            }
+            const found = sets(count, Infinity).filter(set => sum(set) - 2 * (count - 1) >= needed).sort((a, b) => sum(a) - sum(b));
+            if (found.length) return found[0];
         }
     }
+    const barsFor = needed => fit(needed, HOLES);
 
     // One conductor in a hole. Behind an RCD the neutrals stay apart from all others, so each RCD with several of them has its own bar.
     // A line of a device that switches the neutral, such as a 1P+N one, is connected to the device itself.
@@ -146,11 +148,6 @@ const boardParts = (() => {
         const found = new Map([[null, []]]);
         const put = (owner, what, count = 1) => found.set(owner, [...found.get(owner) || [], ...Array(count).fill(what)]);
         const groupOf = route => route.find(isRcd)?.id ?? null;
-        // Cables that begin at the board. A line that is not drawn yet will have one.
-        const cablesOf = line => {
-            const {cables} = survey.lines.get(line.id), own = cables.filter(({type, ends}) => /^wire_[235]_/.test(type) && board.item && ends?.includes(board.item));
-            return own.length ? own : [cables.find(({type}) => /^wire_[235]_/.test(type)) || {type: 'wire_3_'}];
-        };
         const inlets = board.devices.filter(({from, kind}) => !from && kind !== 'spd');
         for (const device of board.devices) {
             if (model.isSource(device) || !hasNeutral(device) || device === inlets[0]) continue;
@@ -158,13 +155,58 @@ const boardParts = (() => {
         }
         let earths = 1 + board.devices.filter(({kind}) => kind === 'spd').length; // the inlet and the surge protection
         for (const line of board.lines) {
-            const cables = cablesOf(line), device = board.devices.find(({id}) => id === line.device);
+            const cables = model.outgoing(board, line, survey), device = board.devices.find(({id}) => id === line.device);
             earths += cables.filter(({type}) => !type.startsWith('wire_2_')).length;
             if (device && (!hasNeutral(device) || device.kind === 'rcd')) put(groupOf(model.upstream(board, device.id)), 'Л' + line.number, cables.length);
         }
         const list = [...found].filter(([, wires]) => wires.length > 1).map(([owner, wires]) => ({kind: 'N', of: owner && codes.get(owner), needed: wires.length + 1}));
         if (board.lines.length) list.push({kind: 'PE', of: null, needed: earths});
         return list.map(bar => ({...bar, holes: barsFor(bar.needed), article: TERMINALS[bar.kind].find(([holes]) => holes >= bar.needed)?.[1] || null}));
+    }
+
+    // ---- junction boxes ----
+
+    // WAGO 221 by the thickest wire, mm², https://www.wago.com/global/p/221-412 and so on: for 2, 3 and 5 conductors.
+    const WAGO = [{upTo: 4, articles: {2: '221-412', 3: '221-413', 5: '221-415'}}, {upTo: 6, articles: {2: '221-612', 3: '221-613', 5: '221-615'}}];
+
+    // Connectors in the boxes on the lines of a board. In a box all cables of a line are joined core to core: phase, neutral and earth.
+    // One key of a switch needs one connector more, for the wire from the key to the lamps: it is counted for three conductors.
+    function connectors(board, survey) {
+        const found = new Map(), thick = new Set();
+        for (const line of board.lines) {
+            const boxes = new Map();
+            for (const {type, joints = {}, keys = 0} of survey.lines.get(line.id).cables) {
+                const {cores, mm2} = checks.sectionOf(type) || {};
+                if (!cores) continue;
+                for (const [i, [id, count]] of Object.entries(joints).entries()) {
+                    const box = boxes.get(id) || {all: 0, earth: 0, phases: 0, mm2: 0, keys: 0};
+                    box.all += count;
+                    if (cores > 2) box.earth += count;
+                    if (cores > 3) box.phases += count;
+                    box.mm2 = Math.max(box.mm2, mm2);
+                    if (!i) box.keys += keys;
+                    boxes.set(id, box);
+                }
+            }
+            for (const {all, earth, phases, mm2, keys} of boxes.values()) {
+                if (all < 2) continue;
+                const row = WAGO.find(({upTo}) => mm2 <= upTo);
+                if (!row) {
+                    thick.add(line.number);
+                    continue;
+                }
+                for (const wires of [all, all, earth, phases, phases, ...Array(keys).fill(3)]) {
+                    if (wires < 2) continue;
+                    for (const ways of fit(wires, [2, 3, 5])) {
+                        const article = row.articles[ways], own = found.get(article) || {article, ways, upTo: row.upTo, count: 0, lines: new Map()};
+                        own.count++;
+                        own.lines.set(line.number, (own.lines.get(line.number) || 0) + 1);
+                        found.set(article, own);
+                    }
+                }
+            }
+        }
+        return {list: [...found.values()].sort((a, b) => a.article.localeCompare(b.article)), thick: [...thick]};
     }
 
     // ---- the list ----
@@ -182,41 +224,47 @@ const boardParts = (() => {
         const free = board.places && !unknown.length ? board.places - own.reduce((sum, device) => sum + widthOf(device), 0) : null;
         if (unknown.length) warnings.push(`Ширину не вказано: ${unknown.join(', ')}. Заглушки не пораховано.`);
         if (free < 0) warnings.push(`У щиті бракує місць: ${-free} мод.`);
-        return {devices: [...groups.values()], combs: combs(board, codes, warnings), bars: bars(board, survey, codes), blanks: free > 0 ? free : 0, warnings};
+        const {list, thick} = connectors(board, survey);
+        if (thick.length) warnings.push(`У коробках ліній ${thick.map(number => 'Л' + number).join(', ')} є проводи понад 6 мм²: WAGO 221 для них немає, з'єднання не пораховано.`);
+        return {devices: [...groups.values()], connectors: list, combs: combs(board, codes, warnings), bars: bars(board, survey, codes), blanks: free > 0 ? free : 0, warnings};
     }
 
     const SIZE = 3.2;
 
-    function records({devices, combs, bars, blanks}) {
-        const rows = devices.map(({title, codes, article, breaking}) => ({title, places: codes.join(', '), count: codes.length, article: article ? article + (breaking ? ` (${breaking} кА)` : '') : '—'}));
+    function records({devices, combs, bars, blanks, connectors}) {
+        const rows = devices.map(({title, codes, article, breaking}) => ({title, places: codes.join(', '), count: codes.length, article: article ? 'Hager ' + article + (breaking ? ` (${breaking} кА)` : '') : '—'}));
         for (const {poles, places, article, count, pieces, feeds} of combs) {
-            rows.push({title: `Гребінка вилкова ${poles}P, ${places} мод.`, places: 'відрізки: ' + pieces.map((length, i) => `${length} мод. від ${feeds[i]}`).join(', '), count, article});
+            rows.push({title: `Гребінка вилкова ${poles}P, ${places} мод.`, places: 'відрізки: ' + pieces.map((length, i) => `${length} мод. від ${feeds[i]}`).join(', '), count, article: 'Hager ' + article});
         }
         for (const {kind, of, needed, holes, article} of bars) {
             const sizes = new Map();
             for (const own of holes) sizes.set(own, (sizes.get(own) || 0) + 1);
             for (const [own, count] of sizes) {
                 rows.push({
-                    title: `Шина ${kind}${kind === 'N' ? ' ізольована' : ''}, ${own} отворів`, count, article: article ? 'або ' + article : '—',
+                    title: `Шина ${kind}${kind === 'N' ? ' ізольована' : ''}, ${own} отворів`, count, article: article ? 'або Hager ' + article : '—',
                     places: `${kind === 'PE' ? 'уся земля щита' : of ? 'нулі після ' + of : 'спільна, до ПЗВ'}: проводів ${needed}`
                 });
             }
         }
         if (blanks) rows.push({title: 'Заглушка на вільне місце, 1 мод.', places: '', count: blanks, article: '—'});
+        for (const {article, ways, upTo, count, lines} of connectors) {
+            rows.push({title: `З'єднувач WAGO 221 на ${ways} проводи, до ${upTo} мм²`.replace('5 проводи', '5 проводів'), places: 'коробки ліній: ' + [...lines].map(([number, own]) => `Л${number} (${own})`).join(', '), count, article});
+        }
         return rows;
     }
 
     function sheets(board, {survey = model.survey(), date = ''} = {}) {
         const found = parts(board, {survey}), rows = records(found);
         if (!rows.length) return [];
-        const columns = [['№', 10, ({number}) => String(number)], ['Найменування', 92, ({title}) => title], ['Де стоїть', 105, ({places}) => places], ['К-сть', 15, ({count}) => String(count)], ['Hager', 55, ({article}) => article]];
+        const columns = [['№', 10, ({number}) => String(number)], ['Найменування', 92, ({title}) => title], ['Де стоїть', 105, ({places}) => places], ['К-сть', 15, ({count}) => String(count)], ['Артикул', 55, ({article}) => article]];
         const notes = [
             ...found.warnings.map(value => ({value, fill: RED})),
             ...[
                 'Артикули взято з каталогу Hager Україна (hager.com/ua/catalog) 26.12.2026, наявність уточніть у постачальника. Риска: точного артикула немає або параметри апарата неповні. QC: безгвинтові клеми.',
                 found.devices.some(({breaking}) => breaking) && 'Вимикальну здатність автоматів, 6 чи 10 кА, звірте зі струмом короткого замикання на вводі.',
                 found.combs.length && 'Гребінки KDN вилкові. Зрізані кінці закрийте кришками: KZN021 для 1P, KZN023 для 2P і 3P, KZN024 для 4P.',
-                found.bars.length && 'Отвори шин: по одному проводу в отвір, разом із вводом. Дві шини з\'єднує перемичка, вона займає отвір у кожній.'
+                found.bars.length && 'Отвори шин: по одному проводу в отвір, разом із вводом. Дві шини з\'єднує перемичка, вона займає отвір у кожній.',
+                found.connectors.length && 'WAGO: у коробці всі кабелі лінії з\'єднано жила до жили. На кожну клавішу вимикача додано один з\'єднувач на 3 проводи: від клавіші до світильників.'
             ].filter(Boolean).map(value => ({value, fill: '#444'}))
         ].map(({value, fill}) => ({fill, lines: diagram.wrap(value, INNER, SIZE)}));
         const step = SIZE * LEADING, bottom = SPACE - notes.reduce((sum, {lines}) => sum + lines.length, 0) * step - 4;

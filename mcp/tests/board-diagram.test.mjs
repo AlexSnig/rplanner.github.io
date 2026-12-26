@@ -100,7 +100,7 @@ test('stickers are printed at their real size', async () => {
   assert.deepEqual(outside, []);
 
   const { image, sheets } = await call('get_board_diagram', { board, set: 'labels', pixels: 1000 });
-  assert.deepEqual([...new Set(sheets)], ['Наліпки', 'Перелік ліній']);
+  assert.deepEqual([...new Set(sheets)], ['Наліпки', 'Перелік ліній', 'Бирки кабелів']);
   assert.equal(Buffer.from(image.data, 'base64').toString('latin1', 1, 4), 'PNG');
   assert.equal((await call('get_boards')).boards[0].label_height, 15); // reads the project again after the edit in the window
   await call('set_board', { id: board, pitch: 18, label_height: null });
@@ -120,7 +120,7 @@ test('the list of what to buy is printed from the window, agents get it as data'
     return { texts: texts.map(({ text }) => text), outside: texts.filter(({ node, sheet }) => node.right > sheet.right || node.bottom > sheet.bottom).map(({ text }) => text) };
   });
   assert.deepEqual(outside, []);
-  assert(texts.includes('MBN116 (6 кА)'), texts.join(' | '));
+  assert(texts.includes('Hager MBN116 (6 кА)'), texts.join(' | '));
 
   const { devices, bars, revision } = await call('get_board_parts', { board });
   assert.equal(revision, (await call('get_overview')).revision);

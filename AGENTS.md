@@ -64,9 +64,9 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 | Щити: апарати, що від чого живиться, лінії, кабелі ліній, модулі, рядки CSV | `files/js/v2/boards.js` |
 | Перевірка щитів за ДБН і ПУЕ: автомат, переріз і прокладання, ПЗВ, ПВДП, ПЗІП | `files/js/v2/board-checks.js` |
 | Однолінійна схема й DIN-рейка: аркуші, символи, розбиття | `files/js/v2/board-diagram.js` |
-| Наліпки на апарати 1:1 і перелік ліній на дверцята | `files/js/v2/board-labels.js` |
+| Наліпки на апарати 1:1, перелік ліній на дверцята, бирки кабелів | `files/js/v2/board-labels.js` |
 | Бланк вимірювань | `files/js/v2/board-protocol.js` |
-| Специфікація щита: артикули Hager, гребінки, шини N/PE, заглушки | `files/js/v2/board-parts.js` |
+| Специфікація щита: артикули Hager, гребінки, шини N/PE, заглушки, WAGO для коробок | `files/js/v2/board-parts.js` |
 | Друк плану: усі аркуші в PDF, друк аркуша з екрана | `files/js/v2/plan-print.js` |
 | Розгортки стін: відстані від лівого кута, розподільчі коробки | `files/js/v2/wall-elevations.js` |
 | Українські тексти для всього, що друкується | `files/js/v2/print-language.js` |
@@ -135,7 +135,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Перевірка змін
 
-1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для схеми й рейки — у `tests/board-diagram.test.mjs`, для наліпок — у `tests/board-labels.test.mjs`, для бланка — у `tests/board-protocol.test.mjs`, для специфікації — у `tests/board-parts.test.mjs`, для мови друку — у `tests/print-language.test.mjs`, для PDF плану — у `mcp/tests/plan-print.test.mjs`, для розгорток — у `mcp/tests/wall-elevations.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
+1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для схеми й рейки — у `tests/board-diagram.test.mjs`, для наліпок — у `tests/board-labels.test.mjs`, для бланка — у `tests/board-protocol.test.mjs`, для специфікації — у `tests/board-parts.test.mjs` і `mcp/tests/board-parts.test.mjs`, для мови друку — у `tests/print-language.test.mjs`, для PDF плану — у `mcp/tests/plan-print.test.mjs`, для розгорток — у `mcp/tests/wall-elevations.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
 2. Тести не бачать вигляду сторінки. Після змін в `index.html`, CSS, модулях або ядрі відкрийте окремий екземпляр у браузері, імпортуйте план із `PLANS/` і перейдіть на змінений аркуш. У консолі не має бути помилок.
 3. План у `PLANS/` містить стіни, але не має електрики. Для світла і кабелів створіть потрібні елементи, збережіть, оновіть сторінку та переконайтеся, що зв'язки, клавіші й кольори залишилися.
 

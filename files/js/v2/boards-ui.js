@@ -273,12 +273,12 @@ const boardsUi = (() => {
     const sheets = (board, survey) => folded(board, survey, 'diagram', 'sheets', 'Схема и DIN-рейка');
 
     const parts = (board, survey) => folded(board, survey, 'parts', 'parts', 'Спецификация щита', el('div', {className: 'boards_settings'},
-        el('p', {className: 'boards_hint', textContent: 'Аппараты с артикулами Hager, гребёнки, шины N и PE на 8 и 12 отверстий, заглушки. Артикул есть, только если заданы полюса, ток и характеристика, а для УЗО — ток утечки и тип.'}),
+        el('p', {className: 'boards_hint', textContent: 'Аппараты с артикулами Hager, гребёнки, шины N и PE на 8 и 12 отверстий, заглушки, соединители WAGO для коробок. Артикул есть, только если заданы полюса, ток и характеристика, а для УЗО — ток утечки и тип.'}),
         el('div', {className: 'boards_actions'}, button('parts_pdf', 'Скачать спецификацию (PDF)', () => savePdf(board, 'parts')))));
 
     function labels(board, survey) {
         const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
-        return folded(board, survey, 'labels', 'labels', 'Наклейки и перечень линий', el('div', {className: 'boards_settings'},
+        return folded(board, survey, 'labels', 'labels', 'Наклейки, перечень линий и бирки', el('div', {className: 'boards_settings'},
             labelled('Шаг модуля, мм', number('pitch', board.pitch, pitch => set({pitch}), {min: 17, max: 18.5, step: 0.1, placeholder: boards.pitchOf(board)})),
             labelled('Высота наклейки, мм', number('label_height', board.label_height, label_height => set({label_height}), {min: 8, max: 45, step: 0.5, placeholder: boards.labelHeightOf(board)})),
             el('p', {className: 'boards_hint', textContent: 'Печатайте в масштабе 100 % («Фактический размер») и проверьте линейкой линию 100 мм внизу листа. Шаг измерьте на своих аппаратах: ширина десяти модулей, делённая на десять.'}),

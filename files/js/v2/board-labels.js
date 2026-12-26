@@ -1,4 +1,4 @@
-// What is glued to a board: stickers for its devices at their real size and the list of its lines for the door.
+// What is glued to a board: stickers for its devices at their real size, the list of its lines for the door and tags for its cables.
 // The browser and Node.js both load this file. boards-ui.js shows the sheets and saves them as a PDF of their own, agent-commands.js gives them to agents.
 //
 //   sheets(board, {date}) returns [{title, svg}] like board-diagram.js. One millimetre of the sheet is one millimetre on paper.
@@ -122,9 +122,31 @@ const boardLabels = (() => {
         });
     }
 
+    // ---- tags for cables ----
+
+    // Two tags for every cable that leaves the board: one for its end in the board, one for the other end.
+    function tags(board, survey) {
+        const WIDTH = 46, HEIGHT = 16, GAP = 0.2, inRow = Math.floor(INNER / WIDTH), inColumn = Math.floor((SPACE - 8) / HEIGHT);
+        const all = board.lines.flatMap(own => {
+            const cables = model.outgoing(board, own, survey);
+            return cables.flatMap(({title}, i) => Array(2).fill([`${board.name || 'Щит'} · Л${own.number}${cables.length > 1 ? '.' + (i + 1) : ''}`, own.name, title && cableNames([{title, count: 1}])[0]]));
+        });
+        const drawn = all.map(([code, name, cable], i) => {
+            const x = i % inRow * WIDTH, y = 8 + Math.floor(i / inRow) % inColumn * HEIGHT, inner = WIDTH - 3;
+            const head = squeeze(code, inner, 3.6, 1), kind = squeeze(cable || '', inner, 2.4, 1), rows = squeeze(name, inner, 2.6, 2);
+            return box(x, y, WIDTH - GAP, HEIGHT - GAP, {stroke: GREY, width: 0.1}) + block(x + 1.5, y + 4.4, head.lines, {size: head.size}) + block(x + 1.5, y + 8, rows.lines, {size: rows.size}) +
+                block(x + 1.5, y + HEIGHT - 1.4, kind.lines, {size: kind.size, fill: '#444'});
+        });
+        const perSheet = inRow * inColumn;
+        return Array.from({length: Math.ceil(drawn.length / perSheet)}, (_, page) => ({
+            title: 'Бирки кабелів',
+            content: `<g transform="translate(${MARGIN} ${TOP})">${text(0, 3.4, 'По дві однакові бирки на кабель: на кінець у щиті й на другий кінець.', {size: 2.8, fill: '#444'})}${drawn.slice(page * perSheet, (page + 1) * perSheet).join('')}</g>`
+        }));
+    }
+
     function sheets(board, {survey = model.survey(), date = ''} = {}) {
         const codes = model.codes(board);
-        return finish([...stickers(board, codes), ...list(board, survey, codes)], board.name || 'Щит', date);
+        return finish([...stickers(board, codes), ...list(board, survey, codes), ...tags(board, survey)], board.name || 'Щит', date);
     }
 
     return {ranges, strips, sheets};

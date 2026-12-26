@@ -257,6 +257,6 @@ const boardChecks = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {highest, check};
+    return {highest, check, sectionOf};
 })();
 if (typeof module !== 'undefined') module.exports = boardChecks;
