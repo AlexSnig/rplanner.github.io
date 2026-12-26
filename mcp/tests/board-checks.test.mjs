@@ -99,7 +99,10 @@ test('a bathroom is known by its bath or its name', async () => {
   assert.deepEqual(await about(outside), []);
   await call('delete_from_boards', { ids: [outside] });
   const old = await rename('Ванная');
-  assert.deepEqual(await about(light), ['must:wet_afdd', 'must:wet_light_poles']);
+  for (const name of ['Ванная', 'Ванна кімната', 'Санвузол', 'с/в', 'Душова']) {
+    await rename(name);
+    assert.deepEqual(await about(light), ['must:wet_afdd', 'must:wet_light_poles'], name);
+  }
   await rename(old);
 });
 
@@ -120,7 +123,7 @@ test('the window shows the remarks of the open board', async () => {
   await section.locator('li').first().waitFor();
 
   // 25 A on 4 mm² is right in a conduit in masonry, so saying how the cable is laid answers the question.
-  await section.locator('li', { hasText: 'Л3: Автомат C25 · 1P подходит' }).waitFor();
+  await section.locator('li', { hasText: 'Автомат C25 · 1P подходит' }).waitFor();
   await page.locator(`#boards_dialog [data-key="laying:${lines[2]}"]`).selectOption('B2');
   await section.locator('li', { hasText: 'Укажите прокладку' }).waitFor({ state: 'detached' });
   assert.equal((await call('get_boards')).boards[0].lines[2].laying, 'B2');

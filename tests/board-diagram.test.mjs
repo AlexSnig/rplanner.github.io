@@ -44,8 +44,8 @@ test('a long diagram goes on over sheets, and each device and line is drawn once
   for (let i = 1; i <= 25; i++) assert.equal(all.filter(text => text === 'Л' + i).length, 1, `line ${i}`);
   for (let i = 1; i <= 26; i++) assert.equal(all.filter(text => text === 'QF' + i).length, 1, `breaker ${i}`);
   assert(found[0].includes('л. 2') && !found[0].includes('л. 1'));
-  assert(found[1].includes('QD1, л. 1') && found[1].includes('л. 3'));
-  assert(found[2].includes('QD1, л. 2') && !found[2].includes('л. 4'));
+  assert(found[1].includes('QD1') && found[1].includes('л. 1') && found[1].includes('л. 3'));
+  assert(found[2].includes('QD1') && found[2].includes('л. 2') && !found[2].includes('л. 4'));
   assert(found[3].includes('26.12.2026 · лист 4 из 4'));
   assert.equal(all.filter(text => text === '3×2,5 мм²').length, 25);
 });
@@ -93,7 +93,7 @@ test('rails take whole devices, and tell when the enclosure is too small', () =>
 
   const relay = add('voltage_relay');
   const found = texts(draw().at(-1).svg);
-  assert(found.includes('ширина?') && found.includes(`Ширина не указана, показан один модуль: ${boards.codes(board).get(relay)}`));
+  assert(found.includes('ширина?') && found.includes(`Ширина не указана, показана наименьшая: ${boards.codes(board).get(relay)}`));
 });
 
 test('texts are cut to their width and cannot become markup', () => {
@@ -134,5 +134,55 @@ test('places that make no sense do not come in from a file', () => {
   Object.assign(file.boards[board.id], { places: 1e9, per_row: '12' });
   boards.load(file);
   assert.deepEqual(['places' in boards.get(board.id), 'per_row' in boards.get(board.id)], [false, false]);
-  for (const per_row of [0.5, -1, 73]) assert.throws(() => boards.setBoard({ id: board.id, per_row }), /whole number up to 72/);
+  for (const per_row of [0.5, -1, 49]) assert.throws(() => boards.setBoard({ id: board.id, per_row }), /whole number up to 48/);
+});
+
+test('no rating of a device gets lost, neither on the diagram nor on a narrow rail', () => {
+  const values = { poles: '3N', current: 125, curve: 'C', leakage: 300, rcd_type: 'AC', selective: true, spd_type: '1+2', phase: 'L3' };
+  boards.setBoard({ id: board.id, per_row: 48 });
+  for (const [kind, { fields }] of Object.entries(boards.KINDS)) {
+    const own = Object.fromEntries(Object.entries(values).filter(([field]) => fields.includes(field)));
+    for (const name of ['', 'Диф ванной', 'Очень длинное название аппарата для ванной комнаты']) {
+      const id = add(kind, null, { ...own, name, width: 1 });
+      const expected = boards.ratings(boards.findDevice(id).device).split(' · ');
+      for (const { title, svg } of draw()) {
+        const found = ` ${texts(svg).join(' ')} `;
+        for (const rating of expected) assert(found.includes(` ${rating} `), `${rating} of ${kind} "${name}" on ${title}`);
+      }
+      boards.remove(id);
+    }
+  }
+});
+
+test('the phase of a line comes from the nearest device, even in the board above', () => {
+  const phases = () => { const found = texts(draw()[0].svg), at = found.indexOf('Фаза'); return at < 0 ? [] : found.slice(at + 1).filter(text => /^L\d$/.test(text)); };
+  const inlet = add('breaker', null, { poles: '3', phase: 'L3' });
+  line(inlet, 'wire_5_40');
+  assert.deepEqual(phases(), [], 'a three-phase line has no single phase');
+  const single = line(add('breaker', inlet, { poles: '1', phase: 'L2' }));
+  assert.deepEqual(phases(), ['L2']);
+  board = boards.setBoard({ name: 'Гараж', fed_by: single });
+  line(add('breaker', add('rcd', null, { poles: '2' }), { poles: '1' }));
+  assert.deepEqual(phases(), ['L2']);
+});
+
+test('the rail tells which group a device belongs to and cuts long names instead of dropping them', () => {
+  const rcd = add('rcd', null, { poles: '2', current: 40, leakage: 30 }), breaker = add('breaker', rcd, { poles: '1' });
+  const on = () => texts(draw().at(-1).svg).join(' ');
+  line(breaker, undefined, undefined, undefined, { name: 'Розетки кухни: фартук, остров и посудомойка' });
+  assert.match(on(), /от QD1 Л1 Розетки кухни: фартук, остров и…/);
+  line(breaker, undefined, undefined, undefined, { name: 'Розетки спальни и детской комнаты' });
+  assert.match(on(), /Л1 Розетки кухни:… Л2 Розетки спальни и…/);
+  for (let i = 0; i < 3; i++) line(breaker, undefined, undefined, undefined, { name: 'Свет' });
+  assert.match(on(), /Л1, Л2, Л3, Л4, Л5/);
+});
+
+test('a device of unknown width takes at least a module per phase', () => {
+  boards.setBoard({ id: board.id, places: 6 });
+  for (const [kind, poles, least] of [['breaker', '1N', 1], ['rcd', '3N', 3], ['voltage_relay', '3N', 1]]) {
+    assert.equal(boards.leastWidth(boards.findDevice(add(kind, null, { poles })).device), least);
+  }
+  assert.deepEqual(boards.modules(board), { used: 0, unknown: 3, free: 6, missing: 0 });
+  add('breaker', null, { poles: '2' });
+  assert.deepEqual(boards.modules(board), { used: 2, unknown: 3, free: 4, missing: 1 }, 'they surely do not fit');
 });

@@ -182,7 +182,7 @@ const boards = (() => {
     }
 
     function wholePlaces(field, value) {
-        const max = field === 'places' ? 1000 : 72;
+        const max = field === 'places' ? 1000 : 48;
         if (value && !(Number.isInteger(value) && value > 0 && value <= max)) throw new Error(`"${field}" must be a whole number up to ${max}.`);
         return value || null;
     }
@@ -395,10 +395,17 @@ const boards = (() => {
 
     const widthOf = device => Number(device.width) || (kindOf(device).wide && Number(device.poles)) || 0;
 
+    // The least a device can take when its width is unknown: a module per phase for kinds that take one per pole.
+    const leastWidth = device => widthOf(device) || (kindOf(device).wide && parseInt(device.poles)) || 1;
+
+    // "missing" = modules that surely do not fit.
     function modules(board) {
-        const widths = board.devices.map(widthOf);
-        const used = widths.reduce((sum, width) => sum + width, 0);
-        return {used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null};
+        const sum = widths => widths.reduce((sum, width) => sum + width, 0);
+        const widths = board.devices.map(widthOf), used = sum(widths);
+        return {
+            used, unknown: widths.filter(width => !width).length, free: board.places ? board.places - used : null,
+            missing: board.places ? Math.max(0, sum(board.devices.map(leastWidth)) - board.places) : 0
+        };
     }
 
     const title = device => kindOf(device).title + (device.name ? ` «${device.name}»` : '');
@@ -413,6 +420,12 @@ const boards = (() => {
             found.set(device.id, code);
         }
         return found;
+    }
+
+    // A device in a list, where several may have the same title.
+    function label(device) {
+        const own = !device.name && findDevice(device.id);
+        return (own ? codes(own.board).get(device.id) + ' ' : '') + title(device);
     }
 
     function ratings(device) {
@@ -434,12 +447,12 @@ const boards = (() => {
         const metres = value => round(value).toFixed(2).replace('.', ',');
         const nameOf = id => {
             const device = board.devices.find(device => device.id === id);
-            return device ? [title(device), ratings(device)].filter(Boolean).join(' ') : '';
+            return device ? [label(device), ratings(device)].filter(Boolean).join(' ') : '';
         };
         const source = findLine(board.fed_by);
         const inlet = source ? `${source.board.name} ${lineTitle(source.line)}` : 'Ввод';
         return [
-            ...tree(board).map(({device}, i) => ['Аппараты', i + 1, title(device), ratings(device),
+            ...tree(board).map(({device}, i) => ['Аппараты', i + 1, label(device), ratings(device),
                 device.from ? nameOf(device.from) : inlet, String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
             ...board.lines.flatMap(line => {
                 const {types} = lines.get(line.id);
@@ -452,7 +465,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, modules, title, codes, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, remove, survey, widthOf, leastWidth, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

@@ -66,9 +66,9 @@ test('modules are counted only where the width is known', () => {
   boards.setDevice(id, { kind: 'rcd', poles: '4' });
   const relay = boards.setDevice(id, { kind: 'voltage_relay', poles: '2' });
   boards.setDevice(id, { kind: 'breaker', poles: '1N' });
-  assert.deepEqual(boards.modules(boards.get(id)), { used: 6, unknown: 2, free: 6 });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 6, unknown: 2, free: 6, missing: 0 });
   boards.setDevice(id, { id: relay.id, width: 3 });
-  assert.deepEqual(boards.modules(boards.get(id)), { used: 9, unknown: 1, free: 3 });
+  assert.deepEqual(boards.modules(boards.get(id)), { used: 9, unknown: 1, free: 3, missing: 0 });
   boards.setDevice(id, { id: relay.id, width: null });
   assert.equal('width' in relay, false);
   assert.throws(() => boards.setBoard({ id, places: 2.5 }), /whole number/);
@@ -152,8 +152,8 @@ test('a table for the estimate', () => {
   boards.setLine(board.id, { name: 'Резерв' });
   const survey = boards.survey({ boxes: new Set(), cables: [cable('a', 'wire_3_25', 10.004, 'x', 'y'), cable('b', 'wire_3_15', 2, 'x', 'y')] });
   assert.deepEqual(boards.csvRows(board, survey, metres => metres * 1.1), [
-    ['Аппараты', 1, 'Выключатель нагрузки', '63 А · 2P', 'ГРЩ Л1 Квартира', '2', '', '', '', ''],
-    ['Аппараты', 2, 'Автомат «QF1»', 'C16 · 1P', 'Выключатель нагрузки 63 А · 2P', '1', '', '', '', 'верхний ряд'],
+    ['Аппараты', 1, 'QS1 Выключатель нагрузки', '63 А · 2P', 'ГРЩ Л1 Квартира', '2', '', '', '', ''],
+    ['Аппараты', 2, 'Автомат «QF1»', 'C16 · 1P', 'QS1 Выключатель нагрузки 63 А · 2P', '1', '', '', '', 'верхний ряд'],
     ['Линии', 1, 'Кухня', '', 'Автомат «QF1» C16 · 1P', '', 'wire_3_25', '10,00', '11,00', ''],
     ['Линии', 1, 'Кухня', '', 'Автомат «QF1» C16 · 1P', '', 'wire_3_15', '2,00', '2,20', ''],
     ['Линии', 2, 'Резерв', '', '', '', '', '', '', 'Нет кабеля на плане'],

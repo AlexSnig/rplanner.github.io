@@ -99,13 +99,13 @@ test('the breaker has to protect the thinnest cable of the line', () => {
   line(device, 'wire_3_40', [socket]);
   const [{ level, clause, text }] = run();
   assert.deepEqual([level, clause], ['unknown', 'п. 8.7, ПУЕ:2026 п. 3.1.32']);
-  assert.equal(text, 'Л1: Автомат C25 · 1P подходит для кабеля 4 мм², только если он проложен в трубе или узкой пустоте, без трубы в пустоте от 5 диаметров кабеля, в штукатурке или по стене. Укажите прокладку линии.');
+  assert.equal(text, 'Л1: QF2 Автомат C25 · 1P подходит для кабеля 4 мм², только если он проложен в трубе или узкой пустоте, без трубы в пустоте от 5 диаметров кабеля, в штукатурке или по стене. Укажите прокладку линии.');
   boards.setDevice(board, { id: device, current: 32 });
   assert.match(run()[0].text, /только если он проложен в штукатурке или по стене\./);
 
   const id = line(device, 'wire_3_25', [socket], [socket]);
   cables.at(-1).type = 'wire_3_15';
-  assert.match(only('breaker_cable')[0].text, /^Л2: Автомат C32 · 1P слишком велик для кабеля 1,5 мм²: в штукатурке или по стене не больше 16\u00a0А\.$/);
+  assert.match(only('breaker_cable')[0].text, /^Л2: QF2 Автомат C32 · 1P слишком велик для кабеля 1,5 мм²: в штукатурке или по стене не больше 16\u00a0А\.$/);
   boards.setLine(board, { id, device: add('breaker', group, { poles: '1', current: 16 }), laying: 'C' });
   assert.match(only('owner_limit')[0].text, /у вас принято не больше 10\u00a0А/);
   boards.setDevice(board, { id: device, current: null });
@@ -222,7 +222,7 @@ test('the checks go on through the board that feeds this one', () => {
   assert.deepEqual(rules(), []);
   const first = line(null, 'wire_3_25', [socket]);
   boards.setLine(board, { id: first, device: add('switch', null, { poles: '2', current: 40 }) });
-  assert.match(only('breaker_cable')[0].text, /^Л2: Автомат C25/, 'the breaker of the main board protects it');
+  assert.match(only('breaker_cable')[0].text, /^Л2: QF\d Автомат C25/, 'the breaker of the main board protects it');
 
   boards.load({});
   board = boards.setBoard({}).id;

@@ -1133,7 +1133,7 @@ const agentCommands = (() => {
             item: nullable(text('ID of its symbol on the plan: electric_shield, electric_shield_internal or electric_shield_old.')),
             fed_by: nullable(text('ID of the line of another board that feeds this one. null = its own supply.')),
             places: nullable({type: 'integer', minimum: 1, maximum: 1000, description: 'DIN modules that fit into the enclosure'}),
-            per_row: nullable({type: 'integer', minimum: 1, maximum: 72, description: 'How many of them fit on one rail. Without it the diagram takes 12.'})
+            per_row: nullable({type: 'integer', minimum: 1, maximum: 48, description: 'How many of them fit on one rail. Without it the diagram takes 12.'})
         },
         run({id, ...values}) {
             if (values.item && !boardModel.SYMBOLS.includes(record('items', values.item).props.name)) throw new Error(`"${values.item}" is not a board symbol. Use list_objects with name "electric_shield" or "electric_shield_internal".`);

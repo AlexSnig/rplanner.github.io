@@ -111,21 +111,21 @@ const boardsUi = (() => {
     }
 
     function settings(board) {
-        const {used, unknown, free} = boards.modules(board);
+        const {used, unknown, free, missing} = boards.modules(board);
         const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
         const symbols = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(other => other !== board && other.item === id));
         const sources = boards.all().filter(other => other !== board && !boards.feeds(board.id, other.id))
             .flatMap(other => other.lines.map(line => [line.id, lineIn(other, line)]));
         const space = `Занято ${String(used).replace('.', ',')} мод.` +
             (unknown ? ` и ещё аппаратов без указанной ширины: ${unknown}.` : '') +
-            (free === null ? '' : free < 0 ? ` Не хватает мест: ${String(-free).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
+            (free === null ? '' : missing ? ` Не хватает мест: ${unknown ? 'не меньше ' : ''}${String(missing).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
         return el('section', {className: 'boards_settings'},
             labelled('Название', input('name', board.name, name => set({name}))),
             labelled('Щиток на плане', choice('item', [['', 'Нет на плане'], ...symbols.map(id => [id, symbolTitle(id)])], ITEMS[board.item] && board.item, item => set({item}))),
             labelled('Питание', choice('fed_by', [['', 'Ввод'], ...sources], board.fed_by, fed_by => set({fed_by}))),
             labelled('Мест, мод.', number('places', board.places, places => set({places}), {min: 1, max: 1000, step: 1})),
-            labelled('В ряду, мод.', number('per_row', board.per_row, per_row => set({per_row}), {min: 1, max: 72, step: 1, placeholder: boardDiagram.perRow(board)})),
-            el('p', {className: free < 0 ? 'boards_warning' : '', textContent: space}),
+            labelled('В ряду, мод.', number('per_row', board.per_row, per_row => set({per_row}), {min: 1, max: 48, step: 1, placeholder: boardDiagram.perRow(board)})),
+            el('p', {className: missing ? 'boards_warning' : '', textContent: space}),
             el('div', {className: 'boards_actions'},
                 button('pdf', 'Скачать PDF', () => savePdf(board), {disabled: !board.devices.length && !board.lines.length}),
                 button('csv', 'Скачать CSV', () => window.downloadCsv(boards.csvRows(board, boards.survey(), wiringLayers.withReserve), boards.CSV_HEADER, board.name || 'Щит')),
@@ -189,10 +189,13 @@ const boardsUi = (() => {
         const {id} = device;
         const set = values => commit(() => boards.setDevice(board.id, {id, ...values}));
         const {fields} = boards.KINDS[device.kind] || boards.KINDS.other;
+        // Nothing can be fed from a surge protection device.
+        const isFeeder = boards.below(board, id).size || board.lines.some(line => line.device === id);
+        const options = kinds().filter(([kind]) => kind !== 'spd' || !isFeeder);
         const feeders = board.devices.filter(other => other !== device && other.kind !== 'spd' && !boards.below(board, id).has(other.id));
         return el('div', {className: 'boards_editor'},
-            labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? kinds() : [[device.kind, device.kind], ...kinds()], device.kind, kind => set({kind}))),
-            labelled('Питание от', choice('from', [['', 'Ввод щита'], ...feeders.map(other => [other.id, [boards.title(other), boards.ratings(other)].filter(Boolean).join(' ')])], device.from, from => set({from}))),
+            labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? options : [[device.kind, device.kind], ...options], device.kind, kind => set({kind}))),
+            labelled('Питание от', choice('from', [['', 'Ввод щита'], ...feeders.map(other => [other.id, [boards.label(other), boards.ratings(other)].filter(Boolean).join(' ')])], device.from, from => set({from}))),
             ...[...fields, 'width'].map(field => {
                 const {title, values, flag, max} = boards.FIELDS[field];
                 if (flag) return labelled(title, el('input', {type: 'checkbox', key: field, checked: Boolean(device[field]), onchange: event => set({[field]: event.target.checked})}));
@@ -208,9 +211,8 @@ const boardsUi = (() => {
         ? [types.map(({title, count}) => cableTitle(title) + (count > 1 ? ` (${count})` : '')).join(', '), metres(length)] : ['кабеля нет'];
 
     function lines(board, survey) {
-        const codes = boards.codes(board);
         const feeders = [['', '—'], ...board.devices.filter(({kind}) => kind !== 'spd')
-            .map(device => [device.id, [device.name ? '' : codes.get(device.id), boards.title(device), boards.ratings(device)].filter(Boolean).join(' ')])];
+            .map(device => [device.id, [boards.label(device), boards.ratings(device)].filter(Boolean).join(' ')])];
         const head = ['№', 'Название', 'Аппарат', 'Прокладка', 'Кабель', 'Длина', 'С запасом', ''];
         const rows = board.lines.map(line => {
             const set = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));

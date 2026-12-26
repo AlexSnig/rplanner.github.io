@@ -43,15 +43,20 @@ const boardDiagram = (() => {
         return [...lines.slice(0, max - 1), last + '…'];
     }
 
-    // Keeps ratings such as «30 мА» whole.
-    function wrapParts(parts, width, size, max) {
-        const lines = [];
-        for (const part of parts) {
-            const joined = lines.length ? lines.at(-1) + ' · ' + part : part;
-            if (lines.length && measure(joined, size) <= width) lines[lines.length - 1] = joined;
-            else lines.push(...wrap(part, width, size));
+    // The name and the ratings of a device. Ratings such as «30 мА» stay whole, and none may get lost: a breaker of another
+    // type would be bought. So the letters shrink until everything fits into the height, and only then the name is cut.
+    function labels(name, parts, width, height) {
+        for (let size = SIZE; ; size *= 0.92) {
+            const lines = [];
+            for (const part of parts) {
+                const joined = lines.length ? lines.at(-1) + ' ' + part : part;
+                if (lines.length && measure(joined, size) <= width) lines[lines.length - 1] = joined;
+                else lines.push(part);
+            }
+            const names = wrap(name, width, size, 2), isWhole = !names.at(-1)?.endsWith('…') || size < 2.2;
+            const fits = parts.every(part => measure(part, size) <= width) && (names.length + lines.length) * size * LEADING <= height;
+            if ((fits && isWhole) || size < 1.2) return {size, names, lines};
         }
-        return lines.length > max ? [...lines.slice(0, max - 1), '…'] : lines;
     }
 
     // ---- drawing ----
@@ -111,7 +116,7 @@ const boardDiagram = (() => {
 
     // ---- the one-line diagram ----
 
-    const COLUMN = 23, HEAD = 24, AXIS = 5;
+    const COLUMN = 23, HEAD = 19, AXIS = 5, GUTTER = 5; // the gutter holds the numbers of the next sheet
 
     // Gives every device and line a column and a row. Returns the nodes and the number of columns.
     function layout(board) {
@@ -133,14 +138,23 @@ const boardDiagram = (() => {
         return {nodes, roots, columns, depth: Math.max(0, ...nodes.filter(({device}) => device).map(({depth}) => depth + 1))};
     }
 
+    const ratingsOf = device => model.ratings(device).split(' · ').filter(Boolean);
+
     function cableNames(types) {
         return types.map(({type, title, count}) => title.replace(/^Кабель (с сечением )?/, '').replace(/(\d) ?[xх] ?(\d)/, '$1×$2').replace(/(\d)\.(\d)/, '$1,$2') +
             (/^wire_\d/.test(type) ? ' мм²' : '') + (count > 1 ? ` (${count})` : ''));
     }
 
+    // The phase of a line is given by the nearest device that has one, even in a board above. Behind a three-phase device it is unknown.
     function phaseOf(board, line) {
-        for (let device = board.devices.find(({id}) => id === line.device); device; device = board.devices.find(({id}) => id === device.from)) {
-            if (device.phase) return device.phase;
+        for (let id = line.device; board;) {
+            for (let device = board.devices.find(device => device.id === id); device; device = board.devices.find(({id}) => id === device.from)) {
+                if (['3', '3N', '4'].includes(device.poles)) return '';
+                if (device.phase) return device.phase;
+            }
+            const source = model.findLine(board.fed_by);
+            board = source?.board;
+            id = source?.line.device;
         }
         return '';
     }
@@ -167,7 +181,7 @@ const boardDiagram = (() => {
         const start = 8, tableTop = start + Math.max(depth, 1) * ROW + 4;
         const height = tableTop + rows.reduce((sum, [, height]) => sum + height, 0);
         const scale = Math.min(1, SPACE / height);
-        const perSheet = Math.max(1, Math.floor((INNER / scale - HEAD) / COLUMN));
+        const perSheet = Math.max(1, Math.floor(((INNER - GUTTER) / scale - HEAD) / COLUMN));
         const count = Math.ceil(columns / perSheet);
         const source = model.findLine(board.fed_by);
         const inlet = source ? `От ${source.board.name || 'щита'} ${model.lineTitle(source.line)}` : 'Ввод';
@@ -189,17 +203,15 @@ const boardDiagram = (() => {
             for (const {y, from, to, name} of buses) {
                 if (to < first || from > last || from === to) continue;
                 parts.push(line(from < first ? HEAD - 1 : axis(from), y, to > last ? right : axis(to), y, {width: 0.6}));
-                if (to > last) parts.push(text(right + 0.8, y + 1, `л. ${page + 2}`, {size: 2.6}));
-                if (from < first) parts.push(text(HEAD - 2, y + 1, wrap(`${name}, л. ${page}`, HEAD - 2, 2.6, 1)[0], {size: 2.6, align: 1}));
+                if (to > last) parts.push(text(right + 0.5, y + 1, `л. ${page + 2}`, {size: 2.4}));
+                if (from < first) parts.push(block(HEAD - 2, y - 0.5, [wrap(name, HEAD - 2, 2.6, 1)[0], `л. ${page}`], {size: 2.6, align: 1}));
             }
             for (const {device, line: own, loose, depth, column} of nodes) {
                 if (column < first || column > last) continue;
                 const x = axis(column), y = start + depth * ROW;
                 if (device) {
-                    parts.push(symbol(device, x, y), block(x + AXIS, y + 4, [
-                        ...wrap(codes.get(device.id), COLUMN - 2 * AXIS - 0.5, SIZE, 2),
-                        ...wrapParts(model.ratings(device).split(' · ').filter(Boolean), COLUMN - 2 * AXIS - 0.5, SIZE, 4)
-                    ].slice(0, 5)));
+                    const {size, names, lines} = labels(codes.get(device.id), ratingsOf(device), COLUMN - 2 * AXIS - 0.5, ROW - 1);
+                    parts.push(symbol(device, x, y), block(x + AXIS, y + 1 + size, [...names, ...lines], {size}));
                 } else if (own) {
                     if (loose) parts.push(block(x + 1.5, tableTop - 12, wrap('аппарат не выбран', COLUMN - AXIS - 2), {fill: RED}));
                     parts.push(line(x, loose ? tableTop - 15 : y, x, tableTop - 2, loose ? {stroke: RED, dash: '1.5 1'} : {}),
@@ -235,7 +247,7 @@ const boardDiagram = (() => {
         const capacity = i => i < known ? Math.min(inRow, board.places - i * inRow) : inRow;
         const rows = [{used: 0, devices: []}];
         for (const {device, lines} of model.tree(board)) {
-            const width = model.widthOf(device) || 1;
+            const width = model.leastWidth(device);
             while (rows.at(-1).used + width > capacity(rows.length - 1) && (rows.at(-1).used || (width <= inRow && rows.length < known))) rows.push({used: 0, devices: []});
             const row = rows.at(-1);
             row.devices.push({device, lines, width, at: row.used});
@@ -245,11 +257,20 @@ const boardDiagram = (() => {
         return rows.map((row, i) => ({...row, places: board.places && i < known ? capacity(i) : null, extra: Boolean(board.places) && (i >= known || row.used > capacity(i))}));
     }
 
+    // Lines under a device. When there is no room for all names, each is cut, and only many lines are left with numbers alone.
+    function under(lines, width, size) {
+        const rows = Math.floor((UNDER - 1) / (size * LEADING));
+        const whole = lines.flatMap(line => wrap(model.lineTitle(line), width, size));
+        if (whole.length <= rows) return whole;
+        if (lines.length <= rows) return lines.flatMap(line => wrap(model.lineTitle(line), width, size, Math.floor(rows / lines.length)));
+        return wrap(lines.map(({number}) => 'Л' + number).join(', '), width, size, rows);
+    }
+
     function rail(board, codes) {
         if (!board.devices.length) return [];
         const rows = pack(board);
         const module = Math.min(17.5, INNER / Math.max(...rows.map(({used, places}) => Math.max(used, places || 0)), 1));
-        const size = Math.max(1.6, Math.min(SIZE, module * 0.22));
+        const size = Math.max(1.6, Math.min(SIZE, module * 0.22)); // of the texts beside devices
         const unknown = board.devices.filter(device => !model.widthOf(device)).map(({id}) => codes.get(id));
         const amount = value => String(n(value)).replace('.', ',');
         const drawn = rows.map(({devices, used, places, extra}, i) => {
@@ -257,19 +278,14 @@ const boardDiagram = (() => {
             const end = Math.max(used, places || 0) * module;
             for (const at of [0.42, 0.58]) parts.push(line(0, y + BODY * at, end, y + BODY * at, {stroke: GREY}));
             for (const {device, lines, width, at} of devices) {
-                const x = at * module, inner = width * module - 1.4, sure = model.widthOf(device);
-                const rows = Math.floor((UNDER - 1) / (size * LEADING));
-                const names = lines.flatMap(line => wrap(model.lineTitle(line), inner, size));
-                const code = wrap(codes.get(device.id), inner, size * 1.15, 2);
-                const title = wrap((model.KINDS[device.kind] || model.KINDS.other).title, inner, size, 3);
-                const left = Math.floor((BODY - 2 - code.length * size * 1.15 * LEADING) / (size * LEADING)) - title.length;
-                parts.push(box(x + 0.2, y, width * module - 0.4, BODY, {fill: '#fff', ...!sure && {dash: '1.5 1'}}),
-                    block(x + 0.7, y + size * 1.3, code, {size: size * 1.15}),
-                    block(x + 0.7, y + size * 1.3 + code.length * size * 1.15 * LEADING, title, {size, fill: '#444'}),
-                    block(x + 0.7, y + size * 1.3 + code.length * size * 1.15 * LEADING + title.length * size * LEADING,
-                        wrapParts([...model.ratings(device).split(' · ').filter(Boolean), ...sure ? [] : ['ширина?']], inner, size, left), {size}),
-                    // Numbers alone, when the names do not fit.
-                    block(x + 0.7, y + BODY + size * 1.2, names.length <= rows ? names : wrap(lines.map(({number}) => 'Л' + number).join(', '), inner, size, rows), {size}));
+                const x = at * module + 0.7, inner = width * module - 1.4, sure = model.widthOf(device);
+                const {size, names, lines: ratings} = labels(codes.get(device.id), [...ratingsOf(device), ...sure ? [] : ['ширина?']], inner, BODY - 12);
+                const title = wrap((model.KINDS[device.kind] || model.KINDS.other).title, inner, size, Math.max(1, Math.floor((BODY - 5) / (size * LEADING)) - names.length - ratings.length));
+                parts.push(box(at * module + 0.2, y, width * module - 0.4, BODY, {fill: '#fff', ...!sure && {dash: '1.5 1'}}),
+                    block(x, y + 1 + size, [...names, ...title, ...ratings], {size}));
+                // The neutral of a group must not meet that of another group, and on the rail the groups stand side by side.
+                if (device.from) parts.push(text(x, y + BODY - 1.2, wrap('от ' + codes.get(device.from), inner, size, 1)[0], {size, fill: '#444'}));
+                parts.push(block(x, y + BODY + 1 + size, under(lines, inner, size), {size}));
             }
             if (places > used) {
                 parts.push(box(used * module + 0.2, y, (places - used) * module - 0.4, BODY, {stroke: GREY, dash: '1.5 1', fill: '#fff'}),
@@ -278,7 +294,7 @@ const boardDiagram = (() => {
             return parts.join('');
         });
         const perSheet = Math.floor(SPACE / PITCH);
-        const note = unknown.length ? text(MARGIN, HEIGHT - 6, wrap(`Ширина не указана, показан один модуль: ${unknown.join(', ')}`, INNER, SIZE, 1)[0], {fill: RED}) : '';
+        const note = unknown.length ? text(MARGIN, HEIGHT - 6, wrap(`Ширина не указана, показана наименьшая: ${unknown.join(', ')}`, INNER, SIZE, 1)[0], {fill: RED}) : '';
         return Array.from({length: Math.ceil(drawn.length / perSheet)}, (_, page) => sheet('DIN-рейка',
             drawn.slice(page * perSheet, (page + 1) * perSheet).map((row, i) => `<g transform="translate(${MARGIN} ${TOP + i * PITCH})">${row}</g>`).join('') + note));
     }
@@ -289,6 +305,6 @@ const boardDiagram = (() => {
         return finish([...diagram(board, survey, withReserve, codes), ...rail(board, codes)], board.name || 'Щит', date);
     }
 
-    return {WIDTH, HEIGHT, FONT, measure, wrap, layout, perRow, pack, sheets};
+    return {WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, perRow, pack, sheets};
 })();
 if (typeof module !== 'undefined') module.exports = boardDiagram;

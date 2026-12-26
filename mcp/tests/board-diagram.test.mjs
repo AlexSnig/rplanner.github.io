@@ -60,7 +60,8 @@ test('every text of the sheets fits into its place', async () => {
   assert(found.loaded, 'the drawing font is used');
   assert(found.texts.length > 200);
   for (const { text, real, expected, inside } of found.texts) {
-    assert(real <= expected * 1.05, `"${text}" is ${real} wide, expected ${expected}`);
+    // The browser rounds letters to whole pixels, a quarter of a millimetre here.
+    assert(real <= expected + text.length * 0.125, `"${text}" is ${real} wide, expected ${expected}`);
     assert(inside, `"${text}" leaves the sheet`);
   }
 });
@@ -97,6 +98,20 @@ test('an agent gets a sheet as a picture', async () => {
   const { board: empty } = await call('set_board', { name: 'Пустой' });
   await assert.rejects(call('get_board_diagram', { board: empty }), /neither devices nor lines/);
   assert.equal((await call('get_boards')).boards[0].devices[0].code, 'QF1');
+});
+
+test('devices are told apart in the window, and none can become a feeding surge protection device', async () => {
+  const [inlet, spd] = (await call('get_boards')).boards[0].devices;
+  const options = key => field(key).locator('option').evaluateAll(options => options.map(({ value, text }) => [value, text]));
+  await field('device:' + inlet.id).click();
+  assert(!(await options('kind')).some(([value]) => value === 'spd'));
+  await field('device:' + spd.id).click();
+  await page.waitForFunction(() => document.querySelector('#boards_dialog [data-key="kind"]')?.value === 'spd');
+  const from = (await options('from')).map(([, text]) => text);
+  assert(from.includes('QF1 Автомат C63 · 3P+N') && from.includes('QD1 УЗО 100 А · 4P · 300 мА · тип AC · S · L3'), from.join('; '));
+  assert.equal(new Set(from).size, from.length);
+  // 20 modules are known, three-phase inlet and switch take at least 3 each, the other six devices at least 1: 32 of 24.
+  await page.locator('.boards_settings .boards_warning', { hasText: 'Не хватает мест: не меньше 8.' }).waitFor();
 });
 
 test('on a phone the sheets scroll inside the window', async () => {
