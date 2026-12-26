@@ -5,7 +5,7 @@ function upgradePlannerPlan(input) {
         if (![input.walls, input.items, input.rooms2].every(v => v && typeof v === 'object' && !Array.isArray(v))) {
             throw new Error('Неполный файл проекта');
         }
-        return input;
+        return convertCeilings(input);
     }
     if (!Array.isArray(input?.walls) || !Array.isArray(input?.items)) {
         throw new Error('Неподдерживаемый формат плана');
@@ -140,6 +140,22 @@ function upgradePlannerPlan(input) {
     for (const key of ['cables', 'cables_socket', 'led_strips', 'line_strips', 'stripes_light', 'pipes']) {
         result[key] = index(source[key], graph);
     }
-    return result;
+    return convertCeilings(result);
+}
+
+// 22.5 calls the ends of a ceiling edge s and e, and the sheet of ceilings does not open with them. The core builds
+// only missing edges, so plans converted before this was known still have the old ones and are corrected here too.
+function convertCeilings(plan) {
+    for (const room of Object.values(plan.rooms2)) {
+        for (const ceiling of Object.values(room?.ceilings || [])) {
+            if (!Array.isArray(ceiling?.edges)) continue;
+            ceiling.edges = ceiling.edges.map(edge => {
+                if (!edge?.s || !edge.e || edge.p1) return edge;
+                const {s, e, ...rest} = edge;
+                return {...rest, p1: s, p2: e, c: {x: (s.x + e.x) / 2, y: (s.y + e.y) / 2}, length: Math.hypot(e.x - s.x, e.y - s.y)};
+            });
+        }
+    }
+    return plan;
 }
 if (typeof module !== 'undefined') module.exports = upgradePlannerPlan;
