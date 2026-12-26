@@ -86,6 +86,40 @@ const boardDiagram = (() => {
         return {title, content};
     }
 
+    // A table cut into pages: columns are [title, width, text of a record]. Every page has the head and ends at "bottom" at the latest.
+    function table(columns, records, {top, bottom, size = 3.2, least = 0}) {
+        const width = columns.reduce((sum, [, width]) => sum + width, 0);
+        const row = (cells, least) => {
+            const rows = cells.map((value, i) => wrap(value, columns[i][1] - 2, size));
+            return {rows, height: Math.max(least, Math.max(1, ...rows.map(({length}) => length)) * size * LEADING + 2)};
+        };
+        const head = {...row(columns.map(([title]) => title), 0), y: top}, pages = [];
+        let y = Infinity;
+        for (const record of records) {
+            const next = row(columns.map(([, , value]) => value(record)), least);
+            if (y + next.height > bottom) {
+                pages.push([]);
+                y = top + head.height;
+            }
+            pages.at(-1).push({...next, y});
+            y += next.height;
+        }
+        return pages.map(rows => {
+            const end = rows.at(-1).y + rows.at(-1).height, parts = [];
+            for (const {rows: cells, y} of [head, ...rows]) {
+                parts.push(line(0, y, width, y, {width: 0.2}));
+                let x = 0;
+                for (const [i, [, own]] of columns.entries()) {
+                    parts.push(block(x + 1, y + size + 0.8, cells[i], {size, ...y === top && {fill: '#444'}}));
+                    x += own;
+                }
+            }
+            let x = 0;
+            for (const [, own] of columns.slice(0, -1)) parts.push(line(x += own, top, x, end, {width: 0.2}));
+            return {content: parts.join(''), width, end};
+        });
+    }
+
     // Numbers the sheets once all of them are known.
     const finish = (list, name, date) => list.map(({title, content}, i) => ({
         title,
@@ -190,6 +224,23 @@ const boardDiagram = (() => {
         return device.reserve ? [`II от ${codes.get(device.reserve)}`, ...switches] : switches;
     }
 
+    const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
+    const hasRcd = ({kind, leakage}) => kind === 'rcd' || Boolean(leakage);
+    // Protection may stand in a board that feeds this one.
+    const placed = (board, device) => {
+        const {board: own} = model.findDevice(device.id), code = model.codes(own).get(device.id);
+        return own === board ? code : `${own.name || 'щит'}: ${code}`;
+    };
+    // The nearest breaker and RCD on a way of the supply, see boards.routes().
+    function breakerOf(board, route) {
+        const device = route.find(hasBreaker);
+        return device ? [placed(board, device), [device.curve, device.current].filter(Boolean).join('')].join(' ') : '';
+    }
+    function rcdOf(board, route) {
+        const device = route.find(hasRcd);
+        return device ? [placed(board, device), device.leakage && `${device.leakage} мА`].filter(Boolean).join(' ') : '';
+    }
+
     // Names of the generators and inverters that can feed what stands behind a device without the grid.
     function sourceNames(board, deviceId, isShown = () => true, nameOf = (own, device) => model.codes(own).get(device.id)) {
         return (deviceId ? model.sourcesOf(board, deviceId) : []).filter(isShown).map(device => {
@@ -212,7 +263,7 @@ const boardDiagram = (() => {
     }
 
     // Rows of the table under the diagram: [title, height, text of a line].
-    function table(board, survey, withReserve) {
+    function rowsOf(board, survey, withReserve) {
         const metres = value => value.toFixed(2).replace('.', ',');
         const data = ({id}) => survey.lines.get(id);
         const fed = line => model.all().filter(({fed_by}) => fed_by === line.id).map(({name}) => `питает ${name || 'щит'}`);
@@ -230,7 +281,7 @@ const boardDiagram = (() => {
 
     function diagram(board, survey, withReserve, codes) {
         const {nodes, roots, columns, shift, second, depth} = layout(board);
-        const rows = table(board, survey, withReserve);
+        const rows = rowsOf(board, survey, withReserve);
         const start = 8, tableTop = start + Math.max(depth, 1) * ROW + 4;
         const height = tableTop + rows.reduce((sum, [, height]) => sum + height, 0);
         const scale = Math.min(1, SPACE / height);
@@ -356,7 +407,7 @@ const boardDiagram = (() => {
 
     return {
         WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, sheets,
-        parts: {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf, sourceNames} // for board-labels.js
+        parts: {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, table, squeeze, under, finish, cableNames, phaseOf, sourceNames, placed, breakerOf, rcdOf} // for board-labels.js and board-protocol.js
     };
 })();
 if (typeof module !== 'undefined') module.exports = boardDiagram;

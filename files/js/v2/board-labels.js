@@ -8,7 +8,7 @@ const boardLabels = (() => {
     const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
     const diagram = typeof boardDiagram === 'undefined' ? require('./board-diagram.js') : boardDiagram;
     const {wrap, measure, HEIGHT} = diagram;
-    const {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf, sourceNames} = diagram.parts;
+    const {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, table, squeeze, under, finish, cableNames, phaseOf, sourceNames, breakerOf, rcdOf} = diagram.parts;
 
     // «Л2, Л3, Л4, Л6» → «Л2–Л4, Л6»
     function ranges(lines) {
@@ -93,39 +93,18 @@ const boardLabels = (() => {
 
     // ---- the list of lines ----
 
-    const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
-    const hasRcd = ({kind, leakage}) => kind === 'rcd' || Boolean(leakage);
-
     function list(board, survey, codes) {
-        // Protection may stand in a board that feeds this one.
-        const nameOf = device => {
-            const {board: own} = model.findDevice(device.id);
-            return own === board ? codes.get(device.id) : `${own.name || 'щит'}: ${model.codes(own).get(device.id)}`;
-        };
-        const find = (own, test) => model.upstream(board, own.device).find(test);
-        const breaker = own => {
-            const device = find(own, hasBreaker);
-            return device ? [nameOf(device), [device.curve, device.current].filter(Boolean).join('')].join(' ') : '';
-        };
-        const rcd = own => {
-            const device = find(own, hasRcd);
-            return device ? [nameOf(device), device.leakage && `${device.leakage} мА`].filter(Boolean).join(' ') : '';
-        };
         const backed = board.lines.filter(own => sourceNames(board, own.device));
         const columns = [
             ['Линия', 13, own => 'Л' + own.number],
             ['Назначение', 72, own => own.name],
-            ['Автомат', 34, breaker],
-            ['УЗО', 36, rcd],
+            ['Автомат', 34, own => breakerOf(board, model.upstream(board, own.device))],
+            ['УЗО', 36, own => rcdOf(board, model.upstream(board, own.device))],
             ['Кабель', 30, own => cableNames(survey.lines.get(own.id).types).join(', ')],
             board.lines.some(own => phaseOf(board, own)) && ['Фаза', 11, own => phaseOf(board, own)],
             backed.length && ['Резерв', 22, own => sourceNames(board, own.device)]
         ].filter(Boolean);
         const width = columns.reduce((sum, [, width]) => sum + width, 0), size = 3.2;
-        const row = cells => {
-            const rows = cells.map((value, i) => wrap(value, columns[i][1] - 2, size));
-            return {rows, height: Math.max(1, ...rows.map(({length}) => length)) * size * LEADING + 2};
-        };
         const roots = board.devices.filter(({from}) => !from);
         // All lines go off with one device only when nothing stands beside it. Its own upper terminals stay live, so it is not "the whole board".
         // A generator or an inverter in the board keeps its lines alive when the inlet is off.
@@ -133,34 +112,11 @@ const boardLabels = (() => {
             `Отключить все линии: ${codes.get(roots[0].id)}`;
         const kinds = new Set(backed.map(own => sourceNames(board, own.device, undefined, (at, device) => `${model.KINDS[device.kind].title.toLowerCase()} ${model.codes(at).get(device.id)}`)));
         const warning = backed.length ? wrap(`Есть резервное питание: ${[...kinds].join(', ')}. Без сети под напряжением могут быть: ${ranges(backed)}.`, width - 4, size) : [];
-        const head = row(columns.map(([title]) => title)), top = 9 + (warning.length && warning.length * size * LEADING + 1);
-        const pages = [];
-        let y = Infinity;
-        for (const own of board.lines) {
-            const next = row(columns.map(([, , value]) => value(own)));
-            if (y + next.height > SPACE) {
-                pages.push([]);
-                y = top + head.height;
-            }
-            pages.at(-1).push({...next, y});
-            y += next.height;
-        }
-        return pages.map(rows => {
-            const end = rows.at(-1).y + rows.at(-1).height, parts = [box(0, 0, width, end, {width: 0.4})];
+        const top = 9 + (warning.length && warning.length * size * LEADING + 1);
+        return table(columns, board.lines, {top, bottom: SPACE, size}).map(({content, end}) => {
             const title = wrap(board.name || 'Щит', main ? width / 2 : width - 4, 5, 1)[0];
-            parts.push(text(2, 6.2, title, {size: 5}));
+            const parts = [box(0, 0, width, end, {width: 0.4}), text(2, 6.2, title, {size: 5}), block(2, 9 + size, warning, {size, fill: RED}), content];
             if (main) parts.push(text(width - 2, 6.2, squeeze(main, width / 2 - 6, size, 1).lines[0], {size, align: 1}));
-            parts.push(block(2, 9 + size, warning, {size, fill: RED}));
-            for (const {rows: cells, y, height} of [{...head, y: top}, ...rows]) {
-                parts.push(line(0, y, width, y, {width: 0.2}));
-                let x = 0;
-                for (const [i, [, own]] of columns.entries()) {
-                    parts.push(block(x + 1, y + size + 0.8, cells[i], {size, ...y === top && {fill: '#444'}}));
-                    x += own;
-                }
-            }
-            let x = 0;
-            for (const [, own] of columns.slice(0, -1)) parts.push(line(x += own, top, x, end, {width: 0.2}));
             return {title: 'Перечень линий', content: `<g transform="translate(${MARGIN} ${TOP})">${parts.join('')}</g>`};
         });
     }

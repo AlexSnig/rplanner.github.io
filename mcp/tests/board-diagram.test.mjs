@@ -93,7 +93,7 @@ test('stickers are printed at their real size', async () => {
   assert.match(pdf, /\n0\. 4\. m\n[\d.]+ 4\. l\n[\d.]+ 19\. l/, 'a sticker is 15 mm high');
   await page.waitForFunction(() => !document.querySelector('.boards_stage'));
 
-  const outside = await page.evaluate(() => [...document.querySelectorAll('.boards_sheets')].at(-1).querySelectorAll('.boards_sheet svg').values().flatMap(svg => {
+  const outside = await page.evaluate(() => document.querySelectorAll('.boards_sheets')[1].querySelectorAll('.boards_sheet svg').values().flatMap(svg => {
     const sheet = svg.getBoundingClientRect();
     return [...svg.querySelectorAll('text')].filter(node => { const { right, bottom } = node.getBoundingClientRect(); return right > sheet.right || bottom > sheet.bottom; }).map(node => node.textContent);
   }).toArray());
@@ -106,7 +106,24 @@ test('stickers are printed at their real size', async () => {
   await call('set_board', { id: board, pitch: 18, label_height: null });
   assert.deepEqual((({ pitch, label_height }) => [pitch, label_height])((await call('get_boards')).boards[0]), [18, null]);
   await field('labels').click();
-  await page.waitForFunction(() => document.querySelectorAll('.boards_sheets').length === 2 && !document.querySelector('[data-key="labels_pdf"]'));
+  await page.waitForFunction(() => document.querySelectorAll('.boards_sheets').length === 3 && !document.querySelector('[data-key="labels_pdf"]'));
+});
+
+test('the form for measurements is printed from the window', async () => {
+  await field('protocol').click();
+  const [download] = await Promise.all([page.waitForEvent('download'), field('protocol_pdf').click()]);
+  assert.match(download.suggestedFilename(), /^ЩО-1-a измерения \d{4}-\d\d-\d\d\.pdf$/);
+  await page.waitForFunction(() => !document.querySelector('.boards_stage'));
+  const { rows, outside } = await page.evaluate(() => {
+    const sheets = [...[...document.querySelectorAll('.boards_sheets')].at(-1).querySelectorAll('.boards_sheet svg')];
+    const texts = sheets.flatMap(svg => [...svg.querySelectorAll('text')].map(node => ({ text: node.textContent, node: node.getBoundingClientRect(), sheet: svg.getBoundingClientRect() })));
+    return { rows: texts.filter(({ text }) => /^Л\d+$/.test(text)).length, outside: texts.filter(({ node, sheet }) => node.right > sheet.right || node.bottom > sheet.bottom).map(({ text }) => text) };
+  });
+  assert.deepEqual([rows, outside], [(await call('get_boards')).boards[0].lines.length, []]);
+  const { sheets } = await call('get_board_diagram', { board, set: 'protocol' });
+  assert.deepEqual([...new Set(sheets)], ['Измерения']);
+  await field('protocol').click();
+  await page.waitForFunction(() => !document.querySelector('[data-key="protocol_pdf"]'));
 });
 
 test('the number of places on a rail is set in the window', async () => {
