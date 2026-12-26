@@ -13,10 +13,31 @@ const planPrint = (() => {
     }
     window.saveAs ||= saveFile; // the core calls it, but its library is not on the page
 
+    const OWN = '\u2060'; // an invisible sign before a text that a person has typed, only while the drawing goes into the PDF
+
+    // The program keeps captions of its own as comments too: of a device, such as "Электрощиток", and of a niche in a ceiling.
+    const isReadyMade = ({text, label, name_item, id_item}) => [name_item, ITEMS[id_item]?.props.name, label === 'niche' && 'ceiling_niche'].some(name => global_tools[name]?.comment === text);
+
+    // Comments go to paper as they were typed, also when they look like a caption of the program.
+    const commentLines = () => Object.values(COMMENTS).filter(comment => comment.legend?.node && !isReadyMade(comment))
+        .flatMap(({legend: {node}}) => [node, ...node.querySelectorAll('tspan')]).filter(node => !node.childElementCount && node.textContent);
+
+    const convert = window.svg2pdf;
+    window.svg2pdf = function(...args) {
+        const nodes = typeof project !== 'undefined' && project.print_mode ? commentLines() : [], texts = nodes.map(node => node.textContent);
+        nodes.forEach((node, i) => { node.textContent = OWN + texts[i]; });
+        try {
+            return convert.apply(this, args);
+        } finally {
+            nodes.forEach((node, i) => { node.textContent = texts[i]; });
+        }
+    };
+
     // Every PDF of the core goes through text(x, y, text, …), the drawing too: there a matrix follows.
     jsPDF.API.events.push(['initialized', function() {
         const write = this.text;
         this.text = function(x, y, text, ...rest) {
+            if (typeof text === 'string' && text.includes(OWN)) return write.call(this, x, y, text.replaceAll(OWN, ''), ...rest);
             const own = typeof project !== 'undefined' && project.print_mode && typeof text === 'string' ? say(text) : text;
             if (own !== text && typeof rest[1] === 'object' && rest[1]) {
                 const width = value => this.getStringUnitWidth(value) * this.internal.getFontSize();
@@ -91,7 +112,8 @@ const planPrint = (() => {
 
     // Shows the ready-made captions of the drawing in Ukrainian while the browser copies it.
     function translated(print) {
-        const nodes = [...document.querySelectorAll('#main_svg text, #main_svg tspan')].filter(node => !node.childElementCount)
+        const typed = new Set(commentLines());
+        const nodes = [...document.querySelectorAll('#main_svg text, #main_svg tspan')].filter(node => !node.childElementCount && !typed.has(node))
             .map(node => ({node, text: node.textContent})).filter(({text}) => say(text) !== text);
         for (const {node, text} of nodes) node.textContent = say(text);
         try {

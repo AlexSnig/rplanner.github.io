@@ -4,12 +4,13 @@ const agentBridge = (() => {
     // Counters and logs that move while the drawing itself stays the same.
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
-    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it.
-    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections'];
+    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge.
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info'];
     // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
     const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
     // So does drawing the elevations of a room with its signs: {disable: 0} for every wall.
     const isDerived = (key, value) => DERIVED.includes(key) ||
+        key === 'floor_height' && value === 0 || // the elevations write it into a door that has none
         MOULDINGS.includes(key) && !Object.values(value || {}).some(moulding => moulding?.exist) ||
         key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
@@ -23,6 +24,11 @@ const agentBridge = (() => {
         for (const key of VOLATILE) delete drawing[key];
         // The PDF sorts the rooms by area, which is no edit either.
         if (drawing.rooms2) drawing.rooms2 = Object.fromEntries(Object.entries(drawing.rooms2).sort(([a], [b]) => a < b ? -1 : 1));
+        // Places that follow from others: of a socket in its frame along the wall, and of the end of a cable at the device it is joined to.
+        const each = (records, change) => Object.fromEntries(Object.entries(records || {}).map(([id, record]) => [id, change(record)]));
+        drawing.items = each(drawing.items, item => item?.socket_group ? {...item, socket_group: item.socket_group.map(({center, distance, ...post}) => post)} : item);
+        drawing.cables_socket = each(drawing.cables_socket, cable => cable?.vertexes
+            ? {...cable, vertexes: cable.vertexes.map(({point, ...vertex}) => vertex.type === 'node' ? {...vertex, point} : vertex)} : cable);
         return drawing;
     }
 

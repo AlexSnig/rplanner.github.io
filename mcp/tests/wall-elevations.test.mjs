@@ -94,3 +94,51 @@ test('numbers of close devices do not overlap, and a column up to the ceiling st
   assert.deepEqual(places.map(({ text }) => text), ['0', '95', '109', '435', '480', '0', '180', '0', '195', '0', '95', '395']);
   places.reduce((before, one) => { assert(one.left >= before.right, `${before.text} and ${one.text}`); return one; });
 });
+
+test('a box belongs to the face it is fixed to, and panels without a front view are measured too', async () => {
+  // Two rooms with a partition of 6 cm between them: from inside the upper one is 205–895 by 1005–1497, the lower one by 1503–1995.
+  await editor.addRoom(200, 1000, 900, 2000);
+  await call('add_walls', { walls: [{ p1: at(200, 1500), p2: at(900, 1500), depth: 6 }] });
+  const box = await add('electric_box_wall', 500, 1492), corner = await add('electric_box_wall', 209, 1492), bonding = await add('electric_kup', 600, 1508);
+  const alarm = await add('alarm_panel', 500, 1015), leakage = await add('water_leakage_panel', 300, 1508);
+  const { rooms } = await call('get_wall_elevations');
+  const seen = id => rooms.flatMap(({ walls }) => walls).flatMap(({ length, devices }) => devices.filter(device => device.id === id).map(({ from_left, height }) => [length, from_left, height]));
+  assert.deepEqual([box, corner, bonding, alarm, leakage].map(seen), [
+    [[690, 395, 30]], //  895 - 500: the upper room faces the partition to the south
+    [[492, 5, 30]], //    1497 - 1492: in the corner the editor fixed it to the west wall, so the partition does not show it
+    [[690, 395, 120]], // 600 - 205: the lower room faces it to the north
+    [[690, 295, 150]], // 500 - 205
+    [[690, 95, 80]], //   300 - 205
+  ]);
+});
+
+test('a short wall takes its numbers in several rows, and millimetres keep close devices apart', async () => {
+  await call('add_pillar', { point: at(875, 1070), width: 40, height: 40 }); // leaves 45 cm of the east wall, 1005–1050: room for three numbers in a row
+  for (const [i, name] of ['socket', 'light_switch', 'electric_box_wall', 'alarm_panel'].entries()) await add(name, 885, 1024 + 3 * i);
+  await add('socket', 215, 1894.6);
+  await add('light_switch', 215, 1894.9);
+  await call('show_sheet', { sheet: 'projections' });
+  const draw = unit => page.evaluate(unit => {
+    const before = units, room = Object.values(ROOMS2).filter(({ polygon }) => polygon);
+    units = unit;
+    try {
+      return room.map(room => {
+        for (const name of ['prs', 'prs_signs', 'prs_dimensions', 'prs_sockets', 'prs_additions']) layers[name].clear();
+        room.prs_get();
+        room.prs_draw();
+        return [...layers.prs_dimensions.node.querySelectorAll('text')].filter(node => !/matrix\(1,/.test(node.getAttribute('transform') || ''))
+          .map(node => ({ text: node.textContent, ...node.getBoundingClientRect().toJSON() }));
+      });
+    } finally {
+      units = before;
+    }
+  }, unit);
+  const found = await draw('cm'), short = found.find(texts => texts.some(({ text }) => text === '19')), start = short.findIndex(({ text }, i) => text === '0' && short[i + 1]?.text === '19');
+  const close = short.slice(start, start + 5);
+  assert.deepEqual(close.map(({ text }) => text), ['0', '19', '22', '25', '28']);
+  for (const [i, one] of close.entries()) {
+    for (const other of close.slice(i + 1)) assert(one.right <= other.left || other.right <= one.left || one.bottom <= other.top || other.bottom <= one.top, `${one.text} and ${other.text}`);
+  }
+  const texts = (await draw('mm')).flat().map(({ text }) => text);
+  assert(texts.includes('1001') && texts.includes('1004'), texts.join(' '));
+});

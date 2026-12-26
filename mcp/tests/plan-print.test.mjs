@@ -38,6 +38,8 @@ test('all sheets are saved as one Ukrainian PDF, and the plan stays as it was', 
     // The library goes through its events from the last one, so this sees what the PDF gets from plan-print.js.
     jsPDF.API.events.push(['initialized', function() { const write = this.text; this.text = function(...args) { printed.push(args[2]); return write.apply(this, args); }; }]);
   });
+  await call('show_sheet', { sheet: 'sockets' });
+  for (const [i, text] of ['Проект №1', 'Электропроводка'].entries()) await call('add_note', { text, point: at(400, 300 + 100 * i) });
   const drawing = () => page.evaluate(() => JSON.stringify([WALLS, ITEMS, CABLES_SOCKET].map(list => Object.keys(list))));
   const before = [await drawing(), await page.evaluate(() => plan)];
   const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.locator('#save_pdf').click()]);
@@ -48,7 +50,10 @@ test('all sheets are saved as one Ukrainian PDF, and the plan stays as it was', 
   for (const text of ['Проєкт', 'Аркуш 1', 'Початковий план', 'Наявна стіна', 'Розетки', 'Електропроводка', 'Умовні позначення:', 'Стандартна розетка', 'Вбудований електрощиток', 'Електрощиток', 'Кабель 3×2,5 мм²', 'Розгортки стін. Приміщення без назви (1-4)']) {
     assert(printed.includes(text), text);
   }
-  assert.deepEqual(printed.filter(text => /[ыъэё]/i.test(text)), []);
+  // What a person has typed is printed as it is, the sheet with the same name is translated.
+  assert.deepEqual(printed.filter(text => /[ыъэё]/i.test(text)), ['Электропроводка']);
+  assert(printed.includes('Проект №1'));
+  assert(!printed.some(text => String(text).includes('\u2060')));
   assert.equal((file.toString('latin1').match(/\/Type \/Page\b/g) || []).length, printed.filter(text => /^Аркуш \d+$/.test(text)).length);
 
   await page.waitForFunction(() => !project.print_mode && $('#fog').is(':hidden'));
@@ -64,6 +69,6 @@ test('the sheet on the screen is printed in Ukrainian and shown in Russian', asy
   assert(before.includes('Электрощиток'));
   await page.evaluate(() => { window.printJS = () => { window.copied = document.getElementById('main_svg').textContent; }; clickEvent(); });
   const copied = await page.evaluate(() => window.copied);
-  assert(copied.includes('Електрощиток') && !copied.includes('Электрощиток'));
+  assert(copied.includes('Електрощиток') && !copied.includes('Электрощиток') && copied.includes('Проект №1'));
   assert.deepEqual(await captions(), before);
 });
