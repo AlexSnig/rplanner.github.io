@@ -157,7 +157,7 @@ const boardsUi = (() => {
     const kinds = () => Object.entries(boards.KINDS).map(([kind, {title}]) => [kind, title]);
 
     function adder(board, from, title) {
-        const options = [['', title], ...from ? [['line', 'Линия']] : [], ...kinds()];
+        const options = [['', title], ...from ? [['line', 'Линия']] : [], ...kinds().filter(([kind]) => !from || kind !== 'generator')];
         return choice('add:' + (from || ''), options, '', kind => commit(() => {
             if (kind === 'line') boards.setLine(board.id, {device: from});
             else selected = boards.setDevice(board.id, {kind, from}).id;
@@ -190,15 +190,15 @@ const boardsUi = (() => {
         const {id} = device;
         const set = values => commit(() => boards.setDevice(board.id, {id, ...values}));
         const {fields} = boards.KINDS[device.kind] || boards.KINDS.other;
-        // Nothing can be fed from a surge protection device.
+        // Nothing can be fed from a surge protection device, and a generator is fed from nothing.
         const isFeeder = boards.below(board, id).size || board.lines.some(line => line.device === id);
-        const options = kinds().filter(([kind]) => kind !== 'spd' || !isFeeder);
+        const options = kinds().filter(([kind]) => kind === device.kind || !(kind === 'spd' ? isFeeder : kind === 'generator' && device.from));
         const feeders = board.devices.filter(other => other !== device && other.kind !== 'spd' && !boards.below(board, id).has(other.id));
-        const feederChoice = (key, first, value) => choice(key, [['', first], ...feeders.map(other => [other.id, [boards.label(other), boards.ratings(other)].filter(Boolean).join(' ')])], value, id => set({[key]: id}));
+        const feederChoice = (key, first, value, other) => choice(key, [['', first], ...feeders.filter(({id}) => id !== other).map(other => [other.id, [boards.label(other), boards.ratings(other)].filter(Boolean).join(' ')])], value, id => set({[key]: id}));
         return el('div', {className: 'boards_editor'},
             labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? options : [[device.kind, device.kind], ...options], device.kind, kind => set({kind}))),
-            device.kind !== 'generator' && labelled(device.kind === 'changeover' ? 'Ввод I от' : 'Питание от', feederChoice('from', 'Ввод щита', device.from)),
-            device.kind === 'changeover' && labelled('Ввод II от', feederChoice('reserve', 'Не выбран', device.reserve)),
+            device.kind !== 'generator' && labelled(device.kind === 'changeover' ? 'Ввод I от' : 'Питание от', feederChoice('from', 'Ввод щита', device.from, device.reserve)),
+            device.kind === 'changeover' && labelled('Ввод II от', feederChoice('reserve', 'Не выбран', device.reserve, device.from)),
             ...[...fields, ...boards.isSource(device) ? [] : ['width']].map(field => {
                 const {title, values, flag, max} = boards.FIELDS[field];
                 if (flag) return labelled(title, el('input', {type: 'checkbox', key: field, checked: Boolean(device[field]), onchange: event => set({[field]: event.target.checked})}));

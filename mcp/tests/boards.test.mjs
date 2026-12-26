@@ -303,6 +303,10 @@ test('a second supply is set by an agent and in the window', async () => {
   await field('device:' + change).click();
   assert.equal(await field('reserve').inputValue(), guard);
   assert.match(await page.locator('.boards_ratings', { hasText: 'I-0-II' }).textContent(), /II от QF\d$/);
+  const values = key => field(key).locator('option').evaluateAll(options => options.map(({ value }) => value));
+  const [inlet] = devices.map(device => device.id);
+  assert.deepEqual([(await values('reserve')).sort(), (await values('from')).sort()], [['', generator, guard].sort(), ['', inlet, generator].sort()], 'never the same device twice');
+  assert(!(await values('kind')).includes('generator') && !(await values('add:' + inlet)).includes('generator') && (await values('add:')).includes('generator'));
   await field('reserve').selectOption(generator);
   await page.waitForFunction(([id, generator]) => boards.get(id).devices.some(({ reserve }) => reserve === generator), [id, generator]);
   await page.locator('.boards_unknown', { hasText: 'своё заземление' }).waitFor();
