@@ -99,6 +99,13 @@ test('edits, deletes and annotates', async () => {
   assert.equal(deleted.cables.length, 1, 'its light group goes too');
 });
 
+test('rounding errors of the core do not make a revision stale', async () => {
+  const [exact, noise, edited] = await page.evaluate(() => [402.3371, 402.33710000005805, 402.3381]
+    .map(y => agentBridge.revisionOf({ borders_init: [{ y }] })));
+  assert.equal(noise, exact);
+  assert.notEqual(edited, exact);
+});
+
 test('undo and redo step over sheet changes', async () => {
   const total = async () => (await call('list_objects', { collection: 'items' })).total;
   const before = await total();

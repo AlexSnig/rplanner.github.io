@@ -22,9 +22,11 @@ const agentBridge = (() => {
         return drawing;
     }
 
-    // The revision depends on content only, so it survives a page reload.
+    // The revision depends on content only, so it survives a page reload. Walls that are not square to the axes
+    // move by about 1e-11 cm every time they are drawn, which is not an edit.
     function revisionOf(document) {
-        const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined : value);
+        const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined :
+            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
         let a = 0xdeadbeef, b = 0x41c6ce57;
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
