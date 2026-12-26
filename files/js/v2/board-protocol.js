@@ -41,32 +41,32 @@ const boardProtocol = (() => {
         const ofRcd = value => ({route}) => rcdOf(board, route) ? value(route) : route.length ? NONE : '';
         const first = value => ({own, source}) => source ? NONE : value(own);
         const columns = [
-            ['Линия', 12, ({own}) => 'Л' + own.number],
-            ['Назначение', 50, ({own, source}) => source ? `то же при питании от ${placed(board, source)}` : own.name],
+            ['Лінія', 12, ({own}) => 'Л' + own.number],
+            ['Призначення', 50, ({own, source}) => source ? `те саме, живлення від ${placed(board, source)}` : own.name],
             ['Автомат', 27, ({route}) => breakerOf(board, route)],
             ['Кабель', 26, first(own => cableNames(survey.lines.get(own.id).types).join(', '))],
-            ['УЗО', 28, ofRcd(route => rcdOf(board, route))],
-            ['PE: цепь, Ом', 18, first(() => '')],
-            ['R изоляции, МОм', 21, first(() => '')],
+            ['ПЗВ', 28, ofRcd(route => rcdOf(board, route))],
+            ['PE: коло, Ом', 18, first(() => '')],
+            ['R ізоляції, МОм', 21, first(() => '')],
             ['Петля L–PE, Ом', 19, () => ''],
-            ['УЗО: ток, мА', 17, ofRcd(() => '')],
-            ['УЗО: время, мс', 19, ofRcd(() => '')],
-            ['Полярность', 20, first(() => '')],
-            ['Вывод', 20, () => '']
+            ['ПЗВ: струм, мА', 17, ofRcd(() => '')],
+            ['ПЗВ: час, мс', 19, ofRcd(() => '')],
+            ['Полярність', 20, first(() => '')],
+            ['Висновок', 20, () => '']
         ];
         const notes = [
-            'R изоляции: между токоведущими проводниками и PE, не меньше 1 МОм при 500 В; для SELV и PELV не меньше 0,5 МОм при 250 В (IEC 60364-6:2006, табл. 6A). ' +
-                `Перед измерением снимите напряжение, отключите приборы и УЗИП${sources.length ? `, остановите ${sources.map(source => placed(board, source)).join(', ')}` : ''}, отсоедините N от PE.`,
-            'Пределы для петли, тока и времени УЗО возьмите из проекта и паспорта аппарата: программа их не рассчитывает.'
+            'R ізоляції: між струмовідними провідниками і PE, не менше 1 МОм за 500 В; для SELV і PELV не менше 0,5 МОм за 250 В (IEC 60364-6:2006, табл. 6A). ' +
+                `Перед вимірюванням зніміть напругу, від'єднайте прилади й ПЗІП${sources.length ? `, зупиніть ${sources.map(source => placed(board, source)).join(', ')}` : ''}, від'єднайте N від PE.`,
+            'Межі для петлі, струму й часу ПЗВ візьміть із проєкту та паспорта апарата: програма їх не розраховує.'
         ].flatMap(note => wrap(note, INNER, SIZE));
         const bottom = SPACE - SIGNATURE - notes.length * SIZE * LEADING - 2;
-        const head = blanks(4, ['Объект:', 150], ['Дата:', 47], ['Заземление (TN-S, TN-C-S, TT):', 80]) +
-            blanks(12, ['Прибор, №, поверка:', 150], ['Напряжение L–N, В:', 47], ['R заземлителя, Ом:', 80]) +
-            blanks(20, ['Условия, замечания:', 277]);
+        const head = blanks(4, ["Об'єкт:", 150], ['Дата:', 47], ['Заземлення (TN-S, TN-C-S, TT):', 80]) +
+            blanks(12, ['Прилад, №, повірка:', 150], ['Напруга L–N, В:', 47], ['R заземлювача, Ом:', 80]) +
+            blanks(20, ['Умови, зауваження:', 277]);
         return finish(table(columns, rows, {top: TABLE, bottom, size: SIZE, least: 8}).map(({content, width, end}) => ({
-            title: 'Измерения',
+            title: 'Вимірювання',
             content: `<g transform="translate(${MARGIN} ${TOP})">${head}${box(0, TABLE, width, end - TABLE, {width: 0.4})}${content}` +
-                block(0, bottom + 2 + SIZE, notes, {size: SIZE, fill: '#444'}) + blanks(SPACE - 1, ['Измерил(а):', 150], ['Подпись:', 127]) + '</g>'
+                block(0, bottom + 2 + SIZE, notes, {size: SIZE, fill: '#444'}) + blanks(SPACE - 1, ['Виміряв(ла):', 150], ['Підпис:', 127]) + '</g>'
         })), board.name || 'Щит', date);
     }
 

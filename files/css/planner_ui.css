@@ -309,6 +309,12 @@
 	background: transparent url(/images/design/v2/ui/print.png) 50% 50% no-repeat;
     background-size: 100% 100%;
 }
+#planner_ui_functions .planner_ui_function.pdf > a {
+	font: 700 13px/24px Arial, sans-serif;
+	color: #000;
+	text-align: center;
+	text-decoration: none;
+}
 #planner_ui_functions .planner_ui_function.pro > a {
 	background: transparent url(/images/design/v2/ui/pro.png) 50% 50% no-repeat;
     background-size: 100% 100%;

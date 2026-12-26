@@ -83,7 +83,7 @@ test('stickers are printed at their real size', async () => {
   await field('label_height').press('Tab');
   await page.waitForFunction(() => boards.all()[0].label_height === 15);
   const [download] = await Promise.all([page.waitForEvent('download'), field('labels_pdf').click()]);
-  assert.match(download.suggestedFilename(), /^ЩО-1-a наклейки \d{4}-\d\d-\d\d\.pdf$/);
+  assert.match(download.suggestedFilename(), /^ЩО-1-a наліпки \d{4}-\d\d-\d\d\.pdf$/);
   const pdf = (await readFile(await download.path())).toString('latin1');
   assert.match(pdf, /\/MediaBox \[0 0 841\.8\d* 595\.2\d*\]/, 'A4, lying');
   // Everything is drawn in millimetres: a point is 25.4 / 72 of them, and nothing else scales the sheet.
@@ -100,7 +100,7 @@ test('stickers are printed at their real size', async () => {
   assert.deepEqual(outside, []);
 
   const { image, sheets } = await call('get_board_diagram', { board, set: 'labels', pixels: 1000 });
-  assert.deepEqual([...new Set(sheets)], ['Наклейки', 'Перечень линий']);
+  assert.deepEqual([...new Set(sheets)], ['Наліпки', 'Перелік ліній']);
   assert.equal(Buffer.from(image.data, 'base64').toString('latin1', 1, 4), 'PNG');
   assert.equal((await call('get_boards')).boards[0].label_height, 15); // reads the project again after the edit in the window
   await call('set_board', { id: board, pitch: 18, label_height: null });
@@ -112,7 +112,7 @@ test('stickers are printed at their real size', async () => {
 test('the form for measurements is printed from the window', async () => {
   await field('protocol').click();
   const [download] = await Promise.all([page.waitForEvent('download'), field('protocol_pdf').click()]);
-  assert.match(download.suggestedFilename(), /^ЩО-1-a измерения \d{4}-\d\d-\d\d\.pdf$/);
+  assert.match(download.suggestedFilename(), /^ЩО-1-a вимірювання \d{4}-\d\d-\d\d\.pdf$/);
   await page.waitForFunction(() => !document.querySelector('.boards_stage'));
   const { rows, outside } = await page.evaluate(() => {
     const sheets = [...[...document.querySelectorAll('.boards_sheets')].at(-1).querySelectorAll('.boards_sheet svg')];
@@ -121,7 +121,7 @@ test('the form for measurements is printed from the window', async () => {
   });
   assert.deepEqual([rows, outside], [(await call('get_boards')).boards[0].lines.length, []]);
   const { sheets } = await call('get_board_diagram', { board, set: 'protocol' });
-  assert.deepEqual([...new Set(sheets)], ['Измерения']);
+  assert.deepEqual([...new Set(sheets)], ['Вимірювання']);
   await field('protocol').click();
   await page.waitForFunction(() => !document.querySelector('[data-key="protocol_pdf"]'));
 });
@@ -139,7 +139,7 @@ test('the number of places on a rail is set in the window', async () => {
 
 test('an agent gets a sheet as a picture', async () => {
   const { image, sheet, sheets } = await call('get_board_diagram', { board, sheet: 2, pixels: 1000 });
-  assert.deepEqual([sheet, sheets], [2, ['Однолинейная схема', 'Однолинейная схема', 'DIN-рейка']]);
+  assert.deepEqual([sheet, sheets], [2, ['Однолінійна схема', 'Однолінійна схема', 'DIN-рейка']]);
   const png = Buffer.from(image.data, 'base64');
   assert.deepEqual([png.toString('latin1', 1, 4), png.readUInt32BE(16), png.readUInt32BE(20)], ['PNG', 1000, 707]);
   await assert.rejects(call('get_board_diagram', { board, sheet: 9 }), /from 1 to 3/);

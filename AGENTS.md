@@ -66,6 +66,8 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 | Однолінійна схема й DIN-рейка: аркуші, символи, розбиття | `files/js/v2/board-diagram.js` |
 | Наліпки на апарати 1:1 і перелік ліній на дверцята | `files/js/v2/board-labels.js` |
 | Бланк вимірювань | `files/js/v2/board-protocol.js` |
+| Друк плану: усі аркуші в PDF, друк аркуша з екрана | `files/js/v2/plan-print.js` |
+| Українські тексти для всього, що друкується | `files/js/v2/print-language.js` |
 | Вікно щита, збереження PDF, пункт «Линия» в меню кабелю, кнопка «Щиты» | `files/js/v2/boards-ui.js` |
 | Автозбереження, Ctrl+S, стан збереження | `files/js/v2/local-project.js` |
 | Перетворення планів 22.5 на `v: 3` | `files/js/v2/legacy-plan.js` |
@@ -90,9 +92,9 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 - Нову логіку пишіть у модулях форку, а в ядрі залишайте лише короткий виклик. Не переформатовуйте ядро: це зробить злиття з upstream непридатним для перегляду.
 - Усі наявні правки форку в ядрі показує `git diff upstream/v2 HEAD -- files/js/v2/app/`.
 
-Дванадцять модулів форку підключено в `index.html` **перед** ядром як звичайні скрипти. Глобальні `project`, `plan`, `CABLES`, `ITEMS`, `cabling` доступні лише всередині функцій, які виконуються після завантаження, а не на верхньому рівні модуля.
+Чотирнадцять модулів форку підключено в `index.html` **перед** ядром як звичайні скрипти. Глобальні `project`, `plan`, `CABLES`, `ITEMS`, `cabling` доступні лише всередині функцій, які виконуються після завантаження, а не на верхньому рівні модуля.
 
-`legacy-plan.js`, `boards.js`, `board-checks.js`, `board-diagram.js`, `board-labels.js`, `board-protocol.js` і `agent-commands.js` працюють і в браузері, і в Node.js через `module.exports`. Тому не додавайте в них `import`/`export`, а в корінь — `package.json` із `"type": "module"`: сервер і тести перестануть їх завантажувати.
+`legacy-plan.js`, `boards.js`, `board-checks.js`, `board-diagram.js`, `board-labels.js`, `board-protocol.js`, `print-language.js` і `agent-commands.js` працюють і в браузері, і в Node.js через `module.exports`. Тому не додавайте в них `import`/`export`, а в корінь — `package.json` із `"type": "module"`: сервер і тести перестануть їх завантажувати.
 
 ## MCP: як додати можливість
 
@@ -131,7 +133,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Перевірка змін
 
-1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для схеми й рейки — у `tests/board-diagram.test.mjs`, для наліпок — у `tests/board-labels.test.mjs`, для бланка — у `tests/board-protocol.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
+1. Запустіть усі тести: `npm run check --prefix mcp`. Для змін у конвертері або API додайте випадок у `tests/`, для правил щита — у `tests/boards.test.mjs`, для перевірок за нормами — у `tests/board-checks.test.mjs`, для схеми й рейки — у `tests/board-diagram.test.mjs`, для наліпок — у `tests/board-labels.test.mjs`, для бланка — у `tests/board-protocol.test.mjs`, для мови друку — у `tests/print-language.test.mjs`, для PDF плану — у `mcp/tests/plan-print.test.mjs`, для електрики — у `mcp/tests/electrical.test.mjs` або `mcp/tests/boards.test.mjs` з числом, порахованим вручну. Файли в `mcp/tests/` виконуються паралельно, кожен зі своїм сервером і браузером через `harness.mjs`.
 2. Тести не бачать вигляду сторінки. Після змін в `index.html`, CSS, модулях або ядрі відкрийте окремий екземпляр у браузері, імпортуйте план із `PLANS/` і перейдіть на змінений аркуш. У консолі не має бути помилок.
 3. План у `PLANS/` містить стіни, але не має електрики. Для світла і кабелів створіть потрібні елементи, збережіть, оновіть сторінку та переконайтеся, що зв'язки, клавіші й кольори залишилися.
 
@@ -139,7 +141,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Мова
 
-Тексти інтерфейсу — російською, як в upstream. Описи та помилки інструментів MCP — англійською. `README.md` і цей файл — українською. Коментарі в коді форку та повідомлення комітів — англійською.
+Тексти інтерфейсу — російською, як в upstream. **Усе, що друкується, — лише українською** (рішення власника, 26.12.2026): тексти аркушів пишіть одразу українською, а готові назви з ядра й `boards.js` проводьте через `printLanguage.say()`. Введене користувачем друкується як є, крім звичних назв кімнат зі словника («Гостиная» → «Вітальня»). Описи та помилки інструментів MCP — англійською. `README.md` і цей файл — українською. Коментарі в коді форку та повідомлення комітів — англійською.
 
 ## Git та оновлення з upstream
 

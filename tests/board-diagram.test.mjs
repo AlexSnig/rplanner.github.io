@@ -39,14 +39,14 @@ test('a long diagram goes on over sheets, and each device and line is drawn once
   const inlet = add('breaker', null, { poles: '3', current: 40, curve: 'C' }), rcd = add('rcd', inlet, { poles: '4', current: 40, leakage: 30 });
   for (let i = 1; i <= 25; i++) line(add('breaker', rcd, { poles: '1', current: 16, curve: 'B' }), undefined, undefined, i, { name: 'Комната ' + i });
   const sheets = draw({ date: '26.12.2026' });
-  assert.deepEqual(sheets.map(({ title }) => title), ['Однолинейная схема', 'Однолинейная схема', 'Однолинейная схема', 'DIN-рейка']);
+  assert.deepEqual(sheets.map(({ title }) => title), ['Однолінійна схема', 'Однолінійна схема', 'Однолінійна схема', 'DIN-рейка']);
   const found = sheets.map(({ svg }) => texts(svg)), all = found.slice(0, 3).flat();
   for (let i = 1; i <= 25; i++) assert.equal(all.filter(text => text === 'Л' + i).length, 1, `line ${i}`);
   for (let i = 1; i <= 26; i++) assert.equal(all.filter(text => text === 'QF' + i).length, 1, `breaker ${i}`);
-  assert(found[0].includes('л. 2') && !found[0].includes('л. 1'));
-  assert(found[1].includes('QD1') && found[1].includes('л. 1') && found[1].includes('л. 3'));
-  assert(found[2].includes('QD1') && found[2].includes('л. 2') && !found[2].includes('л. 4'));
-  assert(found[3].includes('26.12.2026 · лист 4 из 4'));
+  assert(found[0].includes('арк. 2') && !found[0].includes('арк. 1'));
+  assert(found[1].includes('QD1') && found[1].includes('арк. 1') && found[1].includes('арк. 3'));
+  assert(found[2].includes('QD1') && found[2].includes('арк. 2') && !found[2].includes('арк. 4'));
+  assert(found[3].includes('26.12.2026 · аркуш 4 з 4'));
   assert.equal(all.filter(text => text === '3×2,5 мм²').length, 25);
 });
 
@@ -55,21 +55,21 @@ test('the table tells what is known about a line', () => {
   const garage = line(inlet, 'wire_5_40', 'Кабель 5 x 4', 12.345, { name: 'Гараж', laying: 'C' });
   boards.setBoard({ name: 'ЩГ', fed_by: garage });
   let found = texts(draw()[0].svg);
-  assert(found.join(' ').includes('Гараж, питает ЩГ'));
-  for (const text of ['Л1', '5×4 мм²', '12,35', 'L2', 'В штукатурке', 'Прокладка', 'Фаза', 'Ввод']) assert(found.includes(text), text);
-  assert(!found.includes('С запасом, м'));
+  assert(found.join(' ').includes('Гараж, живить ЩГ'));
+  for (const text of ['Л1', '5×4 мм²', '12,35', 'L2', 'У штукатурці', 'Прокладання', 'Фаза', 'Ввід']) assert(found.includes(text), text);
+  assert(!found.includes('Із запасом, м'));
   found = texts(draw({ withReserve: metres => metres * 1.1 })[0].svg);
-  assert(found.includes('С запасом, м') && found.includes('13,58'));
+  assert(found.includes('Із запасом, м') && found.includes('13,58'));
 
   boards.setDevice(board.id, { id: inlet, phase: null });
   boards.setLine(board.id, { id: garage, laying: null, cables: [], device: null });
   found = texts(draw()[0].svg);
-  assert(!found.includes('Фаза') && !found.includes('Прокладка'));
-  assert(found.includes('нет на плане') && found.join(' ').includes('аппарат не выбран'));
+  assert(!found.includes('Фаза') && !found.includes('Прокладання'));
+  assert(found.includes('немає на плані') && found.join(' ').includes('апарат не вибрано'));
 
   board = boards.all()[1];
   add('switch');
-  assert(texts(draw()[0].svg).join(' ').includes('От ЩО-1 Л1 Гараж'));
+  assert(texts(draw()[0].svg).join(' ').includes('Від ЩО-1 Л1 Гараж'));
 });
 
 test('devices get letters and numbers, unless they have a name', () => {
@@ -85,7 +85,7 @@ test('rails take whole devices, and tell when the enclosure is too small', () =>
   assert.deepEqual(rows(), [[[3], 4, false], [[2, 2], 4, false], [[1.5], 2, false]]);
   add('breaker', null, { width: 1 });
   assert.deepEqual(rows().slice(2), [[[1.5], 2, false], [[1], null, true]]);
-  assert(texts(draw().at(-1).svg).some(text => text.includes('В щите нет столько мест')));
+  assert(texts(draw().at(-1).svg).some(text => text.includes('У щиті немає стільки місць')));
   boards.setBoard({ id: board.id, places: null, per_row: null });
   assert.deepEqual(rows(), [[[3, 2, 2, 1.5, 1], null, false]], 'twelve on a rail, unless told otherwise');
   boards.setDevice(board.id, { id: add('meter'), width: 14 });
@@ -93,7 +93,7 @@ test('rails take whole devices, and tell when the enclosure is too small', () =>
 
   const relay = add('voltage_relay');
   const found = texts(draw().at(-1).svg);
-  assert(found.includes('ширина?') && found.includes(`Ширина не указана, показана наименьшая: ${boards.codes(board).get(relay)}`));
+  assert(found.includes('ширина?') && found.includes(`Ширину не вказано, показано найменшу: ${boards.codes(board).get(relay)}`));
 });
 
 test('texts are cut to their width and cannot become markup', () => {
@@ -171,7 +171,7 @@ test('the rail tells which group a device belongs to and cuts long names instead
   const rcd = add('rcd', null, { poles: '2', current: 40, leakage: 30 }), breaker = add('breaker', rcd, { poles: '1' });
   const on = () => texts(draw().at(-1).svg).join(' ');
   line(breaker, undefined, undefined, undefined, { name: 'Розетки кухни: фартук, остров и посудомойка' });
-  assert.match(on(), /от QD1 Л1 Розетки кухни: фартук, остров и…/);
+  assert.match(on(), /від QD1 Л1 Розетки кухни: фартук, остров и…/);
   line(breaker, undefined, undefined, undefined, { name: 'Розетки спальни и детской комнаты' });
   assert.match(on(), /Л1 Розетки кухни:… Л2 Розетки спальни и…/);
   for (let i = 0; i < 3; i++) line(breaker, undefined, undefined, undefined, { name: 'Свет' });
@@ -193,10 +193,10 @@ test('a narrow rail still tells sources and numbers of lines apart', () => {
   const group = name => add('breaker', add('rcd', null, { poles: '2', name }), { poles: '1', current: 16, curve: 'C' });
   boards.setBoard({ id: board.id, places: 36, per_row: 36 });
   const first = group(''), second = group('');
-  assert.deepEqual(on().join(' ').match(/от QD\d/g), ['от QD1', 'от QD2']);
+  assert.deepEqual(on().join(' ').match(/від QD\d/g), ['від QD1', 'від QD2']);
   for (const [i, id] of [first, second].entries()) boards.setDevice(board.id, { id: boards.findDevice(id).device.from, name: ['УЗО кухня', 'УЗО ванная'][i] });
   boards.setBoard({ id: board.id, places: 12, per_row: 12 });
-  assert.deepEqual(on().join(' ').match(/от УЗО [а-я]+/g), ['от УЗО кухня', 'от УЗО ванная']);
+  assert.deepEqual(on().join(' ').match(/від УЗО [а-я]+/g), ['від УЗО кухня', 'від УЗО ванная']);
 
   boards.setBoard({ id: board.id, places: 48, per_row: 48 });
   for (let number = 12; number < 16; number++) line(first, undefined, undefined, undefined, { number, name: 'Комната ' + number });
@@ -245,12 +245,12 @@ test('a second supply that cannot be drawn is named at both ends', () => {
   line(add('breaker', change), undefined, undefined, undefined, { name: 'Котёл' });
   line(other);
   const found = texts(draw()[0].svg).join(' ');
-  assert.match(found, /II от UZ1/);
-  assert.match(found, /к QS1, II/);
+  assert.match(found, /II від UZ1/);
+  assert.match(found, /до QS1, II/);
   assert.match(found, /Резерв UZ1/);
   const [, onRail] = draw().map(({ svg }) => texts(svg).join(' '));
-  assert.match(onRail, /от QF1, II от UZ1/);
-  assert.equal(onRail.match(/и от UZ1/g).length, 1, 'only the breaker behind the switch has it from afar');
+  assert.match(onRail, /від QF1, II від UZ1/);
+  assert.equal(onRail.match(/і від UZ1/g).length, 1, 'only the breaker behind the switch has it from afar');
 });
 
 test('two generators never hang on the inlet', () => {
@@ -261,5 +261,5 @@ test('two generators never hang on the inlet', () => {
   assert.deepEqual(roots.map(({ device }) => device.id), [inlet]);
   assert.equal(new Set(nodes.map(({ column, depth }) => `${column}:${depth}`)).size, nodes.length);
   const found = texts(draw()[0].svg);
-  assert.deepEqual([found.filter(text => text === 'II от G2').length, found.filter(text => text === 'II от G1').length], [1, 0]);
+  assert.deepEqual([found.filter(text => text === 'II від G2').length, found.filter(text => text === 'II від G1').length], [1, 0]);
 });

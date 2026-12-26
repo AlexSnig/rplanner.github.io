@@ -44,7 +44,7 @@ test('a sticker is as wide as its device', () => {
   const rcd = add('rcd', null, { poles: '4' });
   add('breaker', rcd, { poles: '1' });
   add('rcbo', rcd, { width: 1.5 });
-  const sizes = () => stickers(page('Наклейки')[0].svg).map(({ x, width, height }) => [x, width, height]);
+  const sizes = () => stickers(page('Наліпки')[0].svg).map(({ x, width, height }) => [x, width, height]);
   // 4, 1 and 1.5 modules of 17.5 mm.
   assert.deepEqual(sizes(), [[0, 70, 20], [70, 17.5, 20], [87.5, 26.25, 20]]);
   boards.setBoard({ id: board.id, pitch: 18, label_height: 12 });
@@ -72,8 +72,8 @@ test('a sticker names the lines of its device, and a group device the lines behi
   line(breakers[1], 'Спальня');
   line(breakers[1], 'Балкон');
   line(breakers[2], 'Ванная');
-  const found = stickers(page('Наклейки')[0].svg).map(({ texts }) => texts.map(({ text }) => text).join(' '));
-  assert.deepEqual(found, ['QS1 Выключатель нагрузки Л1–Л4', 'QD1 УЗО Л1–Л4', 'QF1 Л1 Кухня', 'QF2 Л2 Спальня Л3 Балкон', 'QF3 Л4 Ванная', 'QF4']);
+  const found = stickers(page('Наліпки')[0].svg).map(({ texts }) => texts.map(({ text }) => text).join(' '));
+  assert.deepEqual(found, ['QS1 Вимикач навантаження Л1–Л4', 'QD1 ПЗВ Л1–Л4', 'QF1 Л1 Кухня', 'QF2 Л2 Спальня Л3 Балкон', 'QF3 Л4 Ванная', 'QF4']);
 });
 
 test('texts stay inside the smallest stickers, and a number of a line is never lost', () => {
@@ -83,7 +83,7 @@ test('texts stay inside the smallest stickers, and a number of a line is never l
     const breaker = add('breaker', rcd, { poles: '1' });
     for (let j = 0; j <= i % 4; j++) line(breaker, 'Электроводонагреватель ванной комнаты ' + i);
   }
-  const all = page('Наклейки').flatMap(({ svg }) => stickers(svg));
+  const all = page('Наліпки').flatMap(({ svg }) => stickers(svg));
   assert.equal(all.length, 10);
   for (const { x, y, width, height, texts } of all) {
     for (const { text, right, y: base } of texts) assert(right <= x + width + 0.01 && base <= y + height, `"${text}" leaves its sticker`);
@@ -99,13 +99,13 @@ test('a rail longer than the sheet goes on in a new strip between devices', () =
   boards.setBoard({ id: board.id, places: 24, per_row: 24 });
   for (let i = 0; i < 6; i++) add('rcd', null, { poles: '4' });
   // 277 mm take three devices of 70 mm.
-  assert.deepEqual(labels.strips(board).map(({ title, devices }) => [title, devices.length]), [['Ряд 1', 3], ['Ряд 1, продолжение', 3]]);
-  assert.match(texts(page('Наклейки')[0].svg).join(' '), /100 мм/);
+  assert.deepEqual(labels.strips(board).map(({ title, devices }) => [title, devices.length]), [['Ряд 1', 3], ['Ряд 1, продовження', 3]]);
+  assert.match(texts(page('Наліпки')[0].svg).join(' '), /100 мм/);
 });
 
 test('devices of unknown width are listed', () => {
   add('meter');
-  assert(texts(page('Наклейки')[0].svg).some(text => text.startsWith('Ширина не указана, наклейка наименьшая: PI1.')));
+  assert(texts(page('Наліпки')[0].svg).some(text => text.startsWith('Ширину не вказано, наліпка найменша: PI1.')));
 });
 
 test('the list for the door gives each line its breaker, RCD, cable and phase', () => {
@@ -113,15 +113,15 @@ test('the list for the door gives each line its breaker, RCD, cable and phase', 
   line(add('breaker', rcd, { poles: '1', current: 16, curve: 'C', phase: 'L2' }), 'Кухня');
   line(add('rcbo', inlet, { poles: '2', current: 32, curve: 'B', leakage: 10 }), 'Душ', 'wire_3_60', 'Кабель 3 x 6');
   line(add('contactor', inlet), 'Ворота');
-  const found = texts(page('Перечень линий')[0].svg);
+  const found = texts(page('Перелік ліній')[0].svg);
   const after = (first, count) => found.slice(found.indexOf(first), found.indexOf(first) + count);
   assert.deepEqual(after('Л1', 6), ['Л1', 'Кухня', 'QF2 C16', 'QD1 30 мА', '3×2,5 мм²', 'L2']);
   assert.deepEqual(after('Л2', 5), ['Л2', 'Душ', 'QFD1 B32', 'QFD1 10 мА', '3×6 мм²']);
   // Only the inlet protects it, and there is no RCD.
   assert.deepEqual(after('Л3', 4), ['Л3', 'Ворота', 'QF1 C40', '3×2,5 мм²']);
-  assert(found.includes('Отключить все линии: QF1'));
+  assert(found.includes('Вимкнути всі лінії: QF1'));
   boards.setLine(board.id, { name: 'Домофон' });
-  assert(!texts(page('Перечень линий')[0].svg).some(text => text.startsWith('Отключить')), 'nobody knows what feeds the new line');
+  assert(!texts(page('Перелік ліній')[0].svg).some(text => text.startsWith('Вимкнути')), 'nobody knows what feeds the new line');
 });
 
 test('protection in a board above is named with its board', () => {
@@ -135,7 +135,7 @@ test('protection in a board above is named with its board', () => {
 test('a long list goes on over sheets, and an empty board has none', () => {
   assert.deepEqual(draw().map(({ title }) => title), []);
   for (let i = 1; i <= 60; i++) boards.setLine(board.id, { name: 'Комната ' + i });
-  const sheets = page('Перечень линий');
+  const sheets = page('Перелік ліній');
   assert(sheets.length > 1);
   assert.deepEqual(sheets.flatMap(({ svg }) => texts(svg).filter(text => /^Л\d+$/.test(text))), board.lines.map(({ number }) => 'Л' + number));
 });
@@ -145,9 +145,9 @@ test('the list warns of lines that a generator or an inverter keeps alive', () =
   line(add('breaker', inverter, { poles: '1' }), 'Котёл');
   const heavy = add('breaker', inlet, { poles: '1' });
   line(heavy, 'Плита');
-  const found = texts(page('Перечень линий')[0].svg);
-  assert(found.includes('Есть резервное питание: инвертор UZ1. Без сети под напряжением могут быть: Л1.'), found.join('; '));
-  assert(!found.some(text => text.startsWith('Отключить')), 'QS1 does not switch off what the inverter feeds');
+  const found = texts(page('Перелік ліній')[0].svg);
+  assert(found.includes('Є резервне живлення: інвертор UZ1. Без мережі під напругою можуть бути: Л1.'), found.join('; '));
+  assert(!found.some(text => text.startsWith('Вимкнути')), 'QS1 does not switch off what the inverter feeds');
   assert.deepEqual(found.slice(found.indexOf('Л2')).includes('UZ1'), false);
-  assert(!stickers(page('Наклейки')[0].svg).some(({ texts }) => texts.some(({ text }) => text === 'UZ1')), 'an inverter stands beside the board');
+  assert(!stickers(page('Наліпки')[0].svg).some(({ texts }) => texts.some(({ text }) => text === 'UZ1')), 'an inverter stands beside the board');
 });

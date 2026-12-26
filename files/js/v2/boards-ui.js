@@ -240,9 +240,9 @@ const boardsUi = (() => {
     // ---- the diagram and the rail ----
 
     // Three sets of sheets: "diagram" goes into the documents, "labels" are cut and glued to the board, "protocol" is filled in by hand.
-    const FILES = {labels: ' наклейки', protocol: ' измерения'};
+    const FILES = {labels: ' наліпки', protocol: ' вимірювання'};
     const sheetsOf = (board, set = 'diagram', survey = boards.survey()) =>
-        ({labels: boardLabels, protocol: boardProtocol}[set] || boardDiagram).sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('ru-RU')});
+        ({labels: boardLabels, protocol: boardProtocol}[set] || boardDiagram).sheets(board, {survey, withReserve: wiringLayers.withReserve, date: new Date().toLocaleDateString('uk-UA')});
 
     // The drawing font comes with the PDF library. The window and pictures of a sheet need it as well.
     let font = '';
