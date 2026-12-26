@@ -147,28 +147,11 @@
   <script>
 // печать документа
   	function clickEvent() {
-  		var element = document.getElementById('SvgjsG1012');
-  		var element2 = document.getElementById('SvgjsG1352');
-  		var i = 0 ;
-  		if (element.style.display === 'none') {
-  			i = 1;
-  		} if (i === 0) {
-  			element.style.display = 'none';
-  			element2.style.display = 'none';
- pdfprint = 0; // флаг печати для запрета масштабирования в файле app.3.0.min (раньше в planer.js )
- PRNT(); element.style.display = 'block';
- element2.style.display = 'block'; }else {
- 	PRNT();
- } }
- function PRNT() {
- 	planPrint.translated(() => printJS ( { printable : 'main_svg' , type : 'html' , font_size: '10px;',
- 		maxWidth : 'auto',
- 		showModal: 'true',
- 		modalMessage : 'Печать',
- 		imageStyle : 'width:100%;',
- //style : '@page {size: Letter landscape; }' // альбомный лист
- 	} ))
- }
+  		planPrint.sheet(() => printJS({
+  			printable: 'main_svg', type: 'html', font_size: '10px;', maxWidth: 'auto',
+  			showModal: 'true', modalMessage: 'Печать', imageStyle: 'width:100%;'
+  		}));
+  	}
 </script>
 <script>
 	function saveAndReload() {

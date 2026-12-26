@@ -48,6 +48,7 @@ export async function startEditor() {
 
     const editor = {
       base, browser, client, directory, close, revision: undefined,
+      errors: pageErrors, // a test that causes an error on purpose takes it out of here
 
       async raw(name, args = {}) {
         const reply = await client.callTool({ name, arguments: args });
