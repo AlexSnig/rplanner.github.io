@@ -444,12 +444,14 @@
 			pad(d.getHours()) + '-' + pad(d.getMinutes()) + '-' + pad(d.getSeconds());
 	}
 
-	function downloadCsv(rows) {
-		var csv = '\ufeff' + [['Раздел', 'Наименование', 'Количество']].concat(rows).map(function (row) {
+	// boards-ui.js passes its own columns and file name.
+	window.downloadCsv = downloadCsv;
+	function downloadCsv(rows, header, name) {
+		var csv = '\ufeff' + [header || ['Раздел', 'Наименование', 'Количество']].concat(rows).map(function (row) {
 			return row.map(csvCell).join(';');
 		}).join('\r\n');
 		var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-		var filename = 'Комплектация розеток и выключателей ' + exportDate() + '.csv';
+		var filename = (name || 'Комплектация розеток и выключателей') + ' ' + exportDate() + '.csv';
 		if (window.navigator && navigator.msSaveOrOpenBlob) {
 			navigator.msSaveOrOpenBlob(blob, filename);
 			return;

@@ -55,6 +55,7 @@ const wiringLayers = (() => {
         document.getElementById('wiring_reserve_length').textContent = metres(layers.withReserve(full));
         const field = document.getElementById('wiring_reserve');
         if (field !== document.activeElement) field.value = reserve;
+        boardsUi.renderSummary();
     }
     $(function() {
         const mobileSheet = document.getElementById('compact_sheet');

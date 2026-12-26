@@ -1,0 +1,326 @@
+// The window with the contents of boards, the row «Линия» in the menu of a cable and the button on the wiring sheet.
+// The data and its rules live in boards.js.
+const boardsUi = (() => {
+    let dialog, tabs, content;
+    let shown = null; // ID of the open board
+    let symbol = null; // ID of a symbol that has no board yet, when the window was opened from it
+    let selected = null; // ID of the device whose fields are open
+    let message = '';
+    let timer = 0, pointerDown = false;
+
+    const metres = value => value.toFixed(2).replace('.', ',') + ' м';
+    const cableTitle = title => title.replace(/^Кабель (с сечением )?/, '');
+    const lineIn = (board, line) => (board.name || 'Щит') + ' · ' + boards.lineTitle(line);
+    const isSymbol = item => boards.SYMBOLS.includes(item?.props?.name);
+
+    // Names come from the user and from files, so they only ever become text nodes.
+    function el(tag, {key, ...props} = {}, ...children) {
+        const node = Object.assign(document.createElement(tag), props);
+        if (key) node.dataset.key = key;
+        node.append(...children.filter(child => child || child === 0));
+        return node;
+    }
+
+    function choice(key, options, value, onpick, props) {
+        const select = el('select', {key, ...props}, ...options.map(([id, title]) => new Option(title, id)));
+        select.value = value ?? '';
+        select.onchange = () => onpick(select.value);
+        return select;
+    }
+
+    function input(key, value, onput, props) {
+        const field = el('input', {key, value: value ?? '', ...props});
+        field.onchange = () => {
+            if (field.validity.valid) return onput(field.value.trim());
+            message = 'Это значение не подходит, поэтому оставлено прежнее.';
+            schedule();
+        };
+        return field;
+    }
+    const number = (key, value, onput, props) =>
+        input(key, value, text => onput(text === '' ? null : Number(text)), {type: 'number', min: 0, step: 'any', ...props});
+    const labelled = (title, field) => el('label', {}, el('span', {textContent: title}), field);
+    const button = (key, textContent, onclick, props) => el('button', {type: 'button', key, textContent, onclick, ...props});
+
+    // Every change here is one undo step, saved like a change of the drawing.
+    function commit(work) {
+        message = '';
+        try {
+            work();
+            project.localSave();
+        } catch (error) {
+            message = 'Не получилось: ' + error.message;
+        }
+        schedule();
+    }
+
+    // Drawing the window anew under a pressed mouse button would swallow the click.
+    function schedule() {
+        if (timer || pointerDown || !dialog?.open) return;
+        timer = setTimeout(render);
+    }
+
+    function symbolTitle(id) {
+        const {props} = ITEMS[id];
+        const room = ROOMS2[props.id_room]?.zones?.map(zone => zone.name).find(name => name && name !== 'none');
+        return (global_tools[props.name]?.title || props.name) + (room ? ' · ' + room : '');
+    }
+
+    // ---- the window ----
+
+    function render() {
+        timer = 0;
+        if (!dialog.open) return;
+        if (shown && !boards.all().some(({id}) => id === shown)) shown = null; // it was undone or deleted by an agent
+        if (symbol && !isSymbol(ITEMS[symbol])) symbol = null;
+        if (!shown && !symbol) shown = boards.all()[0]?.id ?? null;
+        const focus = dialog.contains(document.activeElement) && document.activeElement.dataset.key;
+        const scroll = content.scrollTop;
+        tabs.replaceChildren(
+            ...boards.all().map(({id, name}) => button('tab:' + id, name || 'Щит', () => open(id), {ariaPressed: String(id === shown)})),
+            button('add', '＋ Щит', () => commit(() => { create(); }))
+        );
+        content.replaceChildren(...shown ? contents(boards.get(shown)) : [empty()]);
+        content.scrollTop = scroll;
+        if (focus) {
+            const field = [...dialog.querySelectorAll('[data-key]')].find(node => node.dataset.key === focus);
+            field?.focus();
+            if (field?.matches('input')) field.select();
+        }
+    }
+
+    function create(item = null) {
+        shown = boards.setBoard({item}).id;
+        symbol = selected = null;
+    }
+
+    function empty() {
+        return el('p', {className: 'boards_empty'},
+            symbol ? `«${symbolTitle(symbol)}» пока без наполнения. ` : 'В проекте пока нет щитов. ',
+            button('create', 'Создать щит', () => commit(() => create(symbol))));
+    }
+
+    function contents(board) {
+        const survey = boards.survey();
+        return [
+            el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
+            settings(board), devices(board, survey), lines(board, survey), cables(survey)
+        ];
+    }
+
+    function settings(board) {
+        const {used, unknown, free} = boards.modules(board);
+        const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
+        const symbols = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(other => other !== board && other.item === id));
+        const sources = boards.all().filter(other => other !== board && !boards.feeds(board.id, other.id))
+            .flatMap(other => other.lines.map(line => [line.id, lineIn(other, line)]));
+        const space = `Занято ${String(used).replace('.', ',')} мод.` +
+            (unknown ? ` и ещё аппаратов без указанной ширины: ${unknown}.` : '') +
+            (free === null ? '' : free < 0 ? ` Не хватает мест: ${String(-free).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
+        return el('section', {className: 'boards_settings'},
+            labelled('Название', input('name', board.name, name => set({name}))),
+            labelled('Щиток на плане', choice('item', [['', 'Нет на плане'], ...symbols.map(id => [id, symbolTitle(id)])], ITEMS[board.item] && board.item, item => set({item}))),
+            labelled('Питание', choice('fed_by', [['', 'Ввод'], ...sources], board.fed_by, fed_by => set({fed_by}))),
+            labelled('Мест, мод.', number('places', board.places, places => set({places}), {min: 1, max: 1000, step: 1})),
+            el('p', {className: free < 0 ? 'boards_warning' : '', textContent: space}),
+            el('div', {className: 'boards_actions'},
+                button('csv', 'Скачать CSV', () => window.downloadCsv(boards.csvRows(board, boards.survey(), wiringLayers.withReserve), boards.CSV_HEADER, board.name || 'Щит')),
+                button('delete', 'Удалить щит', () => {
+                    if ((board.devices.length || board.lines.length) && !confirm(`Удалить «${board.name}» вместе с аппаратами и линиями? Кабели на плане останутся.`)) return;
+                    commit(() => boards.remove(board.id));
+                }, {className: 'boards_delete'})));
+    }
+
+    const kinds = () => Object.entries(boards.KINDS).map(([kind, {title}]) => [kind, title]);
+
+    function adder(board, from, title) {
+        const options = [['', title], ...from ? [['line', 'Линия']] : [], ...kinds()];
+        return choice('add:' + (from || ''), options, '', kind => commit(() => {
+            if (kind === 'line') boards.setLine(board.id, {device: from});
+            else selected = boards.setDevice(board.id, {kind, from}).id;
+        }), {className: 'boards_add', ariaLabel: title});
+    }
+
+    function devices(board, survey) {
+        const rows = boards.tree(board).flatMap(({device, depth, lines}) => {
+            const {id} = device, siblings = board.devices.filter(({from}) => from === device.from);
+            const indent = node => { node.style.setProperty('--depth', depth); return node; };
+            const width = boards.widthOf(device);
+            return [
+                indent(el('div', {className: 'boards_device'},
+                    button('device:' + id, boards.title(device), () => { selected = selected === id ? null : id; schedule(); }, {className: 'boards_title', ariaExpanded: String(selected === id)}),
+                    el('span', {className: 'boards_ratings', textContent: boards.ratings(device)}),
+                    el('span', {className: 'boards_width', textContent: width ? String(width).replace('.', ',') + ' мод.' : 'ширина?'}),
+                    button('up:' + id, '↑', () => commit(() => boards.moveDevice(id, -1)), {disabled: siblings[0] === device, ariaLabel: 'Выше'}),
+                    button('down:' + id, '↓', () => commit(() => boards.moveDevice(id, 1)), {disabled: siblings.at(-1) === device, ariaLabel: 'Ниже'}),
+                    device.kind === 'spd' ? el('span', {className: 'boards_add'}) : adder(board, id, '＋ Добавить'))),
+                selected === id && indent(editor(board, device)),
+                ...lines.map(line => indent(el('div', {className: 'boards_branch', textContent: '→ ' + [boards.lineTitle(line), ...cableParts(survey.lines.get(line.id))].join(' · ')})))
+            ].filter(Boolean);
+        });
+        return el('section', {}, el('h3', {textContent: 'Аппараты'}), ...rows, adder(board, null, '＋ Аппарат на вводе'));
+    }
+
+    function editor(board, device) {
+        const {id} = device;
+        const set = values => commit(() => boards.setDevice(board.id, {id, ...values}));
+        const {fields} = boards.KINDS[device.kind] || boards.KINDS.other;
+        const feeders = board.devices.filter(other => other !== device && other.kind !== 'spd' && !boards.below(board, id).has(other.id));
+        return el('div', {className: 'boards_editor'},
+            labelled('Аппарат', choice('kind', boards.KINDS[device.kind] ? kinds() : [[device.kind, device.kind], ...kinds()], device.kind, kind => set({kind}))),
+            labelled('Питание от', choice('from', [['', 'Ввод щита'], ...feeders.map(other => [other.id, [boards.title(other), boards.ratings(other)].filter(Boolean).join(' ')])], device.from, from => set({from}))),
+            ...[...fields, 'width'].map(field => {
+                const {title, values, flag, max} = boards.FIELDS[field];
+                if (flag) return labelled(title, el('input', {type: 'checkbox', key: field, checked: Boolean(device[field]), onchange: event => set({[field]: event.target.checked})}));
+                if (values) return labelled(title, choice(field, [['', '—'], ...Object.entries(values)], device[field], value => set({[field]: value})));
+                return labelled(title, number(field, device[field], value => set({[field]: value || null}), {max, placeholder: field === 'width' && boards.widthOf(device) || ''}));
+            }),
+            labelled('Обозначение', input('device_name', device.name, name => set({name}))),
+            labelled('Примечание', input('note', device.note, note => set({note}))),
+            button('remove', 'Удалить аппарат', () => commit(() => boards.remove(id)), {className: 'boards_delete'}));
+    }
+
+    const cableParts = ({types, length}) => types.length
+        ? [types.map(({title, count}) => cableTitle(title) + (count > 1 ? ` (${count})` : '')).join(', '), metres(length)] : ['кабеля нет'];
+
+    function lines(board, survey) {
+        const feeders = [['', '—'], ...board.devices.filter(({kind}) => kind !== 'spd')
+            .map(device => [device.id, [boards.title(device), boards.ratings(device)].filter(Boolean).join(' ')])];
+        const head = ['№', 'Название', 'Аппарат', 'Кабель', 'Длина', 'С запасом', ''];
+        const rows = board.lines.map(line => {
+            const set = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));
+            const data = survey.lines.get(line.id), [types, length] = cableParts(data);
+            const fed = boards.all().filter(({fed_by}) => fed_by === line.id).map(({name}) => ' → ' + name).join('');
+            return [
+                number('number:' + line.id, line.number, number => set({number: number ?? line.number}), {min: 1, max: 9999, step: 1, className: 'boards_number', ariaLabel: 'Номер линии'}),
+                input('line:' + line.id, line.name, name => set({name}), {placeholder: 'Например, розетки кухни', ariaLabel: 'Название линии'}),
+                choice('breaker:' + line.id, feeders, line.device, device => set({device}), {ariaLabel: 'Аппарат линии'}),
+                types + fed, length || '', data.types.length ? metres(wiringLayers.withReserve(data.length)) : '',
+                button('drop:' + line.id, '×', () => commit(() => boards.remove(line.id)), {ariaLabel: 'Удалить линию ' + line.number, title: 'Удалить линию. Кабель на плане останется'})
+            ];
+        });
+        return el('section', {}, el('h3', {textContent: 'Линии'}),
+            rows.length ? el('div', {className: 'boards_table'}, el('table', {},
+                el('thead', {}, el('tr', {}, ...head.map(textContent => el('th', {textContent})))),
+                el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map(cell => el('td', {}, cell))))))) : '',
+            button('add_line', '＋ Линия', () => commit(() => boards.setLine(board.id, {}))));
+    }
+
+    function cables({free, conflicts}) {
+        const total = free.reduce((sum, {length}) => sum + length, 0);
+        return el('section', {className: 'boards_cables'},
+            free.length ? el('p', {textContent: `Кабелей без линии: ${free.length} (${metres(total)}).`}) : '',
+            conflicts.size ? el('p', {className: 'boards_warning', textContent: `Кабелей, у которых в распределительной коробке сходятся разные линии: ${conflicts.size}. Выберите линию каждому из них.`}) : '',
+            el('p', {className: 'boards_hint', textContent: 'Чтобы привязать кабель, откройте лист «Электропроводка», нажмите на кабель правой кнопкой и выберите «Линия». Кабели после распределительной коробки подхватят её сами.'}));
+    }
+
+    function open(id = null) {
+        shown = id;
+        symbol = null;
+        selected = null;
+        show();
+    }
+
+    function show() {
+        message = '';
+        if (!dialog.open) {
+            RESET();
+            tool_deactivate();
+            CABLES_SOCKET.update_length();
+            dialog.showModal();
+        }
+        schedule();
+    }
+
+    // ---- menus on the plan ----
+
+    function boardMenu(item) {
+        const row = document.getElementById('cm-furniture--board');
+        row.style.display = isSymbol(item) ? '' : 'none';
+        row.onclick = () => {
+            const board = boards.all().find(board => board.item === item.props.id);
+            open(board?.id);
+            if (!board) symbol = item.props.id;
+        };
+    }
+
+    function cableMenu(cable) {
+        const row = document.getElementById('cm-tree--line');
+        const own = cable.getClassName() === cabling_socket.class_name_obj;
+        row.style.display = own ? '' : 'none';
+        if (!own) return;
+        const {owner, conflicts} = boards.survey(), current = owner.get(cable.id);
+        const ends = cable.vertexes.map(({id}) => id.split('|s|')[0]);
+        const near = board => ends.includes(board.item) ? 0 : 1;
+        const group = (label, options) => {
+            const node = el('optgroup', {label});
+            node.append(...options.map(([value, title]) => new Option(title, value)));
+            return node;
+        };
+        const found = current && boards.findLine(current.line);
+        const select = row.querySelector('select');
+        select.replaceChildren(
+            new Option(current?.inherited ? lineIn(found.board, found.line) + ' (через коробку)' : conflicts.has(cable.id) ? 'В коробке разные линии' : 'Без линии', ''),
+            ...boards.all().sort((a, b) => near(a) - near(b)).map(board =>
+                group(board.name || 'Щит', [...board.lines.map(line => [line.id, boards.lineTitle(line)]), ['board:' + board.id, '＋ Новая линия']])),
+            ...ends.filter(id => isSymbol(ITEMS[id]) && !boards.all().some(({item}) => item === id))
+                .map(id => group(symbolTitle(id), [['symbol:' + id, '＋ Новый щит и линия']]))
+        );
+        select.value = current && !current.inherited ? current.line : '';
+        select.onchange = () => {
+            const [kind, id] = select.value.split(':');
+            commit(() => {
+                if (kind === 'symbol') boards.setLine(boards.setBoard({item: id}).id, {cables: [cable.id]});
+                else if (kind === 'board') boards.setLine(id, {cables: [cable.id]});
+                else boards.assign(cable.id, select.value || null);
+            });
+            RESET();
+        };
+    }
+
+    // HTML for the hint shown over a cable.
+    function cableNote(id) {
+        if (!boards.all().length) return '';
+        const {owner, conflicts} = boards.survey(), found = owner.has(id) && boards.findLine(owner.get(id).line);
+        const text = found ? lineIn(found.board, found.line) : conflicts.has(id) ? 'В коробке сходятся разные линии' : '';
+        return text && ' ' + el('em', {textContent: text}).outerHTML;
+    }
+
+    // Called with the summary of the wiring sheet.
+    function renderSummary() {
+        const count = boards.all().length ? boards.survey().free.length : 0;
+        document.getElementById('wiring_free').hidden = !count;
+        document.getElementById('wiring_free_count').textContent = count;
+    }
+
+    $(() => {
+        dialog = document.getElementById('boards_dialog');
+        tabs = document.getElementById('boards_tabs');
+        content = document.getElementById('boards_content');
+        boards.onchange = () => {
+            schedule();
+            wiringLayers.schedule();
+        };
+        document.getElementById('open_boards').onclick = () => open();
+        document.getElementById('boards_close').onclick = () => dialog.close();
+        // The core listens on the whole document: Delete there removes the selected object, a click draws.
+        // Only undo and redo may pass, and only when they are not meant for the text of a field.
+        const isUndo = event => (event.ctrlKey || event.metaKey) && event.code === 'KeyZ' && !event.target.matches('input:not([type="checkbox"])');
+        for (const type of ['keydown', 'keyup', 'keypress']) {
+            dialog.addEventListener(type, event => { if (!isUndo(event)) event.stopPropagation(); });
+        }
+        for (const type of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel', 'touchstart', 'touchmove', 'touchend', 'paste', 'copy', 'cut']) {
+            dialog.addEventListener(type, event => event.stopPropagation(), {passive: true});
+        }
+        dialog.addEventListener('pointerdown', () => { pointerDown = true; });
+        for (const type of ['pointerup', 'pointercancel']) {
+            window.addEventListener(type, () => {
+                if (!pointerDown) return;
+                pointerDown = false;
+                setTimeout(schedule);
+            }, true);
+        }
+    });
+
+    return {open, boardMenu, cableMenu, cableNote, renderSummary};
+})();
