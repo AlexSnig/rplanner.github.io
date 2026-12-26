@@ -20,7 +20,7 @@ const boardChecks = (() => {
         B1: {2: [17.5, 24, 32, 41, 57], 3: [15.5, 21, 28, 36, 50]},
         C: {2: [19.5, 27, 36, 46, 63], 3: [17.5, 24, 32, 41, 57]}
     };
-    const WHERE = {A2: 'в утеплённой стене', B2: 'в трубе', B1: 'в пустоте без трубы', C: 'в штукатурке или по стене'};
+    const WHERE = {A2: 'в утеплённой стене', B2: 'в трубе или узкой пустоте', B1: 'без трубы в пустоте от 5 диаметров кабеля', C: 'в штукатурке или по стене'};
     const RATINGS = [6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63];
     // ПУЕ:2026, 3.1.32: In <= Iz, and I2 <= 1.3 Iz for a breaker with a thermal release. I2 is the current that surely
     // trips it: 1.45 In for household breakers by EN 60898-1. So the second condition is always the stricter one.
@@ -54,6 +54,7 @@ const boardChecks = (() => {
         const roomOf = ({id_room, pc}) => ROOMS2[id_room] || Object.values(ROOMS2).find(({polygon}) => pc && polygon.length && LIB.isPointOverPolygon(pc, polygon));
         const wet = new Set(Object.values(ROOMS2).filter(({zones}) => (zones || []).some(({name}) => WET_NAMES.test(name))));
         for (const {props} of Object.values(ITEMS)) if (BATHS.test(props?.name) && roomOf(props)) wet.add(roomOf(props));
+        const isInWet = point => [...wet].some(({polygon}) => polygon.length && LIB.isPointOverPolygon(point, polygon, 0));
         // Thermostat → its heating cables. A mat may lie in a bathroom while the thermostat hangs outside.
         const heated = new Map();
         for (const {vertexes} of Object.values(CABLES_WARM_FLOOR)) {
@@ -68,7 +69,7 @@ const boardChecks = (() => {
             const {group} = global_tools[name] || {};
             const kind = SOCKETS.includes(name) ? 'socket' : name === 'wire_stove' ? 'stove' : name === 'wire_light' || group === 'lights' ? 'lamp'
                 : name === 'socket_thermo' && heated.has(id) ? 'heat' : group === 'switches' ? 'switch' : group === 'wires' || /^fan/.test(name) ? 'other' : null;
-            return kind && {kind, wet: wet.has(roomOf(props)) || (kind === 'heat' && heated.get(id).some(pc => wet.has(roomOf({pc}))))};
+            return kind && {kind, wet: wet.has(roomOf(props)) || (kind === 'heat' && heated.get(id).some(isInWet))};
         };
         return new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cable.vertexes.map(consumer).filter(Boolean)]));
     }

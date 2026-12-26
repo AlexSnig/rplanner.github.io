@@ -37,8 +37,9 @@ const boards = (() => {
         meter: {title: 'Счётчик', fields: ['poles', 'current']},
         other: {title: 'Другой аппарат', fields: ['poles', 'current', 'phase']}
     };
-    // Reference methods of IEC 60364-5-52, table B.52.1, for a cable with several cores: items 60 and 42, 40, 57 and 20, 2.
-    const LAYING = {B2: 'В трубе или гофре', B1: 'В пустоте без трубы', C: 'В штукатурке или по стене', A2: 'В утеплённой стене'};
+    // Reference methods of IEC 60364-5-52, table B.52.1, for a cable with several cores: items 60, 42 and 40, 40, 57 and 20, 2.
+    // Without a conduit a void counts as B2 below 5 cable diameters and as B1 from there on.
+    const LAYING = {B2: 'В трубе, гофре или узкой пустоте', B1: 'Без трубы в пустоте от 5 диаметров кабеля', C: 'В штукатурке или по стене', A2: 'В утеплённой стене'};
     const COMMON = ['kind', 'from', 'name', 'note', 'width'];
     const BOXES = ['electric_box', 'electric_box_wall'];
     const SYMBOLS = ['electric_shield', 'electric_shield_internal', 'electric_shield_old'];

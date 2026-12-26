@@ -1164,7 +1164,7 @@ const agentCommands = (() => {
             lines: list(object({
                 id: text('Line to change. Omit to add one.'), number: {type: 'integer', minimum: 1, maximum: 9999, description: 'Defaults to the next number of this board.'},
                 name: {type: 'string', description: 'What the line feeds'}, device: nullable(text('Device ID')),
-                laying: nullable({type: 'string', enum: Object.keys(boardModel.LAYING), description: 'How the cables are laid, by IEC 60364-5-52: B2 = in conduit, B1 = without conduit in a building void at least 5 cable diameters high, such as above a suspended ceiling, C = in plaster or on the wall, A2 = in conduit in a thermally insulated wall. It decides the highest breaker rating.'}),
+                laying: nullable({type: 'string', enum: Object.keys(boardModel.LAYING), description: 'How the cables are laid, by IEC 60364-5-52: B2 = in conduit, or without it in a building void lower than 5 cable diameters, B1 = without conduit in a void of 5 to 20 cable diameters, such as above a suspended ceiling, C = in plaster or on the wall, A2 = in conduit in a thermally insulated wall. It decides the highest breaker rating.'}),
                 cables: {type: 'array', items: text('Cable ID'), maxItems: 200, description: 'All cables of the line; replaces the previous list. Cables behind a junction box need not be listed.'}
             }), 'Lines')
         },

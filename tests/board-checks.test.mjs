@@ -99,7 +99,7 @@ test('the breaker has to protect the thinnest cable of the line', () => {
   line(device, 'wire_3_40', [socket]);
   const [{ level, clause, text }] = run();
   assert.deepEqual([level, clause], ['unknown', 'п. 8.7, ПУЕ:2026 п. 3.1.32']);
-  assert.equal(text, 'Л1: Автомат C25 · 1P подходит для кабеля 4 мм², только если он проложен в трубе, в пустоте без трубы, в штукатурке или по стене. Укажите прокладку линии.');
+  assert.equal(text, 'Л1: Автомат C25 · 1P подходит для кабеля 4 мм², только если он проложен в трубе или узкой пустоте, без трубы в пустоте от 5 диаметров кабеля, в штукатурке или по стене. Укажите прокладку линии.');
   boards.setDevice(board, { id: device, current: 32 });
   assert.match(run()[0].text, /только если он проложен в штукатурке или по стене\./);
 
