@@ -7,6 +7,7 @@
 const boardLabels = (() => {
     const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
     const diagram = typeof boardDiagram === 'undefined' ? require('./board-diagram.js') : boardDiagram;
+    const {say} = typeof printLanguage === 'undefined' ? require('./print-language.js') : printLanguage;
     const {wrap, measure, HEIGHT} = diagram;
     const {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, table, squeeze, under, finish, cableNames, phaseOf, sourceNames, breakerOf, rcdOf} = diagram.parts;
 
@@ -28,7 +29,7 @@ const boardLabels = (() => {
     // A breaker without lines gets an empty sticker to write on.
     function content(board, device, lines, width, height) {
         const ids = model.below(board, device.id), group = board.lines.filter(line => ids.has(line.device));
-        const title = (model.KINDS[device.kind] || model.KINDS.other).title;
+        const title = say((model.KINDS[device.kind] || model.KINDS.other).title);
         const texts = lines.map(model.lineTitle);
         if (group.length) texts.push(`${lines.length ? '' : title + ' '}${ranges(group)}`);
         else if (!lines.length && !['breaker', 'rcbo'].includes(device.kind)) texts.push(title);
@@ -56,7 +57,7 @@ const boardLabels = (() => {
             for (const {device, lines, width} of devices) {
                 const own = Math.min(width * pitch, INNER);
                 if (!piece || used + own > INNER + 0.01) {
-                    found.push(piece = {title: `Ряд ${i + 1}` + (piece ? ', продолжение' : ''), devices: []});
+                    found.push(piece = {title: `Ряд ${i + 1}` + (piece ? ', продовження' : ''), devices: []});
                     used = 0;
                 }
                 piece.devices.push({device, lines, width: own});
@@ -80,12 +81,12 @@ const boardLabels = (() => {
             }).join('');
         });
         const ruler = line(0, 0, 100, 0) + Array.from({length: 11}, (_, i) => line(i * 10, i % 5 ? -1.5 : -2.5, i * 10, 0)).join('') +
-            text(103, 0, 'Эта линия — 100 мм. Печатайте в масштабе 100 % («Фактический размер») и проверьте её линейкой.', {size: 2.8});
+            text(103, 0, 'Ця лінія — 100 мм. Друкуйте в масштабі 100 % («Фактичний розмір») і перевірте її лінійкою.', {size: 2.8});
         const unknown = board.devices.filter(device => !model.isSource(device) && !model.widthOf(device)).map(({id}) => codes.get(id));
-        const note = unknown.length ? text(0, 6, wrap(`Ширина не указана, наклейка наименьшая: ${unknown.join(', ')}. Разрежьте ряд по аппаратам.`, INNER, 2.8, 1)[0], {size: 2.8, fill: RED}) : '';
+        const note = unknown.length ? text(0, 6, wrap(`Ширину не вказано, наліпка найменша: ${unknown.join(', ')}. Розріжте ряд за апаратами.`, INNER, 2.8, 1)[0], {size: 2.8, fill: RED}) : '';
         const perSheet = Math.max(1, Math.floor((SPACE - bottom + 3) / step));
         return Array.from({length: Math.ceil(drawn.length / perSheet)}, (_, page) => ({
-            title: 'Наклейки',
+            title: 'Наліпки',
             content: drawn.slice(page * perSheet, (page + 1) * perSheet).map((strip, i) => `<g transform="translate(${MARGIN} ${TOP + i * step})">${strip}</g>`).join('') +
                 `<g transform="translate(${MARGIN} ${HEIGHT - bottom + 3})">${ruler}${note}</g>`
         }));
@@ -96,10 +97,10 @@ const boardLabels = (() => {
     function list(board, survey, codes) {
         const backed = board.lines.filter(own => sourceNames(board, own.device));
         const columns = [
-            ['Линия', 13, own => 'Л' + own.number],
-            ['Назначение', 72, own => own.name],
+            ['Лінія', 13, own => 'Л' + own.number],
+            ['Призначення', 72, own => own.name],
             ['Автомат', 34, own => breakerOf(board, model.upstream(board, own.device))],
-            ['УЗО', 36, own => rcdOf(board, model.upstream(board, own.device))],
+            ['ПЗВ', 36, own => rcdOf(board, model.upstream(board, own.device))],
             ['Кабель', 30, own => cableNames(survey.lines.get(own.id).types).join(', ')],
             board.lines.some(own => phaseOf(board, own)) && ['Фаза', 11, own => phaseOf(board, own)],
             backed.length && ['Резерв', 22, own => sourceNames(board, own.device)]
@@ -109,15 +110,15 @@ const boardLabels = (() => {
         // All lines go off with one device only when nothing stands beside it. Its own upper terminals stay live, so it is not "the whole board".
         // A generator or an inverter in the board keeps its lines alive when the inlet is off.
         const main = !board.devices.some(model.isSource) && roots.length === 1 && ['switch', 'breaker', 'rcbo', 'rcd'].includes(roots[0].kind) && board.lines.every(({device}) => device) &&
-            `Отключить все линии: ${codes.get(roots[0].id)}`;
-        const kinds = new Set(backed.map(own => sourceNames(board, own.device, undefined, (at, device) => `${model.KINDS[device.kind].title.toLowerCase()} ${model.codes(at).get(device.id)}`)));
-        const warning = backed.length ? wrap(`Есть резервное питание: ${[...kinds].join(', ')}. Без сети под напряжением могут быть: ${ranges(backed)}.`, width - 4, size) : [];
+            `Вимкнути всі лінії: ${codes.get(roots[0].id)}`;
+        const kinds = new Set(backed.map(own => sourceNames(board, own.device, undefined, (at, device) => `${say(model.KINDS[device.kind].title).toLowerCase()} ${model.codes(at).get(device.id)}`)));
+        const warning = backed.length ? wrap(`Є резервне живлення: ${[...kinds].join(', ')}. Без мережі під напругою можуть бути: ${ranges(backed)}.`, width - 4, size) : [];
         const top = 9 + (warning.length && warning.length * size * LEADING + 1);
         return table(columns, board.lines, {top, bottom: SPACE, size}).map(({content, end}) => {
             const title = wrap(board.name || 'Щит', main ? width / 2 : width - 4, 5, 1)[0];
             const parts = [box(0, 0, width, end, {width: 0.4}), text(2, 6.2, title, {size: 5}), block(2, 9 + size, warning, {size, fill: RED}), content];
             if (main) parts.push(text(width - 2, 6.2, squeeze(main, width / 2 - 6, size, 1).lines[0], {size, align: 1}));
-            return {title: 'Перечень линий', content: `<g transform="translate(${MARGIN} ${TOP})">${parts.join('')}</g>`};
+            return {title: 'Перелік ліній', content: `<g transform="translate(${MARGIN} ${TOP})">${parts.join('')}</g>`};
         });
     }
 

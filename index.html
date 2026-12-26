@@ -47,6 +47,8 @@
 	<script src="/files/js/v2/local-project.js"></script>
 	<script src="/files/js/v2/lighting-controls.js"></script>
 	<script src="/files/js/v2/wiring-layers.js"></script>
+	<script src="/files/js/v2/print-language.js"></script>
+	<script src="/files/js/v2/plan-print.js"></script>
 	<script src="/files/js/v2/boards.js"></script>
 	<script src="/files/js/v2/board-checks.js"></script>
 	<script src="/files/js/v2/board-diagram.js"></script>
@@ -114,7 +116,11 @@
 							</div>
 							<div class="planner_ui_function print">
 								<a onclick="clickEvent()"></a>
-								<div class="planner_ui_function_note">Печать</div>
+								<div class="planner_ui_function_note">Печать листа на экране</div>
+							</div>
+							<div class="planner_ui_function pdf">
+								<a id="save_pdf">PDF</a>
+								<div class="planner_ui_function_note">Скачать все листы в PDF</div>
 							</div>
 							<script>
 // вкладка Помещения
@@ -153,13 +159,13 @@
  	PRNT();
  } }
  function PRNT() {
- 	printJS ( { printable : 'main_svg' , type : 'html' , font_size: '10px;',
+ 	planPrint.translated(() => printJS ( { printable : 'main_svg' , type : 'html' , font_size: '10px;',
  		maxWidth : 'auto',
  		showModal: 'true',
  		modalMessage : 'Печать',
  		imageStyle : 'width:100%;',
  //style : '@page {size: Letter landscape; }' // альбомный лист
- 	} )
+ 	} ))
  }
 </script>
 <script>

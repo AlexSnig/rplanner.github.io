@@ -18,7 +18,7 @@ const draw = () => protocol.sheets(board, { survey: boards.survey({ cables: [], 
 const texts = svg => [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(([, text]) => text);
 // Texts of the table between a line and the next one.
 const row = (svg, number, nth = 0) => {
-  const all = texts(svg), at = all.flatMap((text, i) => text === 'Л' + number ? [i] : [])[nth], end = all.findIndex((text, i) => i > at && /^(Л\d+$|R изоляции:)/.test(text));
+  const all = texts(svg), at = all.flatMap((text, i) => text === 'Л' + number ? [i] : [])[nth], end = all.findIndex((text, i) => i > at && /^(Л\d+$|R ізоляції:)/.test(text));
   return all.slice(at, end);
 };
 
@@ -41,8 +41,8 @@ test('a line is measured on every source, its cable only once', () => {
   assert.deepEqual(protocol.records(board).map(({ own, source }) => [own.number, source?.kind ?? null]), [[1, null], [1, 'generator'], [1, 'inverter'], [2, null]]);
   const [svg] = draw();
   // Cable, RCD with its two cells, continuity, insulation and polarity.
-  assert.deepEqual(row(svg, 1, 1), ['Л1', 'то же при питании от G1', 'QF2 C16', '—', '—', '—', '—', '—', '—', '—']);
-  assert.match(texts(svg).join(' '), /снимите напряжение, отключите приборы и УЗИП, остановите G1, UZ1, отсоедините N от PE/);
+  assert.deepEqual(row(svg, 1, 1), ['Л1', 'те саме, живлення від G1', 'QF2 C16', '—', '—', '—', '—', '—', '—', '—']);
+  assert.match(texts(svg).join(' '), /зніміть напругу, від'єднайте прилади й ПЗІП, зупиніть G1, UZ1, від'єднайте N від PE/);
 });
 
 test('protection on the grid side is not named for another source', () => {
@@ -56,8 +56,8 @@ test('protection on the grid side is not named for another source', () => {
 test('the form prints only the limits that were read in the standard', () => {
   line(add('breaker'), 'Свет');
   const found = texts(draw()[0]).join(' ');
-  assert.match(found, /не меньше 1 МОм при 500 В; для SELV и PELV не меньше 0,5 МОм при 250 В \(IEC 60364-6:2006, табл. 6A\)/);
-  assert.match(found, /Пределы для петли, тока и времени УЗО возьмите из проекта/);
+  assert.match(found, /не менше 1 МОм за 500 В; для SELV і PELV не менше 0,5 МОм за 250 В \(IEC 60364-6:2006, табл. 6A\)/);
+  assert.match(found, /Межі для петлі, струму й часу ПЗВ візьміть із проєкту/);
 });
 
 test('a long form goes on over sheets with a place to sign on each, and a board without lines has none', () => {
@@ -66,5 +66,5 @@ test('a long form goes on over sheets with a place to sign on each, and a board 
   const sheets = draw();
   assert(sheets.length > 1);
   assert.deepEqual(sheets.flatMap(svg => texts(svg).filter(text => /^Л\d+$/.test(text))), board.lines.map(({ number }) => 'Л' + number));
-  assert(sheets.every(svg => texts(svg).includes('Подпись:') && texts(svg).includes('Полярность')));
+  assert(sheets.every(svg => texts(svg).includes('Підпис:') && texts(svg).includes('Полярність')));
 });
