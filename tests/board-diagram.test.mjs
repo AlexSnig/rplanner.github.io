@@ -1,0 +1,138 @@
+// The one-line diagram and the DIN rail as data: columns, sheets, rails and texts. How they look is checked in the browser.
+import { beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const boards = require('../files/js/v2/boards.js');
+const diagram = require('../files/js/v2/board-diagram.js');
+
+let board, cables;
+beforeEach(() => {
+  boards.load({});
+  cables = [];
+  board = boards.setBoard({ name: 'ЩО-1' });
+});
+const add = (kind, from = null, fields = {}) => boards.setDevice(board.id, { kind, from, ...fields }).id;
+function line(device, type = 'wire_3_25', title = 'Кабель 3 x 2.5', length = 10, fields = {}) {
+  const id = 'cable' + cables.length;
+  cables.push({ id, type, title, length, ends: [] });
+  return boards.setLine(board.id, { device, cables: [id], ...fields }).id;
+}
+const draw = options => diagram.sheets(board, { survey: boards.survey({ cables, boxes: new Set() }), ...options });
+const texts = svg => [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map(([, text]) => text);
+
+test('a device stands above the first thing it feeds, and nothing shares a place', () => {
+  const inlet = add('breaker'), spd = add('spd', inlet), rcd = add('rcd', inlet);
+  const first = add('breaker', rcd), second = add('breaker', rcd), spare = add('breaker', inlet);
+  const [a, b, c] = [line(first), line(first), line(second)];
+  const loose = boards.setLine(board.id, {}).id;
+  const { nodes, columns, depth } = diagram.layout(board);
+  const place = id => { const { column, depth } = nodes.find(({ device, line }) => (device || line).id === id); return [column, depth]; };
+  assert.deepEqual([inlet, spd, rcd, first, a, b, second, c, spare, loose].map(place),
+    [[0, 0], [0, 1], [1, 1], [1, 2], [1, 3], [2, 3], [3, 2], [3, 3], [4, 1], [5, 0]]);
+  assert.deepEqual([columns, depth], [6, 3]);
+  assert.equal(new Set(nodes.map(({ column, depth }) => `${column}:${depth}`)).size, nodes.length);
+});
+
+test('a long diagram goes on over sheets, and each device and line is drawn once', () => {
+  const inlet = add('breaker', null, { poles: '3', current: 40, curve: 'C' }), rcd = add('rcd', inlet, { poles: '4', current: 40, leakage: 30 });
+  for (let i = 1; i <= 25; i++) line(add('breaker', rcd, { poles: '1', current: 16, curve: 'B' }), undefined, undefined, i, { name: 'Комната ' + i });
+  const sheets = draw({ date: '26.12.2026' });
+  assert.deepEqual(sheets.map(({ title }) => title), ['Однолинейная схема', 'Однолинейная схема', 'Однолинейная схема', 'DIN-рейка']);
+  const found = sheets.map(({ svg }) => texts(svg)), all = found.slice(0, 3).flat();
+  for (let i = 1; i <= 25; i++) assert.equal(all.filter(text => text === 'Л' + i).length, 1, `line ${i}`);
+  for (let i = 1; i <= 26; i++) assert.equal(all.filter(text => text === 'QF' + i).length, 1, `breaker ${i}`);
+  assert(found[0].includes('л. 2') && !found[0].includes('л. 1'));
+  assert(found[1].includes('QD1, л. 1') && found[1].includes('л. 3'));
+  assert(found[2].includes('QD1, л. 2') && !found[2].includes('л. 4'));
+  assert(found[3].includes('26.12.2026 · лист 4 из 4'));
+  assert.equal(all.filter(text => text === '3×2,5 мм²').length, 25);
+});
+
+test('the table tells what is known about a line', () => {
+  const inlet = add('breaker', null, { phase: 'L2' });
+  const garage = line(inlet, 'wire_5_40', 'Кабель 5 x 4', 12.345, { name: 'Гараж', laying: 'C' });
+  boards.setBoard({ name: 'ЩГ', fed_by: garage });
+  let found = texts(draw()[0].svg);
+  assert(found.join(' ').includes('Гараж, питает ЩГ'));
+  for (const text of ['Л1', '5×4 мм²', '12,35', 'L2', 'В штукатурке', 'Прокладка', 'Фаза', 'Ввод']) assert(found.includes(text), text);
+  assert(!found.includes('С запасом, м'));
+  found = texts(draw({ withReserve: metres => metres * 1.1 })[0].svg);
+  assert(found.includes('С запасом, м') && found.includes('13,58'));
+
+  boards.setDevice(board.id, { id: inlet, phase: null });
+  boards.setLine(board.id, { id: garage, laying: null, cables: [], device: null });
+  found = texts(draw()[0].svg);
+  assert(!found.includes('Фаза') && !found.includes('Прокладка'));
+  assert(found.includes('нет на плане') && found.join(' ').includes('аппарат не выбран'));
+
+  board = boards.all()[1];
+  add('switch');
+  assert(texts(draw()[0].svg).join(' ').includes('От ЩО-1 Л1 Гараж'));
+});
+
+test('devices get letters and numbers, unless they have a name', () => {
+  const ids = [add('breaker'), add('breaker', null, { name: 'QF2' }), add('breaker'), add('rcd'), add('rcbo'), add('meter', null, { name: 'Счётчик РЭС' })];
+  const codes = boards.codes(board);
+  assert.deepEqual(ids.map(id => codes.get(id)), ['QF1', 'QF2', 'QF3', 'QD1', 'QFD1', 'Счётчик РЭС']);
+});
+
+test('rails take whole devices, and tell when the enclosure is too small', () => {
+  boards.setBoard({ id: board.id, places: 10, per_row: 4 });
+  for (const width of [3, 2, 2, 1.5]) add('breaker', null, { width });
+  const rows = () => diagram.pack(board).map(({ devices, places, extra }) => [devices.map(({ width }) => width), places, extra]);
+  assert.deepEqual(rows(), [[[3], 4, false], [[2, 2], 4, false], [[1.5], 2, false]]);
+  add('breaker', null, { width: 1 });
+  assert.deepEqual(rows().slice(2), [[[1.5], 2, false], [[1], null, true]]);
+  assert(texts(draw().at(-1).svg).some(text => text.includes('В щите нет столько мест')));
+  boards.setBoard({ id: board.id, places: null, per_row: null });
+  assert.deepEqual(rows(), [[[3, 2, 2, 1.5, 1], null, false]], 'twelve on a rail, unless told otherwise');
+  boards.setDevice(board.id, { id: add('meter'), width: 14 });
+  assert.deepEqual(rows()[1], [[14], null, false], 'a device wider than the rail stands alone');
+
+  const relay = add('voltage_relay');
+  const found = texts(draw().at(-1).svg);
+  assert(found.includes('ширина?') && found.includes(`Ширина не указана, показан один модуль: ${boards.codes(board).get(relay)}`));
+});
+
+test('texts are cut to their width and cannot become markup', () => {
+  assert.deepEqual(diagram.wrap('Розетки кухни', 100), ['Розетки кухни']);
+  assert.deepEqual(diagram.wrap('Розетки кухни', 12), ['Розетки', 'кухни']);
+  assert.deepEqual(diagram.wrap('', 12), []);
+  for (const text of ['Электроводонагреватель', 'Очень длинное название линии для кухни', 'ЩЩЩЩЩЩЩЩЩЩЩЩЩЩ', '💡'.repeat(12)]) {
+    const lines = diagram.wrap(text, 12, 3, 2);
+    assert.equal(lines.length, 2);
+    assert(lines[1].endsWith('…') && lines.every(line => diagram.measure(line) <= 12), text);
+  }
+  boards.setBoard({ id: board.id, name: '<img src=x>&"' });
+  line(add('breaker', null, { name: '<b>' }), undefined, undefined, undefined, { name: '</text><script>' });
+  for (const { svg } of draw()) {
+    assert(!/<(img|b|script)\b/.test(svg));
+    assert(svg.includes('&lt;img src=x&gt;&amp;&quot;'));
+  }
+});
+
+test('a deep board is made smaller to stay on the sheet, an empty one has no sheets', () => {
+  assert.deepEqual(draw(), []);
+  let from = null;
+  for (let i = 0; i < 14; i++) from = add('switch', from);
+  line(from);
+  const [{ svg }] = draw();
+  const scale = Number(/scale\(([\d.]+)\)/.exec(svg)[1]);
+  const lowest = Math.max(...[...svg.matchAll(/y="([\d.]+)"/g)].map(([, y]) => Number(y)), ...[...svg.matchAll(/M[\d.]+ ([\d.]+)L/g)].map(([, y]) => Number(y)));
+  assert(scale < 0.7 && 20 + lowest * scale <= 200.5, `${lowest} at ${scale}`);
+});
+
+test('places that make no sense do not come in from a file', () => {
+  const plan = {};
+  boards.setBoard({ id: board.id, places: 24, per_row: 12 });
+  boards.save(plan);
+  const file = JSON.parse(JSON.stringify(plan));
+  boards.load(file);
+  assert.deepEqual([boards.get(board.id).places, boards.get(board.id).per_row], [24, 12]);
+  Object.assign(file.boards[board.id], { places: 1e9, per_row: '12' });
+  boards.load(file);
+  assert.deepEqual(['places' in boards.get(board.id), 'per_row' in boards.get(board.id)], [false, false]);
+  for (const per_row of [0.5, -1, 73]) assert.throws(() => boards.setBoard({ id: board.id, per_row }), /whole number up to 72/);
+});
