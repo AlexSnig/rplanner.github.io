@@ -8,8 +8,8 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test --test-concurrency=4 \"tests/*.test.mjs\"",
-    "check": "node --test --test-concurrency=4 \"../tests/*.test.*js\" \"tests/*.test.mjs\""
+    "test": "node --test --test-concurrency=6 \"tests/*.test.mjs\"",
+    "check": "node --test --test-concurrency=6 \"../tests/*.test.*js\" \"tests/*.test.mjs\""
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.5.0",

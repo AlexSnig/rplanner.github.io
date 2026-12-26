@@ -13,12 +13,12 @@
 npm ci --prefix mcp
 (cd mcp && npx playwright install chromium)   # або RPLANNER_CHROMIUM=/шлях/до/chrome
 
-# Усі тести: конвертер, сервер і справжній редактор у Chromium (Node.js 22, близько 30 с)
+# Усі тести: конвертер, сервер і справжній редактор у Chromium (Node.js 22, до 40 с)
 npm run check --prefix mcp
 
 # Частинами
-node --test tests/migration.test.cjs tests/server.test.mjs   # 1 с, без браузера
-node --test mcp/tests/electrical.test.mjs                    # електрика
+node --test "tests/*.test.*js"                # 1 с, без браузера
+node --test mcp/tests/electrical.test.mjs     # електрика
 
 # Окремий екземпляр для перевірки: вільний порт (адресу буде надруковано) і тимчасові дані
 RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
@@ -60,7 +60,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 | Задача | Файл |
 | --- | --- |
 | Групи світла: номери, клавіші, кольори, мітки, панель | `files/js/v2/lighting-controls.js` |
-| Підсумок ліній, фільтри «Освещение» і «Розетки», мобільний вибір аркуша | `files/js/v2/wiring-layers.js` |
+| Підсумок ліній, підйоми в шлейфах, фільтри «Освещение» і «Розетки», мобільний вибір аркуша | `files/js/v2/wiring-layers.js` |
 | Автозбереження, Ctrl+S, стан збереження | `files/js/v2/local-project.js` |
 | Перетворення планів 22.5 на `v: 3` | `files/js/v2/legacy-plan.js` |
 | Команди для агентів (інструменти MCP) | `files/js/v2/agent-commands.js` |
@@ -68,6 +68,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 | Зв'язок MCP із вкладкою | `tools/agent-relay.mjs` |
 | MCP-сервер і файли `.plan` | `mcp/server.mjs`, `mcp/plans.mjs` |
 | Локальний API, конфлікти версій, історія | `tools/server.mjs` |
+| Резервні копії проєкту | `tools/backups.mjs` |
 | Комплектація, моделі й кольори розеток (код upstream) | `files/js/equipment.js`, `files/js/fixture_options.js` |
 | Розмітка панелей та інструментів | `index.html` |
 | Стилі форку | `files/css/planner_ui.css` |
@@ -117,7 +118,7 @@ RPLANNER_PORT=0 RPLANNER_STATE_DIR="$(mktemp -d)" node tools/server.mjs
 
 ## Збереження
 
-`POST /setup/api/planner/save` приймає лише план `v: 3` з поточним `save_id`. Застаріла вкладка отримує 409, старий формат — 422. Перед імпортом або створенням проєкту сервер кладе попередній план у `history/`. Ці перевірки захищають креслення користувача від втрати, тож зберігайте їх і покривайте тестом зміни в цьому місці.
+`POST /setup/api/planner/save` приймає лише план `v: 3` з поточним `save_id`. Застаріла вкладка отримує 409, старий формат — 422. Перед імпортом або створенням проєкту сервер кладе попередній план у `history/`, а під час звичайних збережень — не частіше ніж раз на 10 хвилин у `backups/`. Ці перевірки захищають креслення користувача від втрати, тож зберігайте їх і покривайте тестом зміни в цьому місці.
 
 Сервер слухає тільки `127.0.0.1` і перевіряє `Host` та `Origin`. Не послаблюйте цього. Адреси `/agent/call` і `/agent/tabs` відхиляють запити з браузера, а `/agent/events` і `/agent/result` приймають їх лише зі сторінки редактора: інакше чужий сайт зміг би керувати кресленням.
 

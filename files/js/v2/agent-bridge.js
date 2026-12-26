@@ -55,6 +55,19 @@ const agentBridge = (() => {
         grid.update();
     }
 
+    // Rooms and their heights are worked out on the sheet of new walls. The core does this on every save, about
+    // a second after an edit. Do it at once, or the revision given to the agent would go stale by itself.
+    function drawWithRooms() {
+        const sheet = [plan, plans];
+        try {
+            [plan, plans] = ['c', 'cd'];
+            project.draw({for3d: 1, rooms: 1});
+        } finally {
+            [plan, plans] = sheet;
+        }
+        project.draw({rooms: 1});
+    }
+
     function assertIdle() {
         const field = document.activeElement;
         const typing = field?.matches('textarea, [contenteditable="true"], input:not([type="checkbox"]):not([type="color"])') && field.offsetParent;
@@ -140,7 +153,7 @@ const agentBridge = (() => {
         try {
             outcome = await watch(notices => command.run(args, agentBridge, notices));
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
-            project.draw({rooms: 1});
+            drawWithRooms();
             after = copy();
         } catch (error) {
             manager_lining.hide_temporary_line();
