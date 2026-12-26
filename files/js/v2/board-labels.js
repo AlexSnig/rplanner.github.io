@@ -46,7 +46,8 @@ const boardLabels = (() => {
         // Names are cut only while each line of the device still has a row. After that the numbers alone say more.
         if (!group.length && lines.length && lines.length * 1.7 * LEADING <= height) return under(lines, width, 1.7, height);
         const short = lines.length || group.length ? ranges([...lines, ...group]) : title;
-        return fit([short], 1) || squeeze(short, width, 1, Math.floor(height / LEADING));
+        const last = fit([short], 1) || squeeze(short, width, 1, Math.floor(height / LEADING));
+        return {...last, isCut: last.lines.at(-1)?.endsWith('…')};
     }
 
     // Rails cut into pieces that fit on the sheet: [{title, devices: [{device, lines, width in mm}]}]
@@ -68,12 +69,13 @@ const boardLabels = (() => {
     }
 
     function stickers(board, codes) {
-        const height = model.labelHeightOf(board), step = height + 7, bottom = 16;
+        const height = model.labelHeightOf(board), step = height + 7, bottom = 20, cut = [];
         const drawn = strips(board).map(({title, devices}) => {
             let x = 0;
             return text(0, 2.6, title, {size: 2.4, fill: '#444'}) + devices.map(({device, lines, width}) => {
                 const inner = width - 2, code = squeeze(codes.get(device.id), inner, CODE, 1);
-                const {size, lines: rows} = content(board, device, lines, inner, height - CODE * LEADING - 2);
+                const {size, lines: rows, isCut} = content(board, device, lines, inner, height - CODE * LEADING - 2);
+                if (isCut) cut.push(codes.get(device.id));
                 const sticker = box(x, 4, width, height, {stroke: GREY, width: 0.1}) + block(x + 1, 4.8 + CODE, code.lines, {size: code.size, fill: '#444'}) +
                     block(x + 1, 4.8 + CODE * LEADING + size, rows, {size});
                 x += width;
@@ -83,7 +85,10 @@ const boardLabels = (() => {
         const ruler = line(0, 0, 100, 0) + Array.from({length: 11}, (_, i) => line(i * 10, i % 5 ? -1.5 : -2.5, i * 10, 0)).join('') +
             text(103, 0, 'Ця лінія — 100 мм. Друкуйте в масштабі 100 % («Фактичний розмір») і перевірте її лінійкою.', {size: 2.8});
         const unknown = board.devices.filter(device => !model.isSource(device) && !model.widthOf(device)).map(({id}) => codes.get(id));
-        const note = unknown.length ? text(0, 6, wrap(`Ширину не вказано, наліпка найменша: ${unknown.join(', ')}. Розріжте ряд за апаратами.`, INNER, 2.8, 1)[0], {size: 2.8, fill: RED}) : '';
+        const note = [
+            unknown.length && `Ширину не вказано, наліпка найменша: ${unknown.join(', ')}. Розріжте ряд за апаратами.`,
+            cut.length && `Не вмістилися номери всіх ліній: ${cut.join(', ')}. Збільште висоту наліпок або допишіть від руки.`
+        ].filter(Boolean).map((value, i) => text(0, 6 + i * 4, wrap(value, INNER, 2.8, 1)[0], {size: 2.8, fill: RED})).join('');
         const perSheet = Math.max(1, Math.floor((SPACE - bottom + 3) / step));
         return Array.from({length: Math.ceil(drawn.length / perSheet)}, (_, page) => ({
             title: 'Наліпки',
@@ -99,8 +104,8 @@ const boardLabels = (() => {
         const columns = [
             ['Лінія', 13, own => 'Л' + own.number],
             ['Призначення', 72, own => own.name],
-            ['Автомат', 34, own => breakerOf(board, model.upstream(board, own.device))],
-            ['ПЗВ', 36, own => rcdOf(board, model.upstream(board, own.device))],
+            ['Автомат', 34, own => own.device ? breakerOf(board, model.upstream(board, own.device)) : ''], // unknown, not the one that feeds the board
+            ['ПЗВ', 36, own => own.device ? rcdOf(board, model.upstream(board, own.device)) : ''],
             ['Кабель', 30, own => cableNames(survey.lines.get(own.id).types).join(', ')],
             board.lines.some(own => phaseOf(board, own)) && ['Фаза', 11, own => phaseOf(board, own)],
             backed.length && ['Резерв', 22, own => sourceNames(board, own.device)]

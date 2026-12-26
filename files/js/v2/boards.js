@@ -388,7 +388,8 @@ const boards = (() => {
             for (const other of device.board.devices) {
                 if (other.from === id) other.from = from;
                 // Behind a source stood another supply, so its neighbour does not take its place.
-                if (other.reserve === id) put(other, {reserve: isSource(device.device) || from === other.from ? null : from});
+                if (other.reserve === id) put(other, {reserve: isSource(device.device) ? null : from});
+                if (other.reserve && other.reserve === other.from) put(other, {reserve: null}); // both ways led through what is gone
             }
             for (const other of device.board.lines) if (other.device === id) other.device = null;
             device.board.devices = device.board.devices.filter(other => other !== device.device);
@@ -545,14 +546,15 @@ const boards = (() => {
     const perRow = board => board.per_row || Math.min(board.places || 12, 12);
 
     // Puts the devices on rails in the order of the tree. A device is never split between two rails.
-    function pack(board) {
+    // "knownWidth" may tell more than the board does, such as the width of the article chosen for a device.
+    function pack(board, knownWidth = widthOf) {
         const inRow = perRow(board);
         const known = board.places ? Math.ceil(board.places / inRow) : 0;
         const capacity = i => i < known ? Math.min(inRow, board.places - i * inRow) : inRow;
         const rows = [{used: 0, devices: []}];
         for (const {device, lines} of tree(board)) {
             if (isSource(device)) continue;
-            const width = leastWidth(device);
+            const width = knownWidth(device) || leastWidth(device);
             while (rows.at(-1).used + width > capacity(rows.length - 1) && (rows.at(-1).used || (width <= inRow && rows.length < known))) rows.push({used: 0, devices: []});
             const row = rows.at(-1);
             row.devices.push({device, lines, width, at: row.used});

@@ -68,3 +68,16 @@ test('a long form goes on over sheets with a place to sign on each, and a board 
   assert.deepEqual(sheets.flatMap(svg => texts(svg).filter(text => /^Л\d+$/.test(text))), board.lines.map(({ number }) => 'Л' + number));
   assert(sheets.every(svg => texts(svg).includes('Підпис:') && texts(svg).includes('Полярність')));
 });
+
+test('a generator is stopped before measuring, also when nothing else feeds the board', () => {
+  const generator = add('generator');
+  line(add('breaker', generator, { current: 16, curve: 'C' }), 'Котёл');
+  assert.match(texts(draw()[0]).join(' '), /зупиніть G1/);
+});
+
+test('a second inlet of the grid is measured as well', () => {
+  const first = add('breaker', null, { current: 40, curve: 'C' }), second = add('breaker', null, { current: 25, curve: 'C' });
+  line(add('changeover', first, { reserve: second }), 'Котёл');
+  const [svg] = draw();
+  assert.deepEqual([row(svg, 1).slice(0, 3), row(svg, 1, 1).slice(0, 3)], [['Л1', 'Котёл', 'QF1 C40'], ['Л1', 'те саме, живлення через QF2', 'QF2 C25']]);
+});

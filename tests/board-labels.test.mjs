@@ -165,3 +165,18 @@ test('every cable that leaves the board gets two equal tags', () => {
   assert.equal(found.filter(text => text === '3×2,5 мм²').length, 4, 'nothing is known of the cable that is not drawn');
   assert.deepEqual([boards.findLine(hall).line.name, found.filter(text => text === 'Світло').length], ['Світло', 2]);
 });
+
+test('a line without a device does not borrow the breaker of the board above', () => {
+  const feeder = line(add('breaker', null, { poles: '2', current: 16, curve: 'C' }), 'Гараж');
+  const garage = boards.setBoard({ name: 'ЩГ', fed_by: feeder });
+  boards.setLine(garage.id, { name: 'Розетка' });
+  const found = texts(draw(garage).find(({ title }) => title === 'Перелік ліній').svg);
+  assert(found.includes('Розетка') && !found.some(text => text.includes('QF1')), found.join(' | '));
+});
+
+test('a sticker that cannot hold all numbers says so', () => {
+  boards.setBoard({ id: board.id, label_height: 8 });
+  const breaker = add('breaker', null, { poles: '1' });
+  for (let i = 0; i < 15; i++) boards.setLine(board.id, { device: breaker, number: 1001 + 2 * i });
+  assert(texts(page('Наліпки')[0].svg).some(text => text.startsWith('Не вмістилися номери всіх ліній: QF1.')));
+});

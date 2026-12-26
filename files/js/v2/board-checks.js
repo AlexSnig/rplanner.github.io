@@ -121,7 +121,7 @@ const boardChecks = (() => {
                 const chain = line.device ? model.upstream(board, line.device) : [];
                 const breaker = chain.find(hasBreaker), rcds = chain.filter(hasRcd), afdd = chain.some(isAfdd);
                 // Five cores behind a single-phase breaker are one phase with several switched cores.
-                const phases = ({cores}) => cores === 5 && !['1', '1N', '2'].includes(breaker?.poles) ? 3 : 1;
+                const phases = ({cores}, own = breaker) => cores === 5 && !['1', '1N', '2'].includes(own?.poles) ? 3 : 1;
                 const thinnest = list => list.length ? Math.min(...list.map(({mm2}) => mm2)) : Infinity;
 
                 if (!power.length) say('unknown', 'no_cable', null, 'на плане нет силового кабеля, поэтому неизвестно, что она питает.');
@@ -171,14 +171,26 @@ const boardChecks = (() => {
                     };
                     if (breaker && !other) {
                         once('must', 'backup_no_breaker', 'п. 8.4, HD 60364-5-551 п. 551.4.1', 'между источником и линией нет автомата, который защищает её от сверхтока.');
+                    } else if (other && other !== breaker && !other.current) {
+                        once('unknown', 'backup_no_current', null, `у аппарата «${nameOf(other)}» не указан ток, поэтому кабель не проверен.`);
                     } else if (other !== breaker && other?.current) {
                         for (const loaded of [2, 3]) {
-                            const mm2 = thinnest(wires.filter(wire => MM2.includes(wire.mm2) && (phases(wire) === 3 ? 3 : 2) === loaded));
+                            const mm2 = thinnest(wires.filter(wire => MM2.includes(wire.mm2) && (phases(wire, other) === 3 ? 3 : 2) === loaded));
                             if (mm2 < Infinity) overload((level, rule, clause, text) => once(level, 'backup_' + rule, clause, text), other, line.laying, loaded, mm2);
                         }
                     }
                     if ((has('socket') || wet) && isFine(chain) && !isFine(route)) {
                         once('must', 'backup_rcd', 'п. 7.24, HD 60364-5-551 п. 551.4.2', 'между источником и линией нет УЗО до 30 мА, а то, что стоит на вводе от сети, тогда не действует.');
+                    }
+                    // The rules for bathrooms and heating do not depend on where the electricity comes from.
+                    if ((wetSocket || wetLight) && afdd && !route.some(isAfdd)) {
+                        once('must', 'backup_wet_afdd', [wetSocket && 'п. 7.25', 'п. Д.3.6'].filter(Boolean).join(', '), 'линии ванной остаются без УЗДП.');
+                    }
+                    if (wetLight && breaker?.poles !== '1' && other !== breaker && other?.poles === '1') {
+                        once('must', 'backup_wet_light_poles', 'п. 7.27', 'освещению в ванной нужен двухполюсный автомат, а этот путь защищает однополюсный.');
+                    }
+                    if (has('heat') && rcds.length && afdd && !(route.some(hasRcd) && route.some(isAfdd))) {
+                        once('must', 'backup_heat', 'п. 13.1', `электрическому обогреву не хватает ${[!route.some(hasRcd) && 'УЗО', !route.some(isAfdd) && 'УЗДП'].filter(Boolean).join(' и ')}.`);
                     }
                 }
 
@@ -212,8 +224,9 @@ const boardChecks = (() => {
                 const before = model.upstream(board, device.id).slice(1);
                 const say = (level, rule, clause, text) => report(level, rule, clause, board, text, {device: device.id});
                 if (hasRcd(device)) {
-                    const upper = before.find(hasRcd);
-                    if (upper) below.set(upper, [...below.get(upper) || [], device]);
+                    // On the way from every supply, not only from the grid.
+                    const uppers = new Set(model.routes(board, device.id).map(route => route.slice(1).find(hasRcd)).filter(Boolean));
+                    for (const upper of uppers) below.set(upper, [...below.get(upper) || [], device]);
                 }
                 if (device.kind === 'changeover') {
                     if (!device.reserve) say('unknown', 'no_second_supply', null, `${nameOf(device)}: не выбран второй ввод.`);
@@ -257,6 +270,6 @@ const boardChecks = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {highest, check, sectionOf};
+    return {highest, check, sectionOf, hasRcd};
 })();
 if (typeof module !== 'undefined') module.exports = boardChecks;

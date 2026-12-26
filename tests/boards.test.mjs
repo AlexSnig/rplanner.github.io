@@ -161,6 +161,16 @@ test('lines that a cable meets in boxes, whatever it was given itself', () => {
   assert.deepEqual(look(), { in: [[hall.id], false], a: [[kitchen.id, hall.id], false], b: [[kitchen.id], false], far: [[], false] });
 });
 
+test('a change-over switch never keeps the same supply twice', () => {
+  const { id } = boards.setBoard({});
+  const add = (kind, from, fields) => boards.setDevice(id, { kind, from, ...fields }).id;
+  const inlet = add('breaker', null), relay = add('voltage_relay', inlet), change = add('changeover', relay, { reserve: inlet });
+  boards.remove(relay);
+  const { from, reserve } = boards.get(id).devices.find(device => device.id === change);
+  assert.deepEqual([from, reserve ?? null], [inlet, null]);
+  boards.setDevice(id, { id: change, name: 'QS9' });
+});
+
 test('a table for the estimate', () => {
   const main = boards.setBoard({ name: 'ГРЩ' });
   const board = boards.setBoard({ name: 'ЩО-1', fed_by: boards.setLine(main.id, { name: 'Квартира' }).id });
