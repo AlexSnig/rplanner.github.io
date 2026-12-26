@@ -82,9 +82,65 @@ test('a height stored as text is still a number', async () => {
   for (const [id, value] of [[board, 120], [socketA, 30], [socketC, 30]]) await height(id, value);
 });
 
-test('a ceiling socket is wired along the ceiling, like a lamp', { todo: 'the core takes its height for 0 cm; see docs/ELECTRICAL.md' }, async () => {
-  await cable('wire_3_25', board, await place('ceiling_socket', 500, 400));
-  near(await added('wire_3_25'), 0.3 + 1.5);
+test('sockets and cable outlets on the ceiling are wired along it, without a drop', async () => {
+  const socket = await place('ceiling_socket', 500, 400);
+  for (const end of [socket, await place('ceiling_wire', 600, 400)]) {
+    await cable('wire_3_25', board, end);
+    for (const direction of [CEILING, FLOOR]) {
+      await route(direction);
+      near(await added('wire_3_25'), 0.3 + 1.5);
+    }
+    await call('history', { direction: 'undo' });
+    await call('history', { direction: 'undo' });
+    await call('history', { direction: 'undo' });
+  }
+  await cable('wire_3_25', board, socket, socketA);
+  near(await added('wire_3_25'), 0.45 + 1.5 + 0 + 2.4);
+});
+
+test('the reserve is added apart from the calculated length and stays with the project', async () => {
+  await cable('wire_3_25', board, socketA);
+  await call('show_sheet', { sheet: 'cables' });
+  const [plain] = await lines();
+  assert.equal(plain.length_with_reserve_m, plain.length_with_lifting_m);
+  const field = page.locator('#wiring_reserve');
+  const shown = async () => Number((await page.textContent('#wiring_reserve_length')).replace(',', '.'));
+  await field.click();
+  await page.keyboard.press('Control+A');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('15');
+  await page.keyboard.press('Tab');
+  await field.evaluate(input => input.blur());
+  const check = async percent => {
+    const quantities = await call('get_quantities');
+    const [line] = quantities.lines.filter(line => line.collection === 'cables_socket');
+    assert.equal(quantities.cable_reserve_percent, percent);
+    near(line.length_with_lifting_m, plain.length_with_lifting_m);
+    near(line.length_with_reserve_m, plain.length_with_lifting_m * (1 + percent / 100));
+    await page.waitForFunction(value => document.getElementById('wiring_reserve').value === value, String(percent));
+    near(await shown(), line.length_with_reserve_m);
+  };
+  await check(15);
+  await saved(page);
+  await page.reload();
+  await connected(page);
+  await call('show_sheet', { sheet: 'cables' });
+  await check(15);
+  await call('get_overview');
+  await call('set_cable_reserve', { percent: 10 });
+  await check(10);
+  await call('history', { direction: 'undo' });
+  await check(15);
+  await call('set_cable_reserve', { percent: 0 });
+  await check(0);
+  // On a phone the summary and the filter of cables are close; neither may cover the other.
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 400, height: 800 });
+  for (const box of ['#wiring_lights', '#wiring_sockets']) {
+    await page.uncheck(box, { timeout: 3000 });
+    await page.check(box, { timeout: 3000 });
+  }
+  await page.setViewportSize(desktop);
 });
 
 test('two runs of the same cable from one board stay two lines', async () => {
