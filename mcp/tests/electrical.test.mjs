@@ -8,7 +8,7 @@ const editor = await startEditor();
 const { call } = editor;
 after(editor.close);
 const page = await editor.openPage();
-await editor.addRoom(200, 200, 900, 700);
+const [, , south] = await editor.addRoom(200, 200, 900, 700);
 
 const place = async (name, x, y) => (await call('add_items', { items: [{ name, ...at(x, y) }] })).ids[0];
 const post = async id => (await call('list_objects', { collection: 'items' })).objects.find(item => item.id === id).posts[0].id;
@@ -96,6 +96,42 @@ test('sockets and cable outlets on the ceiling are wired along it, without a dro
   }
   await cable('wire_3_25', board, socket, socketA);
   near(await added('wire_3_25'), 0.45 + 1.5 + 0 + 2.4);
+});
+
+test('fans and dome cameras hang on the ceiling, so their cables do not come down to the floor', async () => {
+  await route(CEILING);
+  for (const [name, type] of [['fan', 'wire_3_15'], ['fan_channel', 'wire_3_15'], ['dome_camera', 'wire_utp']]) {
+    const end = await place(name, 500, name === 'dome_camera' ? 215 : 400);
+    await cable(type, board, end);
+    near(await added(type), 0.3 + 1.5);
+    await call('history', { direction: 'undo' });
+    await call('history', { direction: 'undo' });
+  }
+  await route(FLOOR);
+});
+
+test('a cable inside a wall goes from device to device, however many there are, but not through a door', async () => {
+  await route(CEILING);
+  const [first, second, third, key] = [await post(await place('socket', 560, 690)), await post(await place('socket', 650, 690)), await post(await place('socket', 740, 690)), await post(await place('light_switch', 830, 690))];
+  await cable('wire_3_25', first, at(605, 698), second);
+  near(await added('wire_3_25'), 0.3 - 0.02); // between two devices the core takes the straight 90 cm, not the 92 cm of the path
+  await call('history', { direction: 'undo' });
+  await cable('wire_3_25', first, at(605, 698), second, at(695, 698), third);
+  near(await added('wire_3_25'), 0.45);
+  await call('history', { direction: 'undo' });
+  // The stretch without a bend in the wall goes over the ceiling, as between two sockets.
+  await cable('wire_3_25', first, at(605, 698), second, third);
+  near(await added('wire_3_25'), 0.45 + 2 * 2.4);
+  await call('history', { direction: 'undo' });
+  await cable('wire_3_15', second, at(695, 698), third, at(785, 698), key); // 30 cm and 90 cm above the floor
+  near(await added('wire_3_15'), 0.45 + 0.6);
+  await call('add_opening', { wall: south, type: 'doorway', distance: 900 - 695, width: 60 });
+  near(await added('wire_3_15'), 0.45 + 2 * 2.4 + 0.6);
+  await call('history', { direction: 'undo' });
+  await call('add_opening', { wall: south, type: 'window', distance: 900 - 695, width: 60, height: 100, floor_height: 100 });
+  near(await added('wire_3_15'), 0.45 + 0.6); // it passes under the window
+  await call('history', { direction: 'undo' });
+  await route(FLOOR);
 });
 
 test('the reserve is added apart from the calculated length and stays with the project', async () => {

@@ -26,6 +26,51 @@ const wiringLayers = (() => {
             }
             return extra;
         },
+        // The core knows a cable laid inside a wall: one with bends in the thickness of the wall between two devices. It goes straight from
+        // the height of one to the height of the other. In a longer chain the same is true for every such stretch, so this returns the
+        // centimetres that were counted up to the ceiling or down to the floor for nothing.
+        savedInWall(line, alongCeiling) {
+            const vertexes = new Map(line.vertexes.map(vertex => [vertex.id, vertex]));
+            const deviceAt = id => {
+                const {type, point} = vertexes.get(id);
+                return ITEMS[type === 'node' ? boards.placeOf(id, type, point) : id.split('|s|')[0]];
+            };
+            const vertical = item => alongCeiling ? params.total_height - heightOf(item) : heightOf(item);
+            let saved = 0;
+            for (const start of vertexes.keys()) {
+                const first = deviceAt(start);
+                if (!first) continue;
+                for (let next of line.getConnectedVertexes(start)) {
+                    const bends = [];
+                    let from = start;
+                    while (!deviceAt(next) && vertexes.get(next).type === 'node') {
+                        bends.push(vertexes.get(next).point);
+                        const further = line.getConnectedVertexes(next).filter(id => id !== from);
+                        if (further.length !== 1) break; // the cable ends or branches here
+                        [from, next] = [next, further[0]];
+                    }
+                    const last = deviceAt(next);
+                    if (!last || !(start < next) || !bends.length || !isOneWall(first, last) || !bends.every(isInWall) || layers.isBlocked(first, last)) continue;
+                    saved += vertical(first) + vertical(last) - Math.abs(heightOf(first) - heightOf(last));
+                }
+            }
+            return saved;
+        },
+        // Is there a door, or a window at the height of the cable, on the way along the wall from one device to the other?
+        isBlocked(first, last) {
+            const ends = [first, last].map(({props}) => props.projection), heights = [first, last].map(heightOf);
+            if (!ends.every(Boolean)) return false;
+            return Object.values(WALLS).some(({p1, p2, depth, holes}) => {
+                const length = LIB.distance(p1, p2), along = {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length};
+                if (!length || ends.some(({x, y}) => Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) > depth / 2 + 1)) return false;
+                const places = ends.map(({x, y}) => (x - p1.x) * along.x + (y - p1.y) * along.y);
+                return Object.values(holes || {}).some(({type, p1d, width, height, floor_height, demount}) => {
+                    const sill = Number(floor_height) || 0;
+                    return type !== 'ventHole' && !demount && Math.min(...places) < p1d + width / 2 && Math.max(...places) > p1d - width / 2 &&
+                        Math.min(...heights) < sill + Number(height) && Math.max(...heights) > sill;
+                });
+            });
+        },
         get reserve() {
             return reserve;
         },
@@ -44,6 +89,19 @@ const wiringLayers = (() => {
             if (!frame && plan === 'cables') frame = requestAnimationFrame(render);
         }
     };
+    const heightOf = ({props}) => parseFloat(props.over_floor?.value) || 0;
+    const facesOf = ({l1, l2, r1, r2}) => [LIB.l(l1, l2), LIB.l(r1, r2)];
+    const isInWall = point => Object.values(WALLS).some(wall => LIB.isPointOverPolygon(point, [wall.l1, wall.l2, wall.r2, wall.r1]) || facesOf(wall).some(face => LIB.isPointOnLine(point, face)));
+
+    // Do both devices hang on one wall? A partition that ends on a wall divides it in two on the plan, but not for a cable.
+    function isOneWall(first, last) {
+        if (![first, last].every(({props}) => global_tools[props.name]?.anchor === 'wall')) return false;
+        const [one, other] = [first.props, last.props];
+        if (one.id_wall && one.id_wall === other.id_wall) return true;
+        const face = one.projection && other.projection && Object.values(WALLS).flatMap(facesOf).find(face => LIB.isPointOnLine(one.projection, face));
+        return Boolean(face) && LIB.isPointOnLine(other.projection, LIB.bigLine(face, 1e3));
+    }
+
     function render() {
         frame = 0;
         if (plan !== 'cables') return;
