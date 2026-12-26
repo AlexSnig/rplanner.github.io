@@ -49,9 +49,42 @@ test('a cable to a ceiling lamp goes along the ceiling whatever the board says',
   near(await added('wire_3_15'), 0.15 + 1.5);
 });
 
-test('a socket in the middle of a chain needs a drop and a rise', { todo: 'the core counts them once; the owner has to confirm the new rule' }, async () => {
+test('a socket in the middle of a chain needs a drop and a rise', async () => {
   await cable('wire_3_25', board, socketA, socketC);
-  near(await added('wire_3_25'), 0.45 + 1.2 + 0.3 + 0.3 + 0.3);
+  near(await added('wire_3_25'), 0.45 + 1.2 + 2 * 0.3 + 0.3);
+  await route(CEILING);
+  near(await added('wire_3_25'), 0.45 + 1.5 + 2 * 2.4 + 2.4);
+  await cable('wire_3_25', socketA, socketB); // now three cables meet at the first socket
+  const [line] = await lines();
+  assert.equal(line.count, 1);
+  near(await added('wire_3_25'), 0.6 + 1.5 + 3 * 2.4 + 2.4 + 2.4);
+  await route(FLOOR);
+  near(await added('wire_3_25'), 0.6 + 1.2 + 3 * 0.3 + 0.3 + 0.3);
+});
+
+test('chains of wall lamps and floor sockets', async () => {
+  const wallLamps = [await place('bra', 500, 215), await place('bra', 700, 215)]; // 140 cm above the floor
+  await cable('wire_3_15', board, ...wallLamps);
+  near(await added('wire_3_15'), 0.45 + 1.5 + 2 * 1.3 + 1.3);
+  await cable('wire_3_25', board, await place('floor_socket', 650, 350), socketA);
+  near(await added('wire_3_25'), 0.45 + 1.2 + 0 + 0.3);
+  await route(CEILING);
+  near(await added('wire_3_25'), 0.45 + 1.5 + 2 * 2.7 + 2.4);
+  await route(FLOOR);
+});
+
+// Plans converted from 22.5 keep heights as text. "120" + "30" once made 120.3 m out of 1.5 m.
+test('a height stored as text is still a number', async () => {
+  const height = (id, value) => call('update_objects', { collection: 'items', changes: [{ id: id.split('|')[0], set: { over_floor: { value } } }] });
+  await cable('wire_3_25', board, socketA, socketC);
+  for (const [id, value] of [[board, '120'], [socketA, '30'], [socketC, '30']]) await height(id, value);
+  near(await added('wire_3_25'), 0.45 + 1.2 + 2 * 0.3 + 0.3);
+  for (const [id, value] of [[board, 120], [socketA, 30], [socketC, 30]]) await height(id, value);
+});
+
+test('a ceiling socket is wired along the ceiling, like a lamp', { todo: 'the core takes its height for 0 cm; see docs/ELECTRICAL.md' }, async () => {
+  await cable('wire_3_25', board, await place('ceiling_socket', 500, 400));
+  near(await added('wire_3_25'), 0.3 + 1.5);
 });
 
 test('two runs of the same cable from one board stay two lines', async () => {

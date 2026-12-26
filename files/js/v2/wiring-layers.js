@@ -8,6 +8,21 @@ const wiringLayers = (() => {
             return (!layers.lights && (props.plan?.light || cabling.is_strip({props}))) ||
                 (!layers.sockets && (props.name === 'socket_group' || props.plan?.sockets && !props.plan?.cables));
         },
+        // The core counts one rise or drop for every device. A device in the middle of a chain needs one for
+        // each cable that meets there. Boards and boxes never do: every cable from them is a line of its own.
+        // Returns the centimetres to add. Ceiling lamps have no height and need nothing.
+        chainLifting(line, alongCeiling) {
+            let extra = 0;
+            for (const id of Object.keys(line.items)) {
+                const props = ITEMS[id.split('|s|')[0]]?.props;
+                const cables = props ? line.getConnectedVertexes(id).length : 0;
+                if (cables < 2) continue;
+                const onFloor = ['floor_socket', 'floor_wire'].includes(props.name);
+                const height = onFloor ? 0 : global_tools[props.name]?.anchor === 'wall' && parseFloat(props.over_floor?.value);
+                if (Number.isFinite(height)) extra += (cables - 1) * (alongCeiling ? params.total_height - height : height);
+            }
+            return extra;
+        },
         schedule() {
             if (!frame && plan === 'cables') frame = requestAnimationFrame(render);
         }
