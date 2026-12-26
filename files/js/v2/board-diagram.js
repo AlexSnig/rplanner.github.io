@@ -99,6 +99,7 @@ const boardDiagram = (() => {
     // ---- symbols ----
 
     const ROW = 18; // height of a device in the diagram
+    const SECOND = 3.4; // from the axis of a change-over switch to its second input
 
     // Every symbol runs from the top of its row to the bottom, around the axis x.
     function symbol({kind, ...device}, x, y) {
@@ -107,6 +108,14 @@ const boardDiagram = (() => {
         if (kind === 'meter') return frame('Wh');
         if (kind === 'voltage_relay') return frame('U');
         if (kind === 'afdd') return frame('УЗДП');
+        if (kind === 'inverter') return frame('=/~');
+        // A generator is a supply, so nothing comes to it from above.
+        if (kind === 'generator') return path(`M${n(x - 4)} ${n(y + 7)}a4 4 0 1 0 8 0a4 4 0 1 0 -8 0`) + text(x, y + 8.1, 'G', {align: 0.5, size: 3.4}) + line(x, y + 11, x, y + ROW);
+        // Position 0: the blade stands between input I on the axis and input II on the left.
+        if (kind === 'changeover') {
+            return line(x, y, x, y + 4.5) + line(x - SECOND, y + 2, x - SECOND, y + 4.5) + line(x - SECOND / 2, y + 5.2, x, y + 11) + line(x, y + 11, x, y + ROW) +
+                [0, SECOND].map(at => path(`M${n(x - at - 0.5)} ${n(y + 5)}a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0`, {fill: '#fff', width: 0.2})).join('');
+        }
         if (kind === 'spd') {
             return frame('', false) + line(x, y + 5, x, y + 8.4) + path(`M${n(x - 0.8)} ${n(y + 7.6)}L${n(x)} ${n(y + 9.6)}L${n(x + 0.8)} ${n(y + 7.6)}Z`, {fill: '#000', width: 0.1}) +
                 line(x, y + 11, x, y + 14) + line(x - 2, y + 14, x + 2, y + 14) + line(x - 1.3, y + 14.8, x + 1.3, y + 14.8) + line(x - 0.6, y + 15.6, x + 0.6, y + 15.6);
@@ -141,10 +150,52 @@ const boardDiagram = (() => {
             if (!node.children.length) columns++;
             for (const child of node.children) place(child, depth + 1);
         };
-        const roots = board.devices.filter(({from}) => !from).map(device => ({device}));
-        for (const root of roots) place(root, 0);
+        // Generators and inverters are not joined to the inlet. The one that can be drawn next to its switch comes first, the others last.
+        const find = id => board.devices.find(device => device.id === id);
+        const isApart = device => model.isSource(device) && !device.from;
+        const {second, chain} = secondSupply(board);
+        const top = second && [second]; // the switch and what stands above it
+        while (top && find(top[0].from)) top.unshift(find(top[0].from));
+        const apart = board.devices.filter(isApart).filter(device => device !== chain[0]), first = top?.[0];
+        const roots = [first, ...board.devices.filter(device => !device.from && !isApart(device) && device !== first)].filter(Boolean).map(device => ({device}));
+        if (second) place({device: chain[0]}, Math.max(0, top.length - 1 - chain.length));
+        const shift = second ? Math.max(0, chain.length - top.length + 1) : 0;
+        for (const root of roots) place(root, shift);
+        for (const device of apart) place({device}, shift);
         for (const line of board.lines.filter(({device}) => !device)) place({line, loose: true}, 0);
-        return {nodes, roots, columns, depth: Math.max(0, ...nodes.filter(({device}) => device).map(({depth}) => depth + 1))};
+        return {nodes, roots, columns, shift, second, depth: Math.max(0, ...nodes.filter(({device}) => device).map(({depth}) => depth + 1))};
+    }
+
+    // The change-over switch whose second supply can be drawn beside it, and that supply from the source down. This needs a source that feeds
+    // nothing else, and a switch that nothing stands to the left of. All other second supplies are named in words.
+    function secondSupply(board) {
+        const {devices, lines} = board, find = id => devices.find(device => device.id === id);
+        for (const second of devices.filter(({reserve}) => reserve)) {
+            const chain = [];
+            for (let device = find(second.reserve); device; device = find(device.from)) chain.unshift(device);
+            const isAlone = chain.every((device, i) => !lines.some(line => line.device === device.id) && devices.filter(({from}) => from === device.id).length === (i < chain.length - 1 ? 1 : 0)) &&
+                devices.filter(({reserve}) => chain.some(({id}) => id === reserve)).length === 1;
+            let isLeft = true;
+            for (let device = second; device.from; device = find(device.from)) {
+                isLeft &&= !lines.some(line => line.device === device.from) && devices.find(({from}) => from === device.from) === device;
+            }
+            if (isAlone && isLeft && model.isSource(chain[0])) return {second, chain};
+        }
+        return {second: null, chain: []};
+    }
+
+    // What the texts of a device say about the second supply where it is not drawn.
+    function secondNames(board, device, codes) {
+        const switches = board.devices.filter(({reserve}) => reserve === device.id).map(({id}) => `к ${codes.get(id)}, II`);
+        return device.reserve ? [`II от ${codes.get(device.reserve)}`, ...switches] : switches;
+    }
+
+    // Names of the generators and inverters that can feed what stands behind a device without the grid.
+    function sourceNames(board, deviceId, isShown = () => true, nameOf = (own, device) => model.codes(own).get(device.id)) {
+        return (deviceId ? model.sourcesOf(board, deviceId) : []).filter(isShown).map(device => {
+            const {board: own} = model.findDevice(device.id);
+            return (own === board ? '' : (own.name || 'щит') + ': ') + nameOf(own, device);
+        }).join(', ');
     }
 
     const ratingsOf = device => model.ratings(device).split(' · ').filter(Boolean);
@@ -172,12 +223,13 @@ const boardDiagram = (() => {
             ['Длина, м', 5, line => data(line).types.length ? metres(data(line).length) : ''],
             withReserve(1) !== 1 && ['С запасом, м', 5, line => data(line).types.length ? metres(withReserve(data(line).length)) : ''],
             board.lines.some(line => phaseOf(board, line)) && ['Фаза', 5, line => phaseOf(board, line)],
+            board.lines.some(line => sourceNames(board, line.device)) && ['Резерв', 5, line => sourceNames(board, line.device)],
             board.lines.some(({laying}) => laying) && ['Прокладка', 15.5, line => model.LAYING[line.laying] || '']
         ].filter(Boolean);
     }
 
     function diagram(board, survey, withReserve, codes) {
-        const {nodes, roots, columns, depth} = layout(board);
+        const {nodes, roots, columns, shift, second, depth} = layout(board);
         const rows = table(board, survey, withReserve);
         const start = 8, tableTop = start + Math.max(depth, 1) * ROW + 4;
         const height = tableTop + rows.reduce((sum, [, height]) => sum + height, 0);
@@ -188,7 +240,8 @@ const boardDiagram = (() => {
         const inlet = source ? `От ${source.board.name || 'щита'} ${model.lineTitle(source.line)}` : 'Ввод';
 
         // Lines that join a device with what it feeds: y, first and last column, name of the source.
-        const buses = [{node: null, y: start, children: roots, name: inlet}, ...nodes.filter(({children}) => children.length)
+        const grid = start + shift * ROW; // where the inlet meets the first devices
+        const buses = [{node: null, y: grid, children: roots.map(({device}) => nodes.find(node => node.device === device)), name: inlet}, ...nodes.filter(({children}) => children.length)
             .map(node => ({y: start + (node.depth + 1) * ROW, children: node.children, name: codes.get(node.device.id)}))]
             .filter(({children}) => children.length).map(bus => ({...bus, from: bus.children[0].column, to: bus.children.at(-1).column}));
 
@@ -197,9 +250,14 @@ const boardDiagram = (() => {
             const left = column => HEAD + (column - first) * COLUMN, axis = column => left(column) + AXIS;
             const right = left(last + 1);
             const parts = [];
+            const at = second ? 1 : 0; // the column of the inlet
             if (page === 0) {
-                parts.push(block(axis(0) - 1.5, 3, wrap(inlet, HEAD + AXIS - 2, SIZE, 2), {align: 1}));
-                if (roots.length) parts.push(line(axis(0), 0, axis(0), start));
+                parts.push(block(axis(at) - 1.5, 3, wrap(inlet, HEAD + AXIS - 2, SIZE, 2), {align: 1}));
+                if (roots.length) parts.push(line(axis(at), 0, axis(at), grid));
+            }
+            if (page === 0 && second) {
+                const y = start + nodes.find(({device}) => device === second).depth * ROW;
+                parts.push(line(axis(0), y, axis(0), y + 2), line(axis(0), y + 2, axis(1) - SECOND, y + 2));
             }
             for (const {y, from, to, name} of buses) {
                 if (to < first || from > last || from === to) continue;
@@ -211,7 +269,7 @@ const boardDiagram = (() => {
                 if (column < first || column > last) continue;
                 const x = axis(column), y = start + depth * ROW;
                 if (device) {
-                    const {size, names, lines} = labels(codes.get(device.id), ratingsOf(device), COLUMN - 2 * AXIS - 0.5, ROW - 1);
+                    const {size, names, lines} = labels(codes.get(device.id), [...ratingsOf(device), ...second && (device === second || device.id === second.reserve) ? [] : secondNames(board, device, codes)], COLUMN - 2 * AXIS - 0.5, ROW - 1);
                     parts.push(symbol(device, x, y), block(x + AXIS, y + 1 + size, [...names, ...lines], {size}));
                 } else if (own) {
                     if (loose) parts.push(block(x + 1.5, tableTop - 12, wrap('аппарат не выбран', COLUMN - AXIS - 2), {fill: RED}));
@@ -251,11 +309,11 @@ const boardDiagram = (() => {
     }
 
     function rail(board, codes) {
-        if (!board.devices.length) return [];
+        if (!board.devices.some(device => !model.isSource(device))) return [];
         const rows = model.pack(board);
         const module = Math.min(17.5, INNER / Math.max(...rows.map(({used, places}) => Math.max(used, places || 0)), 1));
         const size = Math.max(1.6, Math.min(SIZE, module * 0.22)); // of the texts beside devices
-        const unknown = board.devices.filter(device => !model.widthOf(device)).map(({id}) => codes.get(id));
+        const unknown = board.devices.filter(device => !model.isSource(device) && !model.widthOf(device)).map(({id}) => codes.get(id));
         const amount = value => String(n(value)).replace('.', ',');
         const drawn = rows.map(({devices, used, places, extra}, i) => {
             const y = 4, parts = [text(0, 2.6, `Ряд ${i + 1}` + (extra ? '. В щите нет столько мест' : ''), {size: 2.8, fill: extra ? RED : '#444'})];
@@ -263,9 +321,12 @@ const boardDiagram = (() => {
             for (const at of [0.42, 0.58]) parts.push(line(0, y + BODY * at, end, y + BODY * at, {stroke: GREY}));
             for (const {device, lines, width, at} of devices) {
                 const x = at * module + 0.7, inner = width * module - 1.4, sure = model.widthOf(device);
-                const {size, names, lines: ratings} = labels(codes.get(device.id), [...ratingsOf(device), ...sure ? [] : ['ширина?']], inner, BODY - 12);
+                // Not the word «резерв»: on a breaker it means a spare one.
+                const others = sourceNames(board, device.id, ({id}) => id !== device.from && id !== device.reserve);
+                const {size, names, lines: ratings} = labels(codes.get(device.id), [...ratingsOf(device), ...sure ? [] : ['ширина?'], ...others ? ['и от ' + others] : []], inner, BODY - 12);
                 // The neutral of a group must not meet that of another group, and on the rail the groups stand side by side.
-                const source = device.from ? squeeze('от ' + codes.get(device.from), inner, size, 2) : {size, lines: []};
+                const feeders = [device.from && 'от ' + codes.get(device.from), device.reserve && 'II от ' + codes.get(device.reserve)].filter(Boolean).join(', ');
+                const source = feeders ? squeeze(feeders, inner, size, 2) : {size, lines: []};
                 const sourceTop = BODY - 1.2 - (source.lines.length - 1) * source.size * LEADING;
                 const kind = (model.KINDS[device.kind] || model.KINDS.other).title;
                 const room = Math.floor((sourceTop - source.size - 1) / (size * LEADING)) - names.length - ratings.length;
@@ -295,7 +356,7 @@ const boardDiagram = (() => {
 
     return {
         WIDTH, HEIGHT, FONT, measure, wrap, labels, layout, sheets,
-        parts: {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf} // for board-labels.js
+        parts: {MARGIN, TOP, INNER, SPACE, LEADING, RED, GREY, text, block, line, box, squeeze, under, finish, cableNames, phaseOf, sourceNames} // for board-labels.js
     };
 })();
 if (typeof module !== 'undefined') module.exports = boardDiagram;

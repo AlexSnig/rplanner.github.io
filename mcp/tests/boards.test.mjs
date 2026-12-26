@@ -284,6 +284,42 @@ test('boards survive a reload and a file, a cleared project has none', async () 
   assert.deepEqual(await page.evaluate(() => [boards.all().length, wiringLayers.reserve]), [0, 0]);
 });
 
+test('a second supply is set by an agent and in the window', async () => {
+  await call('get_overview');
+  const { board: id } = await call('set_board', { name: 'Дача', places: 12 });
+  const { devices: [, generator, guard, change, light] } = await call('set_board_devices', { board: id, devices: [
+    { key: 'inlet', kind: 'breaker', poles: '2', current: 40, curve: 'C' }, { key: 'generator', kind: 'generator', current: 22 },
+    { key: 'guard', from: 'generator', kind: 'breaker', poles: '2', current: 20, curve: 'C' },
+    { key: 'change', from: 'inlet', reserve: 'guard', kind: 'changeover', poles: '2', current: 40, transfer: 'manual', width: 4 },
+    { from: 'change', kind: 'breaker', poles: '1', current: 10, curve: 'B' },
+  ] });
+  await call('set_board_lines', { board: id, lines: [{ device: light, name: 'Свет' }] });
+  const read = async () => (await report()).find(board => board.id === id);
+  const { devices, lines, modules } = await read();
+  assert.deepEqual([devices.find(device => device.id === change).reserve, lines[0].backup, modules.used], [guard, [generator], 9]);
+  await assert.rejects(call('set_board_devices', { board: id, devices: [{ id: change, reserve: light }] }), /from itself or from what it feeds/);
+
+  await page.evaluate(id => boardsUi.open(id), id);
+  await field('device:' + change).click();
+  assert.equal(await field('reserve').inputValue(), guard);
+  assert.match(await page.locator('.boards_ratings', { hasText: 'I-0-II' }).textContent(), /II от QF\d$/);
+  const values = key => field(key).locator('option').evaluateAll(options => options.map(({ value }) => value));
+  const [inlet] = devices.map(device => device.id);
+  assert.deepEqual([(await values('reserve')).sort(), (await values('from')).sort()], [['', generator, guard].sort(), ['', inlet, generator].sort()], 'never the same device twice');
+  assert(!(await values('kind')).includes('generator') && !(await values('add:' + inlet)).includes('generator') && (await values('add:')).includes('generator'));
+  await field('reserve').selectOption(generator);
+  await page.waitForFunction(([id, generator]) => boards.get(id).devices.some(({ reserve }) => reserve === generator), [id, generator]);
+  await page.locator('.boards_unknown', { hasText: 'своё заземление' }).waitFor();
+  await field('device:' + change).click();
+  await field('device:' + generator).click();
+  await field('current').waitFor();
+  assert.deepEqual([await field('from').count(), await field('width').count()], [0, 0], 'a generator has neither a feeder nor modules');
+  assert.equal(await page.locator('.boards_width', { hasText: 'вне щита' }).count(), 1);
+  await page.evaluate(() => document.getElementById('boards_dialog').close());
+  await call('get_overview');
+  await call('delete_from_boards', { ids: [id] });
+});
+
 test('on a phone the window fits the screen', async () => {
   await call('get_overview');
   await call('import_plan', { name: 'boards.plan' });

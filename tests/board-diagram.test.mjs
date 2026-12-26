@@ -138,13 +138,14 @@ test('places that make no sense do not come in from a file', () => {
 });
 
 test('no rating of a device gets lost, neither on the diagram nor on a narrow rail', () => {
-  const values = { poles: '3N', current: 125, curve: 'C', leakage: 300, rcd_type: 'AC', selective: true, spd_type: '1+2', phase: 'L3' };
+  const values = { poles: '3N', current: 125, curve: 'C', leakage: 300, rcd_type: 'AC', selective: true, spd_type: '1+2', phase: 'L3', transfer: 'manual' };
   boards.setBoard({ id: board.id, per_row: 48 });
-  for (const [kind, { fields }] of Object.entries(boards.KINDS)) {
+  for (const [kind, { fields, source }] of Object.entries(boards.KINDS)) {
     const own = Object.fromEntries(Object.entries(values).filter(([field]) => fields.includes(field)));
     for (const name of ['', 'Диф ванной', 'Очень длинное название аппарата для ванной комнаты']) {
-      const id = add(kind, null, { ...own, name, width: 1 });
+      const id = add(kind, null, { ...own, name, width: source ? null : 1 });
       const expected = boards.ratings(boards.findDevice(id).device).split(' · ');
+      assert.equal(draw().some(({ title }) => title === 'DIN-рейка'), !source, 'a generator does not stand on the rail');
       for (const { title, svg } of draw()) {
         const found = ` ${texts(svg).join(' ')} `;
         for (const rating of expected) assert(found.includes(` ${rating} `), `${rating} of ${kind} "${name}" on ${title}`);
@@ -220,4 +221,45 @@ test('devices may fit into a board by number but not on its rails', () => {
   boards.setBoard({ id: board.id, places: 13, per_row: null });
   add('breaker', null, { poles: '1' });
   assert.equal(boards.modules(board).unplaced, 0);
+});
+
+// ---- a second supply ----
+
+test('a generator is drawn to the left of its change-over switch and one row above it', () => {
+  const inlet = add('breaker'), meter = add('meter', inlet), generator = add('generator'), guard = add('breaker', generator);
+  const change = add('changeover', meter, { reserve: guard }), first = add('breaker', change), second = add('breaker', meter);
+  line(first);
+  line(second);
+  const places = () => { const { nodes } = diagram.layout(board); return id => { const { column, depth } = nodes.find(({ device }) => device?.id === id); return [column, depth]; }; };
+  assert.deepEqual([generator, guard, inlet, meter, change, first, second].map(places()), [[0, 0], [0, 1], [1, 0], [1, 1], [1, 2], [1, 3], [2, 2]]);
+  assert(!texts(draw()[0].svg).some(text => text.startsWith('II')), 'the link is drawn, so it needs no words');
+
+  // A longer way from the generator than from the grid moves the grid down.
+  const relay = add('voltage_relay', guard), extra = add('switch', relay);
+  boards.setDevice(board.id, { id: change, reserve: extra });
+  assert.deepEqual([generator, extra, inlet, meter, change].map(places()), [[0, 0], [0, 3], [1, 2], [1, 3], [1, 4]]);
+});
+
+test('a second supply that cannot be drawn is named at both ends', () => {
+  const inlet = add('breaker'), other = add('breaker', inlet), inverter = add('inverter', other), change = add('changeover', inlet, { reserve: inverter });
+  line(add('breaker', change), undefined, undefined, undefined, { name: 'Котёл' });
+  line(other);
+  const found = texts(draw()[0].svg).join(' ');
+  assert.match(found, /II от UZ1/);
+  assert.match(found, /к QS1, II/);
+  assert.match(found, /Резерв UZ1/);
+  const [, onRail] = draw().map(({ svg }) => texts(svg).join(' '));
+  assert.match(onRail, /от QF1, II от UZ1/);
+  assert.equal(onRail.match(/и от UZ1/g).length, 1, 'only the breaker behind the switch has it from afar');
+});
+
+test('two generators never hang on the inlet', () => {
+  const inlet = add('breaker'), generators = [add('generator'), add('generator')];
+  const changes = generators.map(reserve => add('changeover', inlet, { reserve }));
+  changes.forEach(id => line(id));
+  const { nodes, roots } = diagram.layout(board);
+  assert.deepEqual(roots.map(({ device }) => device.id), [inlet]);
+  assert.equal(new Set(nodes.map(({ column, depth }) => `${column}:${depth}`)).size, nodes.length);
+  const found = texts(draw()[0].svg);
+  assert.deepEqual([found.filter(text => text === 'II от G2').length, found.filter(text => text === 'II от G1').length], [1, 0]);
 });
