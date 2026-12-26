@@ -251,6 +251,19 @@ test('menus of a cable and of a board symbol', async () => {
   assert.equal(await field('item').inputValue(), garageSymbol);
   await closeWindow();
   assert.equal((await report())[1].item, garageSymbol);
+
+  // Without the menu a new board takes the only free symbol by itself, and none when nothing is free.
+  await call('delete_from_boards', { ids: [(await report())[1].id] });
+  await openWindow();
+  const tabs = count => page.waitForFunction(count => document.querySelectorAll('#boards_dialog [data-key^="tab:"]').length === count, count);
+  await field('add').click();
+  await tabs(2);
+  assert.equal(await field('item').inputValue(), garageSymbol);
+  await field('add').click();
+  await tabs(3);
+  assert.equal(await field('item').inputValue(), '');
+  await closeWindow();
+  await call('delete_from_boards', { ids: [(await report())[2].id] });
   await call('show_sheet', { sheet: 'cables' });
   await page.evaluate(id => ITEMS[id].contextmenu({ clientX: 300, clientY: 300 }), box);
   assert.equal(await page.evaluate(() => document.getElementById('cm-furniture--board').style.display), 'none');

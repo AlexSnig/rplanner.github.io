@@ -24,6 +24,13 @@ const boardProtocol = (() => {
         });
     }
 
+    // RCDs of the board that stand above the RCDs of the lines, such as a selective one of 300 mA. No row of a line names them.
+    function uppers(board) {
+        const chains = board.lines.flatMap(({device}) => device ? model.routes(board, device) : []).map(route => route.filter(({leakage}) => leakage));
+        const named = new Set(chains.map(([nearest]) => nearest));
+        return board.devices.filter(device => !named.has(device) && chains.some(chain => chain.includes(device)));
+    }
+
     // Places to write on: [title, width] in a row, each with a rule after the title.
     function blanks(y, ...fields) {
         let x = 0;
@@ -35,26 +42,26 @@ const boardProtocol = (() => {
     }
 
     function sheets(board, {survey = model.survey(), date = ''} = {}) {
-        const rows = records(board), sources = [...new Set(board.lines.flatMap(({device}) => device ? model.sourcesOf(board, device) : []))];
+        const rows = [...uppers(board).map(upper => ({upper, route: [upper]})), ...records(board)], sources = [...new Set(board.lines.flatMap(({device}) => device ? model.sourcesOf(board, device) : []))];
         // A dash means there is no RCD. While nobody has said what feeds the line, the cell stays empty.
         const ofRcd = value => ({route}) => rcdOf(board, route) ? value(route) : route.length ? NONE : '';
-        const first = value => ({own, source}) => source ? NONE : value(own);
+        const first = value => ({own, source, upper}) => source || upper ? NONE : value(own);
         const columns = [
-            ['Лінія', 12, ({own}) => 'Л' + own.number],
-            ['Призначення', 50, ({own, source}) => source ? `те саме, живлення ${model.isSource(source) ? 'від' : 'через'} ${placed(board, source)}` : own.name],
-            ['Автомат', 27, ({route}) => breakerOf(board, route)],
+            ['Лінія', 12, ({own}) => own ? 'Л' + own.number : NONE],
+            ['Призначення', 50, ({own, source, upper}) => upper ? `${upper.selective ? 'селективне ПЗВ' : 'ПЗВ'} перед іншими ПЗВ` : source ? `те саме, живлення ${model.isSource(source) ? 'від' : 'через'} ${placed(board, source)}` : own.name],
+            ['Автомат', 27, ({route, upper}) => upper ? NONE : breakerOf(board, route)],
             ['Кабель', 26, first(own => cableNames(survey.lines.get(own.id).types).join(', '))],
             ['ПЗВ', 28, ofRcd(route => rcdOf(board, route))],
             ['PE: коло, Ом', 18, first(() => '')],
             ['R ізоляції, МОм', 21, first(() => '')],
-            ['Петля L–PE, Ом', 19, () => ''],
+            ['Петля L–PE, Ом', 19, ({upper}) => upper ? NONE : ''],
             ['ПЗВ: струм, мА', 17, ofRcd(() => '')],
             ['ПЗВ: час, мс', 19, ofRcd(() => '')],
             ['Полярність', 20, first(() => '')],
             ['Висновок', 20, () => '']
         ];
         const notes = [
-            'R ізоляції: між струмовідними провідниками і PE, не менше 1 МОм за 500 В; для SELV і PELV не менше 0,5 МОм за 250 В (IEC 60364-6:2006, табл. 6A). ' +
+            'R ізоляції: між струмовідними провідниками і PE, не менше 1 МОм за 500 В; для SELV і PELV не менше 0,5 МОм за 250 В (IEC 60364-6:2006, табл. 6A). За редакцією 2016 року (п. 6.4.3.3) міряють ще й між струмовідними провідниками. ' +
                 `Перед вимірюванням зніміть напругу, від'єднайте прилади й ПЗІП${sources.length ? `, зупиніть ${sources.map(source => placed(board, source)).join(', ')}` : ''}, від'єднайте N від PE.`,
             'Межі для петлі, струму й часу ПЗВ візьміть із проєкту та паспорта апарата: програма їх не розраховує.'
         ].flatMap(note => wrap(note, INNER, SIZE));

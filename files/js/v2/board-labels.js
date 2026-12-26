@@ -111,11 +111,11 @@ const boardLabels = (() => {
             backed.length && ['Резерв', 22, own => sourceNames(board, own.device)]
         ].filter(Boolean);
         const width = columns.reduce((sum, [, width]) => sum + width, 0), size = 3.2;
-        const roots = board.devices.filter(({from}) => !from);
-        // All lines go off with one device only when nothing stands beside it. Its own upper terminals stay live, so it is not "the whole board".
-        // A generator or an inverter in the board keeps its lines alive when the inlet is off.
-        const main = !board.devices.some(model.isSource) && roots.length === 1 && ['switch', 'breaker', 'rcbo', 'rcd'].includes(roots[0].kind) && board.lines.every(({device}) => device) &&
-            `Вимкнути всі лінії: ${codes.get(roots[0].id)}`;
+        // The first device that every line passes on every supply it has: a meter before it or an SPD beside it changes nothing. Its own upper
+        // terminals and what stands beside it stay live, so it is not "the whole board".
+        const ways = board.lines.flatMap(({device}) => device ? model.routes(board, device) : [[]]);
+        const off = (ways[0] || []).filter(device => board.devices.includes(device) && ['switch', 'breaker', 'rcbo', 'rcd'].includes(device.kind) && ways.every(way => way.includes(device))).at(-1);
+        const main = off && `Вимкнути всі лінії: ${codes.get(off.id)}`;
         const kinds = new Set(backed.map(own => sourceNames(board, own.device, undefined, (at, device) => `${say(model.KINDS[device.kind].title).toLowerCase()} ${model.codes(at).get(device.id)}`)));
         const warning = backed.length ? wrap(`Є резервне живлення: ${[...kinds].join(', ')}. Без мережі під напругою можуть бути: ${ranges(backed)}.`, width - 4, size) : [];
         const top = 9 + (warning.length && warning.length * size * LEADING + 1);

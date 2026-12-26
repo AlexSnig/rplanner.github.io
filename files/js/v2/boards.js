@@ -422,21 +422,45 @@ const boards = (() => {
         return found;
     }
 
-    // Keys of the switches on a cable → the junction box from which their wire comes, the nearest one along the cable.
-    function keysOf(cable) {
-        const symbols = new Map(cable.vertexes.map(({id, type, point}) => [id, placeOf(id, type, point)])), found = {};
-        for (const {id} of cable.vertexes) {
-            const [item, post] = id.split('|s|');
-            const keys = cabling.switches_list[ITEMS[item]?.props?.socket_group?.find(({id}) => id === post)?.name];
-            if (!keys) continue;
-            const way = new Set([id]);
-            for (const next of way) {
-                const box = symbols.get(next);
-                if (BOXES.includes(ITEMS[box]?.props.name)) {
-                    found[box] = (found[box] || 0) + (keys > 3 ? 1 : keys); // the core gives a dimmer 1000 keys, which means "no limit"
-                    break;
+    // What a vertex of a cable is joined to: {keys} of a switch, {isLamp} or {isOther}. Nothing for a free point.
+    function loadOf({id, type}) {
+        if (type === 'node') return {};
+        const [item, post] = id.split('|s|'), props = ITEMS[item]?.props;
+        const name = props?.socket_group?.find(({id}) => id === post)?.name || props?.name;
+        const keys = cabling.switches_list[name];
+        if (keys) return {keys: keys > 3 ? 1 : keys}; // the core gives a dimmer 1000 keys, which means "no limit"
+        const isLamp = LED_STRIPS[item] || LINE_STRIPS[item] || STRIPES_LIGHT[item] || name === 'wire_light' || global_tools[name]?.group === 'lights';
+        return isLamp ? {isLamp: true} : {isOther: true};
+    }
+
+    // Where the ends of a cable lead from each junction box: {box: [{to: 'switch' | 'lamp' | 'other', keys}]}. A branch that feeds a switch
+    // and goes on from it, in the same cable or in another one, carries the neutral too and needs nothing for its keys in this box.
+    function branchesOf(cable) {
+        const vertexes = new Map(cable.vertexes.map(vertex => [vertex.id, vertex]));
+        const places = new Map(cable.vertexes.map(({id, type, point}) => [id, placeOf(id, type, point)])), found = {};
+        const goesOn = (id, box) => Object.values(CABLES_SOCKET).some(other => other !== cable && other.vertexes.some(vertex => vertex.id === id) && !reached(other).has(box));
+        for (const [start, box] of places) {
+            if (!BOXES.includes(ITEMS[box]?.props.name)) continue;
+            for (const first of cable.getConnectedVertexes(start)) {
+                if (places.get(first) === box) continue;
+                const way = new Set([start, first]), end = {to: 'other', keys: 0};
+                let isLamp = false, isOther = false;
+                for (const id of way) {
+                    if (id === start) continue;
+                    if (places.get(id)) {
+                        isOther = true;
+                        continue;
+                    }
+                    const load = loadOf(vertexes.get(id));
+                    end.keys += load.keys || 0;
+                    isLamp ||= Boolean(load.isLamp);
+                    isOther ||= Boolean(load.isOther) || Boolean(load.keys) && goesOn(id, box);
+                    for (const next of cable.getConnectedVertexes(id)) way.add(next);
                 }
-                for (const other of cable.getConnectedVertexes(next)) way.add(other);
+                if (!isOther && end.keys && !isLamp) end.to = 'switch';
+                else end.keys = 0;
+                if (!isOther && isLamp && end.to !== 'switch' && ![...way].some(id => loadOf(vertexes.get(id)).keys)) end.to = 'lamp';
+                (found[box] ||= []).push(end);
             }
         }
         return found;
@@ -456,10 +480,9 @@ const boards = (() => {
                 id: cable.id, type: cable.type, title: global_tools[cable.type]?.title || cable.type,
                 length: (cable.length_cables || 0) + (cable.length_lifting || 0),
                 ends: itemsOf(cable),
-                // How many ends meet in each junction box and board: a cable that branches there or goes on has more than one.
-                joints: Object.fromEntries(places.filter(([id]) => BOXES.includes(ITEMS[id].props.name))),
-                exits: Object.fromEntries(places.filter(([id]) => SYMBOLS.includes(ITEMS[id].props.name))),
-                keys: keysOf(cable)
+                branches: branchesOf(cable),
+                // How many ends meet in each board: a cable that leaves it twice has two.
+                exits: Object.fromEntries(places.filter(([id]) => SYMBOLS.includes(ITEMS[id].props.name)))
             }))
         };
     }
@@ -534,7 +557,10 @@ const boards = (() => {
 
     // ---- texts and numbers for people ----
 
-    const widthOf = device => Number(device.width) || (kindOf(device).wide && Number(device.poles)) || 0;
+    // Without a given width: a module per pole, two or four for an RCD with a neutral, or the width of the article in the catalogue.
+    const catalogue = () => typeof boardParts === 'undefined' ? require('./board-parts.js') : boardParts;
+    const widthOf = device => Number(device.width) || (kindOf(device).wide && Number(device.poles)) || (device.kind === 'rcd' && {'1N': 2, '3N': 4}[device.poles]) ||
+        catalogue().hager(device)?.width || 0;
 
     // The least a device can take when its width is unknown: a module per phase for kinds that take one per pole.
     const leastWidth = device => widthOf(device) || (kindOf(device).wide && parseInt(device.poles)) || 1;
@@ -546,15 +572,14 @@ const boards = (() => {
     const perRow = board => board.per_row || Math.min(board.places || 12, 12);
 
     // Puts the devices on rails in the order of the tree. A device is never split between two rails.
-    // "knownWidth" may tell more than the board does, such as the width of the article chosen for a device.
-    function pack(board, knownWidth = widthOf) {
+    function pack(board) {
         const inRow = perRow(board);
         const known = board.places ? Math.ceil(board.places / inRow) : 0;
         const capacity = i => i < known ? Math.min(inRow, board.places - i * inRow) : inRow;
         const rows = [{used: 0, devices: []}];
         for (const {device, lines} of tree(board)) {
             if (isSource(device)) continue;
-            const width = knownWidth(device) || leastWidth(device);
+            const width = leastWidth(device);
             while (rows.at(-1).used + width > capacity(rows.length - 1) && (rows.at(-1).used || (width <= inRow && rows.length < known))) rows.push({used: 0, devices: []});
             const row = rows.at(-1);
             row.devices.push({device, lines, width, at: row.used});

@@ -180,12 +180,12 @@ test('the rail tells which group a device belongs to and cuts long names instead
 
 test('a device of unknown width takes at least a module per phase', () => {
   boards.setBoard({ id: board.id, places: 6 });
-  for (const [kind, poles, least] of [['breaker', '1N', 1], ['rcd', '3N', 3], ['voltage_relay', '3N', 1]]) {
+  for (const [kind, poles, least] of [['breaker', '1N', 1], ['rcd', '3', 3], ['voltage_relay', '3N', 1]]) {
     assert.equal(boards.leastWidth(boards.findDevice(add(kind, null, { poles })).device), least);
   }
-  assert.deepEqual(boards.modules(board), { used: 0, unknown: 3, free: 6, missing: 0, unplaced: 0 });
+  assert.deepEqual(boards.modules(board), { used: 3, unknown: 2, free: 3, missing: 0, unplaced: 0 });
   add('breaker', null, { poles: '2' });
-  assert.deepEqual(boards.modules(board), { used: 2, unknown: 3, free: 4, missing: 1, unplaced: 2 }, 'they surely do not fit');
+  assert.deepEqual(boards.modules(board), { used: 5, unknown: 2, free: 1, missing: 1, unplaced: 2 }, 'they surely do not fit');
 });
 
 test('a narrow rail still tells sources and numbers of lines apart', () => {

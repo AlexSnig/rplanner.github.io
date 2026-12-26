@@ -113,22 +113,45 @@ test('bars of 8 and 12 holes: a joint takes a hole in both', () => {
   assert.deepEqual([1, 8, 9, 12, 13, 14, 15, 18, 19, 22, 23].map(barsFor), [[8], [8], [12], [12], [8, 8], [8, 8], [12, 8], [12, 8], [12, 12], [12, 12], [12, 8, 8]]);
 });
 
-test('in a box the cables of a line are joined core to core', () => {
-  const [sockets, light, stove, thick] = ['Розетки', 'Світло', 'Плита', 'Ввід'].map(name => line(null, name));
-  for (const [id, cable] of [[sockets, 's1'], [sockets, 's2'], [light, 'l1'], [light, 'l2'], [light, 'l3'], [stove, 'p1'], [stove, 'p2'], [thick, 't1']]) boards.assign(cable, id);
-  const { connectors, warnings } = list(wiring(
-    ['s1', 'wire_3_25', [], { joints: { A: 1 } }], ['s2', 'wire_3_25', [], { joints: { A: 3, B: 1 } }], // four ends in A, one in B
-    ['l1', 'wire_3_15', [], { joints: { A: 1 } }], ['l2', 'wire_3_15', [], { joints: { A: 1, D: 1 }, keys: { A: 2 } }], ['l3', 'wire_2_15', [], { joints: { A: 1 } }], // a switch of two keys, a lamp without PE; box D has one end only
-    ['p1', 'wire_5_60', [], { joints: { C: 1 } }], ['p2', 'wire_5_60', [], { joints: { C: 1 } }],
-    ['t1', 'wire_3_100', [], { joints: { C: 2 } }]
-  ));
-  assert.deepEqual(connectors.map(({ article, count, lines }) => [article, count, Object.fromEntries(lines)]), [
-    ['221-412', 1, { 2: 1 }], //      earth of the light: two of three cables have it
-    ['221-413', 4, { 2: 4 }], //      phase and neutral of three cables, two keys
-    ['221-415', 3, { 1: 3 }], //      phase, neutral and earth of four ends
-    ['221-612', 5, { 3: 5 }] //       five cores of 6 mm²
-  ]);
-  assert.deepEqual(warnings, ['У коробках ліній Л4 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+test('in a box the cores are joined the way the circuit goes', () => {
+  const to = (...ends) => ({ branches: Object.fromEntries(ends.map(([box, ...list]) => [box, list.map(([to, keys = 0]) => ({ to, keys }))])) });
+  const joined = (poles, ...cables) => {
+    boards.load({});
+    board = boards.setBoard({});
+    const own = line(add('breaker', null, { poles, current: 16, curve: 'C' }));
+    cables.forEach((cable, i) => boards.assign('c' + i, own));
+    const { connectors, warnings } = list(wiring(...cables.map(([type, more], i) => ['c' + i, type, [], more])));
+    return [...connectors.map(({ article, count }) => `${count} × ${article}`), ...warnings];
+  };
+  const feed = ['wire_3_15', to(['A', ['other']])], lamp = ['wire_3_15', to(['A', ['lamp']])];
+  // Phase to the key, neutral and earth to the lamp, the key back to the lamp: four joints of two wires.
+  assert.deepEqual(joined('1', feed, ['wire_2_15', to(['A', ['switch', 1]])], lamp), ['4 × 221-412']);
+  // Two keys and two lamps: neutral and earth of three cables, phase of two, a pair for every key.
+  assert.deepEqual(joined('1', feed, ['wire_3_15', to(['A', ['switch', 2]])], lamp, lamp), ['3 × 221-412', '2 × 221-413']);
+  // Two keys and a chandelier of five cores: phase, neutral, earth and two keys.
+  assert.deepEqual(joined('1', feed, ['wire_3_15', to(['A', ['switch', 2]])], ['wire_5_15', to(['A', ['lamp']])]), ['5 × 221-412']);
+  // Sockets: every core of four ends, one of the cables branches in the box. Box B has one end only.
+  assert.deepEqual(joined('1', ['wire_3_25', to(['A', ['other']])], ['wire_3_25', to(['A', ['other'], ['other'], ['other']], ['B', ['other']])]), ['3 × 221-415']);
+  // Three phases part into three cables: a pair for each phase, neutral and earth of four.
+  const single = ['wire_3_25', to(['A', ['other']])];
+  assert.deepEqual(joined('3', ['wire_5_25', to(['A', ['other']])], single, single, single), ['3 × 221-412', '2 × 221-415']);
+  // One cable goes on as another.
+  assert.deepEqual(joined('3', ['wire_5_60', to(['C', ['other']])], ['wire_5_60', to(['C', ['other']])]), ['5 × 221-612']);
+  assert.deepEqual(joined('1', ['wire_3_100', to(['C', ['other'], ['other']])]), ['У коробках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+});
+
+test('a voltage relay and the coil of a contactor take a hole on the N bar', () => {
+  const inlet = add('switch', null, { poles: '2', current: 40 });
+  const count = () => list().bars.find(({ kind, of }) => kind === 'N' && !of)?.needed ?? 0;
+  for (let i = 0; i < 3; i++) line(breaker(inlet)); // three neutrals and the feed
+  const before = count();
+  assert.equal(before, 4);
+  const relay = add('voltage_relay', inlet, { poles: '1', current: 63 });
+  assert.equal(count(), before + 1);
+  add('contactor', relay, { poles: '1', current: 25 });
+  assert.equal(count(), before + 2);
+  boards.setDevice(board.id, { id: relay, poles: '1N' }); // the neutral goes through it and has its hole already
+  assert.equal(count(), before + 2);
 });
 
 test('the sheet is in Ukrainian and has a row for everything', () => {

@@ -192,10 +192,12 @@ test('cables: section, cores, stoves and mixed lines', () => {
   const mixed = line(breaker(16), 'wire_3_25', [socket], []);
   cables.at(-1).type = 'wire_2_25'; // from the board to a junction box
   expect('no_earth', mixed);
-  line(breaker(10), 'wire_2_15', [keys, lamp]);
+  expect('no_earth', line(breaker(10), 'wire_2_15', [keys, lamp])); // the lamp has no PE
   expect('no_earth', line(breaker(10), 'wire_2_15', [{ kind: 'heat', wet: false }]));
   expect('stove_section', line(breaker(20, '2'), 'wire_3_40', [stove]));
   line(breaker(13, '3', fire), 'wire_5_25', [stove]);
+  expect('phase_conflict', undefined); // three phases behind the inlet of one
+  expect('stove_phases', line(breaker(20, '2'), 'wire_5_40', [stove])); // one phase or two
   expect('stove_line', line(breaker(25, '2'), 'wire_3_60', [stove, socket]));
   expect('stove_section', line(breaker(20, '1N'), 'wire_5_40', [stove])); // five cores, but one phase
   line(breaker(10), 'wire_5_15', [keys], [lamp]); // one phase and several switched cores
