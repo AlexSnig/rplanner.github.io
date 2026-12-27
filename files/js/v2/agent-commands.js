@@ -317,7 +317,7 @@ const agentCommands = (() => {
 
     define('get_wall_elevations', {
         kind: 'read',
-        description: 'Walls of the rooms as seen from inside, with the electrical devices on them: "from_left" is the distance in centimetres from the left corner of the wall to the middle of the device, as on the sheet of elevations. A column up to the ceiling divides a wall in two.',
+        description: 'Walls of the rooms as seen from inside, with the electrical devices on them: "from_left" is the distance in centimetres from the left corner of the wall to the middle of the device, as on the sheet of elevations; "height" is that of the middle of a socket, a switch, a box or a panel, and of the lower edge of anything else. A column up to the ceiling divides a wall in two.',
         input: {room: text('Only this room ID.')},
         run({room}, bridge) {
             if (room) record('rooms2', room);

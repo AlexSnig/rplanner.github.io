@@ -4,14 +4,14 @@
 // The numbers stand under the wall, below the device each belongs to, and "0" marks the corner. A column up to the ceiling divides
 // the wall: the core draws each part as a wall of its own, with its own left corner. Heights stay where the core draws them.
 const wallElevations = (() => {
-    const SHEETS = ['sockets', 'light', 'light_connections', 'cables', 'security'];
+    const SHEETS = ['sockets', 'light', 'light_connections', 'cables', 'security', 'ventilation', 'conditioners'];
     const GAP = 12; // centimetres between numbers, a little more than the height of a line of text
     const NUMBERS = 21; // the numbers start under both lines of dimensions that the core draws below a wall
     const LEVEL = 24; // from one row of numbers to the next one, where they do not fit in one
 
     const heightOf = ({props}) => parseFloat(props.over_floor?.value) || 0;
 
-    // Boards, wall lamps, door phones. "front" leaves out what hangs on the walls beside this one, the offset what hangs opposite.
+    // Boards, wall lamps, door phones, fans. "front" leaves out what hangs on the walls beside this one, the offset what hangs opposite.
     const hangsHere = ({name, path, offset}, {props}) => global_tools[name]?.anchor === 'wall' && path === 'front' && offset < 30 && SHEETS.some(sheet => props.plan?.[sheet]);
 
     // Boxes in the wall and panels: the catalogue has no front view of them, so the core leaves them out.
@@ -26,10 +26,15 @@ const wallElevations = (() => {
         return LIB.point(bp.x + (tp.x - bp.x) * share, bp.y + (tp.y - bp.y) * share);
     }
 
+    // A low casing of plasterboard stands before the wall. The core shows the sockets on it as if they were on the wall, up to 222 cm away.
+    const isOnCasing = (item, room) => Object.values(PILLARS).some(({role_, pc, polygon}) => role_ === 'gypsum_sm' && LIB.isPointOverPolygon(pc, room.polygon) && LIB.isPointOverPolygon(item.bp, polygon));
+
     // The place on this face of the wall, or null when the device belongs to the other face or to the wall round the corner.
-    function placeOnWall(item, line, side) {
+    function placeOnWall(item, line, side, room) {
         const face = onFace(item), point = LIB.projection(face, line), front = LIB.projection(item.tp, line);
-        const isHere = point && front && LIB.isPointOnLine(point, line) && LIB.distance(point, face) <= 1 && LIB.distance(point, front) <= 1;
+        if (!point || !front) return null;
+        const isBefore = LIB.distance(point, face) <= 222 && LIB.distance(point, face) < LIB.distance(front, item.tp) && isOnCasing(item, room);
+        const isHere = LIB.isPointOnLine(point, line) && (LIB.distance(point, face) <= 1 || isBefore) && LIB.distance(point, front) <= 1;
         return isHere && LIB.position(item.tp, line) === side ? point : null;
     }
 
@@ -41,14 +46,14 @@ const wallElevations = (() => {
 
     // Electrical devices of a wall from left to right, "at" is the distance from the left corner to the middle of the device.
     // kind: "socket" – drawn by the core with its height, "item" – drawn without one, "box" and "panel" – not drawn by the core at all.
-    function devices(wall) {
+    function devices(wall, room) {
         const found = wall.sockets.filter(({xy}) => xy).map(({pid, dis}) => ({kind: 'socket', item: ITEMS[pid], at: dis}));
         for (const seen of wall.items) {
             if (hangsHere(seen, ITEMS[seen.pid])) found.push({kind: 'item', item: ITEMS[seen.pid], at: seen.distance + seen.width / 2, left: seen.distance});
         }
         const line = onPlan(wall);
         for (const item of Object.values(ITEMS)) {
-            const point = isLeftOut(item) && placeOnWall(item, line, wall.room_side);
+            const point = isLeftOut(item) && placeOnWall(item, line, wall.room_side, room);
             if (point) found.push({kind: item.props.plan.cables ? 'box' : 'panel', item, at: LIB.distance(point, line.p1)});
         }
         return found.map(device => ({...device, height: heightOf(device.item)})).sort((a, b) => a.at - b.at);
@@ -61,7 +66,7 @@ const wallElevations = (() => {
         const posts = Object.values(ITEMS).flatMap(({props}) => props?.socket_group || []), before = posts.map(({distance}) => distance);
         view.prs_get({force: true});
         posts.forEach((post, i) => before[i] === undefined ? delete post.distance : post.distance = before[i]);
-        return (view.prs || []).map(wall => ({length: wall.length, devices: devices(wall)}));
+        return (view.prs || []).map(wall => ({length: wall.length, devices: devices(wall, room)}));
     }
 
     // Numbers of close devices move apart, and none crosses into the next wall. On a wall too short for one row they take several in turn.
@@ -74,11 +79,14 @@ const wallElevations = (() => {
         return places.map((place, i) => [place, i % rows]);
     }
 
-    // The core calls this for each wall after it has drawn the sockets: x and y are the upper left corner of the wall on the drawing.
+    // What the core has to draw on a wall: without the furniture the boards, the wall lamps and the like stay.
+    const visible = wall => visibility.furniture ? wall : {top_offset: wall.top_offset, items: wall.items.filter(seen => hangsHere(seen, ITEMS[seen.pid]))};
+
+    // The core calls this for each wall after it has drawn the sockets, or instead of that when they are hidden: x and y are the upper left corner of the wall on the drawing.
     function draw(room, wall, x, y) {
         const slab = y + params.total_height, floor = slab - room.max_cap_height;
         const layer = layers.prs_dimensions, [size, bold] = project.print_mode ? [10, 0.5] : [8, 0.4]; // as in the dimensions of the core
-        const shown = devices(wall).filter(({kind}) => kind !== 'item' || visibility.furniture);
+        const shown = devices(wall, room).filter(({kind}) => kind === 'item' || visibility.sockets);
 
         for (const {kind, item, at, left, height} of shown) {
             if (kind === 'socket') continue;
@@ -103,5 +111,5 @@ const wallElevations = (() => {
         });
     }
 
-    return {survey, draw};
+    return {survey, draw, visible};
 })();
