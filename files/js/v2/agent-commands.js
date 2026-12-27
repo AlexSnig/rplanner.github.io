@@ -359,7 +359,7 @@ const agentCommands = (() => {
 
     define('get_quantities', {
         kind: 'read',
-        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls). For cables length_with_lifting_m is the calculated length and length_with_reserve_m adds the reserve of the project.',
+        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls). For power cables, and for warm floor cables up to the thermostat, length_with_lifting_m is the calculated length and length_with_reserve_m adds the reserve of the project.',
         run() {
             manager_lining.project_update_length();
             const items = {};
@@ -375,11 +375,12 @@ const agentCommands = (() => {
                     const row = lines[name + ':' + line.type] ||= {collection: name, type: line.type, title: line.getLining().tools_names?.[line.type] || toolTitle(line.type), count: 0, length_on_plan_m: 0};
                     row.count++;
                     row.length_on_plan_m = round(row.length_on_plan_m + line.length);
-                    if (name === 'cables_socket') row.length_with_lifting_m = round((row.length_with_lifting_m || 0) + line.length_cables + line.length_lifting);
+                    const full = name === 'cables_socket' ? line.length_cables + line.length_lifting : name === 'cables_warm_floor' && mountingHeights.warmFloorLength(line).full;
+                    if (full !== false) row.length_with_lifting_m = round((row.length_with_lifting_m || 0) + full);
                 }
             }
             for (const row of Object.values(lines)) {
-                if (row.collection === 'cables_socket') row.length_with_reserve_m = round(wiringLayers.withReserve(row.length_with_lifting_m));
+                if (row.length_with_lifting_m !== undefined) row.length_with_reserve_m = round(wiringLayers.withReserve(row.length_with_lifting_m));
             }
             const {sockets, switches, frames} = window.getEquipmentSummary();
             const finishes = Object.values(ROOMS2).map(room => ({room: room.id, name: roomName(room), ...finishesOf(room)})).filter(room => Object.keys(room).length > 2);
@@ -547,7 +548,7 @@ const agentCommands = (() => {
 
     define('add_opening', {
         kind: 'edit',
-        description: 'Put a door, doorway, window, balcony block or ventilation hole into a wall.',
+        description: 'Put a door, doorway, window, balcony block or ventilation hole into a wall. An opening higher than the ceiling is cut to it.',
         input: {
             wall: text('Wall ID'), type: {enum: Object.keys(OPENINGS)},
             distance: number('Distance from p1 of the wall to the centre of the opening.', {minimum: 0}),
@@ -564,6 +565,7 @@ const agentCommands = (() => {
             const overlap = Object.values(wall.holes || {}).find(other => Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2);
             if (overlap) throw new Error(`The opening overlaps "${overlap.id}".`);
             placeHole(wall, hole);
+            mountingHeights.fitOpenings({holes: [hole]});
             (document.walls[wallId].holes ||= {})[hole.id] = hole;
             bridge.restore(document);
             if (!WALLS[wallId].holes[hole.id]) throw new Error('The editor rejected this opening.');

@@ -207,6 +207,29 @@ test('the height of a socket on the reveal of a window is counted from the sill'
   await call('delete_objects', { collection: 'openings', ids: [hole] });
 });
 
+test('a warm floor cable goes up the wall to its thermostat, and the user sees it', async () => {
+  const thermostat = await place('socket_thermo', 885, 600);
+  await call('show_sheet', { sheet: 'warm_floor' });
+  const { created: { cables_warm_floor: [id] } } = await call('connect', { type: 'warm_floor_wire', path: [{ id: await post(thermostat) }, at(585, 600)] });
+  const row = async () => (await call('get_quantities')).lines.find(({ type }) => type === 'warm_floor_wire');
+  const { length_on_plan_m: flat, length_with_lifting_m: full } = await row();
+  assert(Math.abs(flat - 3) < 0.15, `${flat}`);
+  near(full - flat, 0.9 + 0.15);
+  const tooltip = await page.evaluate(id => (CABLES_WARM_FLOOR[id].showTooltip(), document.querySelector('#item_name_tooltip span').textContent), id);
+  assert.match(tooltip, new RegExp(`Длина ${full} м.п. .*запас 1.05 м.п.`));
+  await page.evaluate(id => CABLES_WARM_FLOOR[id].hideTooltip(), id);
+
+  await call('update_objects', { collection: 'items', changes: [{ id: thermostat, set: { over_floor: { value: 150 } } }] });
+  await call('set_finish', { room, type: 'cap_wet', height: 8 });
+  near((await row()).length_with_lifting_m - flat, 1.58 + 0.15);
+  await call('show_sheet', { sheet: 'cables' });
+  await page.waitForFunction(text => document.querySelector('#wiring_warm_floor:not([hidden]) strong')?.textContent === text, `${(flat + 1.73).toFixed(2).replace('.', ',')} м`);
+  await call('remove_finish', { room, sheet: 'styazhka' });
+  await call('delete_objects', { collection: 'cables_warm_floor', ids: [id] });
+  await page.waitForSelector('#wiring_warm_floor', { state: 'hidden' });
+  await call('delete_objects', { collection: 'items', ids: [thermostat] });
+});
+
 test('Enter in an empty field changes nothing, and the field shows the units of the project', async () => {
   const { id: door } = await call('add_opening', { wall: walls[2], type: 'door', distance: 100 });
   const doorHeight = () => page.evaluate(id => Object.values(WALLS).flatMap(({ holes }) => Object.values(holes || {})).find(hole => hole.id === id).height, door);
@@ -238,6 +261,20 @@ test('no opening stays above a lowered ceiling', async () => {
   assert.equal(tops.length, 3);
   for (const [type, top] of tops) assert(top <= 230, `${type} ends at ${top} cm`);
   await ceiling(270);
+});
+
+test('a new opening is not higher than the ceiling', async () => {
+  const before = await heightNow();
+  await ceiling(200);
+  const heights = {};
+  for (const [type, distance] of [['french_window', 100], ['door', 300], ['window_balcony', 480]]) {
+    const { id } = await call('add_opening', { wall: walls[2], type, distance });
+    const hole = await page.evaluate(([wall, id]) => WALLS[wall].holes[id], [walls[2], id]);
+    heights[type] = (hole.door_height ?? hole.height) + (hole.floor_height || 0);
+    await call('delete_objects', { collection: 'openings', ids: [id] });
+  }
+  assert.deepEqual(heights, { french_window: 200, door: 200, window_balcony: 200 });
+  await ceiling(before);
 });
 
 test('the distance from the ceiling is saved with the plan', async () => {

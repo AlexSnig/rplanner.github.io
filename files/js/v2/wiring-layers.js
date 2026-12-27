@@ -121,6 +121,9 @@ const wiringLayers = (() => {
         document.getElementById('wiring_total_length').textContent = metres(length);
         document.getElementById('wiring_full_length').textContent = metres(full);
         document.getElementById('wiring_reserve_length').textContent = metres(layers.withReserve(full));
+        const warm = Object.values(CABLES_WARM_FLOOR).reduce((sum, line) => sum + mountingHeights.warmFloorLength(line).full, 0);
+        document.getElementById('wiring_warm_floor').hidden = !warm;
+        document.getElementById('wiring_warm_floor_length').textContent = metres(warm);
         const field = document.getElementById('wiring_reserve');
         if (field !== document.activeElement) field.value = reserve;
         boardsUi.renderSummary();

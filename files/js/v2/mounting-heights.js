@@ -2,6 +2,7 @@
 // params.total_height from the slab to the ceiling: the core draws a screed inside the room, so the elevations do too.
 const mountingHeights = (() => {
     const BOX_BELOW_CEILING = 30; // cm, the owner's choice of 27.12.2026
+    const SPARE = 15; // cm for joining a device
     const ROOM = {min: 50, max: 999}; // cm, the limits of the core
     let above = new Set(); // devices higher than the ceiling that the user knows about
 
@@ -38,6 +39,24 @@ const mountingHeights = (() => {
 
     // A cable to a wall box under the ceiling goes along the ceiling, even when the sockets are wired along the floor.
     const isBoxUnderCeiling = item => item.props.name === 'electric_box_wall' && heightOf(item) > clearHeight(item) / 2;
+
+    // Metres of a warm floor cable with the way up the wall: the mat lies on the floor, the thermostat hangs on the wall. The owner's
+    // rule of 27.12.2026. The spare at the thermostat is the one the core adds for any device of a power cable.
+    function warmFloorLength(line) {
+        let extra = 0;
+        for (const id of Object.keys(line.items)) {
+            const item = ITEMS[id.split('|s|')[0]];
+            if (item?.props.name === 'socket_group') extra += SPARE + line.getConnectedVertexes(id).length * rise(item, false);
+        }
+        return {full: LIB.round((line.getLength() + extra) / 100, 2), added: LIB.round(extra / 100, 2)};
+    }
+
+    // The core shows the length of a power cable under the cursor, and calls this for a warm floor cable.
+    function showWarmFloorLength(line) {
+        const {full, added} = warmFloorLength(line);
+        $('#item_name_tooltip span').html(`${global_tools[line.type]?.title} <em>Длина ${full} м.п. в том числе подъём к терморегулятору и запас ${added} м.п.</em>`);
+        $('#item_name_tooltip').addClass('active');
+    }
 
     // over_floor.from_ceiling = {distance, height}: the device hangs at a distance from the ceiling and moves with it. "height" is the height
     // it got from that. When the height is another one now, somebody has set it by hand, and then it stays where it is.
@@ -120,5 +139,5 @@ const mountingHeights = (() => {
         project.localSave();
     }));
 
-    return {follow, rise, drop, heightOf, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, fitOpenings, typeRoomHeight, fillMenu};
+    return {follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, fitOpenings, typeRoomHeight, fillMenu};
 })();
