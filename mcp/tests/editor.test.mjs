@@ -1,7 +1,7 @@
 // General editing through MCP. Wiring, finishes and the whole catalogue have files of their own.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { at, connected, root, saved, startEditor } from './harness.mjs';
 
@@ -156,10 +156,16 @@ test('exports, imports and converts plan files', async () => {
   const exported = JSON.parse(await readFile(path, 'utf8')).plan;
   await mkdir(join(directory, 'plans'), { recursive: true });
   const [sample] = await readdir(join(root, 'PLANS'));
-  await copyFile(join(root, 'PLANS', sample), join(directory, 'plans', 'old.plan'));
+  const old = JSON.parse(await readFile(join(root, 'PLANS', sample), 'utf8'));
+  const node = (id, x) => ({ id, name: 'electrospot_node', center: { x, y: 500 }, settings: { plan: { warm_floor: 1 } } });
+  old.plan.items.push(node('a', 500), node('b', 800));
+  old.plan.cables_warm_floor = [{ id: 'warm', type: 'warm_floor_wire', items: { a: 'node', b: 'node' }, connections: { a: { b: {} } } }];
+  old.plan.total_height = '260';
+  await writeFile(join(directory, 'plans', 'old.plan'), JSON.stringify(old));
   assert.deepEqual((await call('list_plan_files')).files, ['old.plan', 'room.plan']);
   await call('import_plan', { name: 'old.plan' });
   assert.equal((await call('list_objects', { collection: 'walls' })).total, 31);
+  assert.deepEqual(await page.evaluate(() => [CABLES_WARM_FLOOR.warm?.vertexes.length, params.total_height]), [2, 260]);
   // Every sheet has to open with a converted plan: one that fails leaves the editor behind a grey screen.
   const { sheets, rooms } = await call('get_overview');
   assert(sheets.length > 20);

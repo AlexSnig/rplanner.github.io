@@ -12,13 +12,14 @@ const wiringLayers = (() => {
         // The core counts one rise or drop for every device. A device in the middle of a chain needs one for
         // each cable that meets there. A cable joined to a board or a box ends there, every further one is a line of its own.
         // Only a cable whose free point lies in the symbol of a box goes on through it.
-        // Returns the centimetres to add. Lamps and sockets on the ceiling need nothing.
+        // Returns the centimetres to add. Lamps and sockets on the ceiling need only what a suspended ceiling hangs below the slab.
         chainLifting(line, alongCeiling) {
             let extra = 0;
             const meetings = new Map(Object.keys(line.items).map(id => [id, line.getConnectedVertexes(id).length]));
             for (const [id, cables] of boards.reached(line)) meetings.set(id, cables);
             for (const [id, cables] of meetings) {
                 const props = ITEMS[id.split('|s|')[0]]?.props;
+                if (props && mountingHeights.hangsOnCeiling(ITEMS[props.id])) extra += cables * mountingHeights.drop(ITEMS[props.id]);
                 if (!props || cables < 2) continue;
                 const onFloor = ['floor_socket', 'floor_wire'].includes(props.name);
                 const hasHeight = global_tools[props.name]?.anchor === 'wall' && Number.isFinite(parseFloat(props.over_floor?.value));
@@ -55,6 +56,11 @@ const wiringLayers = (() => {
             }
             return saved;
         },
+        // Does the cable join these two devices and nothing else? The core measured a longer one from the first to the second and lost the rest.
+        joinsOnlyTwo(line) {
+            const isLoose = ({id, type, point}) => type === 'node' ? line.getConnectedVertexes(id).length !== 2 && !boards.placeOf(id, type, point) : !ITEMS[id.split('|s|')[0]];
+            return boards.itemsOf(line).filter(id => ITEMS[id]).length === 2 && !line.vertexes.some(isLoose);
+        },
         // Is there a door, or a window at the height of the cable, on the way along the wall from one device to the other?
         isBlocked(first, last) {
             const ends = [first, last].map(({props}) => props.projection), heights = [first, last].map(heightOf);
@@ -63,8 +69,9 @@ const wiringLayers = (() => {
                 const length = LIB.distance(p1, p2), along = {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length};
                 if (!length || ends.some(({x, y}) => Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) > depth / 2 + 1)) return false;
                 const places = ends.map(({x, y}) => (x - p1.x) * along.x + (y - p1.y) * along.y);
-                return Object.values(holes || {}).some(({type, p1d, width, height, floor_height, demount}) => {
+                return Object.values(holes || {}).some(({type, p1d, width, height, door_height, floor_height, demount}) => {
                     const sill = Number(floor_height) || 0;
+                    height ??= door_height; // a balcony block has a door and a window instead
                     return type !== 'ventHole' && !demount && Math.min(...places) < p1d + width / 2 && Math.max(...places) > p1d - width / 2 &&
                         Math.min(...heights) < sill + Number(height) && Math.max(...heights) > sill;
                 });

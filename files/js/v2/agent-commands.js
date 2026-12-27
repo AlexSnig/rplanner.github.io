@@ -775,7 +775,7 @@ const agentCommands = (() => {
         for (const [sheet, {list, field}] of Object.entries(REGIONS)) {
             if (!field) continue;
             const regions = (room[list] || []).filter(region => region.exist);
-            if (regions.length) found[sheet] = regions.map(region => ({at: position(get_point_in_polygon(region.polygon, {w: 10, h: 10})), type: region[field] || (region.finish ? 'cap_finish' : undefined), area_m2: LIB.polygonArea(region.polygon), width: region.width || undefined, height: region.height || region.level || undefined}));
+            if (regions.length) found[sheet] = regions.map(region => ({at: position(get_point_in_polygon(region.polygon, {w: 10, h: 10})), type: region[field] || (region.finish ? 'cap_finish' : undefined), area_m2: LIB.polygonArea(region.polygon), width: region.width || undefined, height: (sheet === 'ceiling' ? region.level : region.height) || undefined}));
         }
         for (const lining of manager_lining.get_all_decor_lining()) {
             const faces = (room[lining.name_object_decor] || []).flatMap(face => face.exist ? Object.values(face.parts || {}) : []);
@@ -1264,6 +1264,7 @@ const agentCommands = (() => {
         committed: () => project.save(false, true, '', {parent_id: 1, visual_data: ''}),
         run({document: file}, bridge) {
             const plan = upgradePlannerPlan(file.plan ?? file);
+            plan.total_height = Number(plan.total_height) || 270; // as in a new plan, not the height of the plan before
             bridge.restore(plan);
             const lost = collections.filter(name => name !== 'rooms2').flatMap(name => Object.keys(plan[name] || {})
                 .filter(id => !storages()[name][plan[name][id].id ?? id]).map(id => name + '/' + id));

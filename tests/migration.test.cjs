@@ -66,6 +66,22 @@ test('switch keys, colours, strip anchors, cable bends and branches survive impo
     assert.equal(input.led_strips[0].props, undefined);
 });
 
+test('cables of warm floors and air conditioners and their pipes survive import', () => {
+    const names = ['cables_warm_floor', 'cables_conditioner', 'pipes_conditioner', 'pipes_heat'];
+    const line = {id: 'line', length: 3, items: {a: 'node', b: 'node'}, connections: {a: {b: {}}}};
+    const node = (id, x) => ({id, name: 'electrospot_node', center: point(x, 0), settings: {plan: {warm_floor: 1}}});
+    const data = upgrade({walls: [], items: [node('a', 0), node('b', 300)], ...Object.fromEntries(names.map(name => [name, [line]]))});
+    for (const name of names) {
+        assert.deepEqual(data[name].line.vertexes.map(vertex => vertex.point), [point(0, 0), point(300, 0)], name);
+        assert.deepEqual(data[name].line.matrix[0][1], {length: 1}, name);
+    }
+});
+
+test('the height of the room is a number, 270 cm when an old plan has none', () => {
+    const height = total_height => upgrade({walls: [], items: [], total_height}).total_height;
+    assert.deepEqual(['250', 300, undefined].map(height), [250, 300, 270]);
+});
+
 test('the edges of ceilings are converted, also in plans that were converted without them', () => {
     const edges = () => [{s: point(0, 0), e: point(30, 40)}, {s: point(30, 40), e: point(0, 40)}, {s: point(0, 40), e: point(0, 0)}];
     const room = () => ({id: 'r', plan: 'init', ceilings: [{id: 'c', edges: edges()}, {id: 'none'}]});
