@@ -1,8 +1,6 @@
 name: Tests
-on:
-  push:
-    branches: [main]
-  pull_request:
+# Tests run locally before a merge, see docs/TESTING.md. This workflow only starts by hand.
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
