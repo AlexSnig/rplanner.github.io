@@ -1,1 +1,3 @@
 node_modules/
+# The codes that tools/norms/norms-index.json was read from: one of them is over the limit of GitHub.
+docs/*.pdf

@@ -1,0 +1,107 @@
+// A saved plan has to get the same remarks as the open one, and texts of a plan leave the computer only after "send".
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { openPlan } from '../../tools/norms/saved-plan.mjs';
+import { at, startEditor } from './harness.mjs';
+
+// Stands in for TypeSafe: a line whose name has "Індукція" feeds a stove, everything else is a clear "no".
+const requests = [];
+const service = createServer(async (request, response) => {
+  const parts = [];
+  for await (const part of request) parts.push(part);
+  const { state, questions, model } = JSON.parse(Buffer.concat(parts));
+  requests.push({ state, key: request.headers.authorization });
+  response.end(JSON.stringify({ model, usage: { input_tokens: 1000 }, answers: Object.fromEntries(Object.entries(questions).map(([id, { type, criteria }]) => {
+    const [subject, question] = id.split('.');
+    return [id, type === 'choice' ? { type, choice: Object.keys(criteria)[0] } : { type, noul: question === 'stove' && state.lines[subject].name.includes('Індукція') ? 0.93 : 0.04 }];
+  })) }));
+}).listen(0, '127.0.0.1');
+await once(service, 'listening');
+Object.assign(process.env, { TYPESAFE_BASE_URL: `http://127.0.0.1:${service.address().port}`, TYPESAFE_API_KEY: 'test' });
+
+const editor = await startEditor(), { call } = editor;
+after(async () => {
+  service.close();
+  await editor.close();
+});
+let page, saves = 0;
+const place = async (name, x, y) => (await call('add_items', { items: [{ name, ...at(x, y) }] })).ids[0];
+const cable = async (type, ...path) => (await call('connect', { type, path: path.map(end => typeof end === 'string' ? { id: end } : end) })).created.cables_socket[0];
+const savedPlan = async () => openPlan(JSON.parse(await readFile((await call('export_plan', { name: `norms-${++saves}.plan` })).path, 'utf8')));
+const same = async () => {
+  const { findings } = await call('check_boards'), saved = await savedPlan();
+  assert.deepEqual(saved.findings, findings);
+  const kinds = await page.evaluate(() => {
+    const consumers = boardChecks.drawn(), { lines } = boards.survey();
+    return Object.fromEntries([...lines].map(([id, { cables }]) => [id, [...new Set(cables.flatMap(cable => consumers.get(cable.id).map(({ kind }) => kind)))]]));
+  });
+  assert.deepEqual(Object.fromEntries(saved.lines.map(({ id, kinds }) => [id, kinds])), kinds);
+  return { findings, saved, rules: findings.map(({ rule }) => rule) };
+};
+
+before(async () => {
+  page = await editor.openPage();
+  page.setDefaultTimeout(5000);
+  await editor.addRoom(200, 200, 700, 700);
+  await editor.addRoom(1000, 200, 1300, 700);
+});
+
+let board, symbol, devices, lines;
+test('a saved plan gets the remarks of the editor', async () => {
+  symbol = await place('electric_shield_internal', 215, 300);
+  const ends = [['wire_3_25', 'socket', 685, 300], ['wire_3_15', 'light_switch', 215, 600], ['wire_3_40', 'wire_stove', 500, 690], ['wire_3_15', 'bra', 1015, 600], ['wire_3_15', 'chandelier', 450, 450], ['wire_3_25', 'socket_ip44', 1285, 400]];
+  const cables = [];
+  for (const [type, name, x, y] of ends) cables.push(await cable(type, symbol, await place(name, x, y)));
+  board = (await call('set_board', { name: 'ЩО-1', item: symbol })).board;
+  ({ devices } = await call('set_board_devices', { board, devices: [
+    { key: 'inlet', kind: 'breaker', poles: '2', current: 40, curve: 'C' }, { from: 'inlet', kind: 'rcd', poles: '2', current: 40 }, { from: 'inlet', kind: 'breaker', poles: '1', current: 16, curve: 'C' },
+  ] }));
+  ({ lines } = await call('set_board_lines', { board, lines: cables.map((id, i) => ({ name: `Лінія ${i + 1}`, device: devices[2], cables: [id] })) }));
+  await same();
+  await place('bathtub_acryl', 1100, 300);
+  const { rules } = await same();
+  for (const rule of ['stove_section', 'socket_rcd', 'wet_rcd', 'wet_light_poles', 'wet_afdd', 'no_spd']) assert(rules.includes(rule), `${rule}: ${rules}`);
+});
+
+test('also with junction boxes, light strips and heated floors', async () => {
+  // The box comes after the cable, so only its outline says that the free end lies in it.
+  const feed = await cable('wire_3_25', symbol, at(400, 300), at(398, 547));
+  const box = await place('electric_box', 400, 550);
+  const branch = await cable('wire_3_25', box, await place('socket', 685, 550));
+  await call('connect', { type: 'led_strip', path: [at(450, 250), at(550, 250)] });
+  const strip = await page.evaluate(() => Object.keys(LED_STRIPS)[0]);
+  const thin = await cable('wire_2_07', symbol, strip);
+  const thermostat = await place('socket_thermo', 350, 690), warm = await cable('wire_3_25', symbol, thermostat);
+  await call('connect', { type: 'warm_floor_wire', path: [{ id: thermostat }, at(400, 500)] });
+  const added = (await call('set_board_lines', { board, lines: [{ device: devices[1], cables: [feed] }, { device: devices[1], cables: [thin] }, { device: devices[2], cables: [warm] }] })).lines;
+  const { saved, rules } = await same();
+  assert.deepEqual(added.map(id => saved.lines.find(line => line.id === id).kinds), [['socket'], ['strip'], ['heat']], `the branch ${branch} belongs to the line of the feed`);
+  assert(rules.includes('no_leakage') && rules.includes('heat'));
+  assert(saved.lines.every(({ rooms, socketRooms }) => Array.isArray(rooms) && Array.isArray(socketRooms)));
+});
+
+test('norms are searched on this computer', async () => {
+  const { clauses } = await call('search_norms', { query: 'переріз для плити', limit: 3 });
+  assert.equal(clauses.length, 3);
+  assert.deepEqual([clauses[0].document, clauses[0].clause, clauses[0].verbatim], ['ДБН В.2.5-23:2025', '7.23', true]);
+  assert.match(clauses[0].text, /не менше ніж 6 мм²/);
+});
+
+test('texts of a plan are sent only after the user agrees', async () => {
+  await call('set_board_lines', { board, lines: [{ id: lines[0], name: 'Індукція 7 кВт' }] });
+  const shown = await call('check_texts');
+  assert.equal(shown.sent, false);
+  assert.equal(requests.length, 0);
+  assert(JSON.stringify(shown.texts).includes('Індукція 7 кВт'));
+
+  const checked = await call('check_texts', { send: true });
+  assert.deepEqual(requests.map(({ state }) => state), shown.texts, 'exactly what was shown is sent');
+  assert.equal(requests[0].key, 'Bearer test');
+  const [found, ...others] = checked.remarks.filter(({ line }) => line === lines[0]);
+  assert.deepEqual([found.level, found.rule, found.clause, found.board, found.p, others.length], ['must', 'stove_section', 'п. 7.23', board, 0.93, 0]);
+  const { tools } = await editor.client.listTools();
+  assert.deepEqual(tools.filter(({ annotations }) => annotations.openWorldHint).map(({ name }) => name), ['check_texts']);
+});

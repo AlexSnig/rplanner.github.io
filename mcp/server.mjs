@@ -8,6 +8,10 @@ import { join, resolve } from 'node:path';
 import { Server } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { Ajv } from 'ajv';
+import { checkTexts, planRequests } from '../tools/norms/checker.mjs';
+import { loadNorms } from '../tools/norms/index-search.mjs';
+import { openPlan } from '../tools/norms/saved-plan.mjs';
+import { typesafeClient } from '../tools/norms/typesafe-client.mjs';
 import { planFiles } from './plans.mjs';
 
 const require = createRequire(import.meta.url);
@@ -46,6 +50,8 @@ const call = async (command, { tab, ...args }) => (await request('agent/call', {
 
 const planName = { type: 'string', minLength: 6, description: 'File name ending in .plan' };
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+
+let norms;
 
 // Tools that need this process rather than the editor.
 const local = [
@@ -93,6 +99,29 @@ const local = [
     description: 'Replace the open project with a .plan file (version 3 or 22.5). The replaced project stays in the undo history and in the history directory of the server.',
     run: async ({ name, ...args }) => call('replace_document', { ...args, document: await files.read(name) }),
   },
+  {
+    name: 'search_norms', kind: 'read', tabless: true,
+    inputSchema: schema({
+      query: { type: 'string', minLength: 2, description: 'Words in Ukrainian, or the number of a clause such as 7.24, Д.3.5 or 3.1.32.' },
+      limit: { type: 'integer', minimum: 1, maximum: 30, description: 'Default 8.' },
+    }, ['query']),
+    description: 'Finds clauses of the Ukrainian codes ДБН В.2.5-23:2025, ПУЕ:2026, ДБН В.2.2-15:2019 and НАПБ А.01.001-2014. Works on this computer. The index is a selection, so nothing found does not mean there is no rule. "verbatim": false = the text may be shortened: name the page of the PDF and do not quote it.',
+    async run({ query, limit = 8 }) {
+      norms ??= loadNorms();
+      return { clauses: norms.search(query, limit).map(({ clause: { title, clause, section, pdf_page, kind, verbatim, text } }) => ({ document: title, clause, section, pdf_page, kind, verbatim, text })) };
+    },
+  },
+  {
+    name: 'check_texts', kind: 'read', openWorld: true,
+    inputSchema: schema({ send: { type: 'boolean', description: 'true = the user has agreed to send these texts. Without it the tool only returns what would be sent.' } }),
+    description: 'Finds what check_boards cannot see: a stove, a water heater, a bathroom or 24 V that is only written in the name of a line or of a room, in a note of a device or in a comment. SENDS these texts of the project to api.typesafe.ai (Jev) and needs TYPESAFE_API_KEY. Ask the user before you pass send: true. The remarks have the form of check_boards, and "p" is the probability that Jev understood the text so. Tell the user that they rest on a guess about the text.',
+    async run({ send = false, tab }) {
+      const { document, revision } = await call('read_document', { tab }), plan = openPlan(document);
+      if (!send) return { revision, sent: false, texts: planRequests(plan).map(({ state }) => state) };
+      const { remarks, model, tokens, dollars } = await checkTexts(plan, typesafeClient());
+      return { revision, sent: true, remarks, model, tokens, dollars };
+    },
+  },
 ];
 
 const published = commands.all().filter(command => !command.internal)
@@ -123,9 +152,9 @@ async function callTool({ name, arguments: args = {} }) {
 serveStdio(() => {
   const server = new Server({ name: 'remplanner', version }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   server.setRequestHandler('tools/list', async () => ({
-    tools: [...tools.values()].map(({ name, description, inputSchema, kind, destructive = false }) => ({
+    tools: [...tools.values()].map(({ name, description, inputSchema, kind, destructive = false, openWorld = false }) => ({
       name, description, inputSchema,
-      annotations: { readOnlyHint: kind === 'read', destructiveHint: destructive, openWorldHint: false },
+      annotations: { readOnlyHint: kind === 'read', destructiveHint: destructive, openWorldHint: openWorld },
     })),
   }));
   server.setRequestHandler('tools/call', ({ params }) => callTool(params));
