@@ -5,6 +5,8 @@ const MODEL = 'jev-1.16.0'; // supported at least until 2028-12-16; check the th
 const DOLLARS_PER_MTOK = 0.042; // of the input, half of it until 2027-01-01; the output is free
 const RETRY = new Set([408, 429, 500, 502, 503, 504]);
 
+const isAnswer = ({ type, criteria }, answer) => (type === 'choice' ? Object.hasOwn(criteria, answer?.choice) : answer?.noul >= 0 && answer.noul <= 1 && typeof answer.noul === 'number');
+
 export function typesafeClient({
   apiKey = process.env.TYPESAFE_API_KEY, baseUrl = process.env.TYPESAFE_BASE_URL || 'https://api.typesafe.ai',
   retries = 3, timeout = 30_000, pause = 400,
@@ -37,8 +39,8 @@ export function typesafeClient({
     for (let tries = 0; ; tries++) {
       const { reply, error, canRetry, wait } = await attempt(body);
       if (reply) {
-        const missing = Object.keys(questions).filter(id => !reply.answers[id]);
-        if (missing.length) throw new Error(`TypeSafe left ${missing.length} questions without an answer: ${missing.slice(0, 3).join(', ')}.`);
+        const missing = Object.keys(questions).filter(id => !isAnswer(questions[id], reply.answers[id]));
+        if (missing.length) throw new Error(`TypeSafe left ${missing.length} questions without a valid answer: ${missing.slice(0, 3).join(', ')}.`);
         const tokens = reply.usage?.input_tokens ?? 0;
         return { model: reply.model ?? MODEL, answers: reply.answers, tokens, dollars: tokens / 1e6 * DOLLARS_PER_MTOK };
       }

@@ -42,6 +42,12 @@ export const synonyms = [...new Set([...SYNONYMS.values()].flat())];
 const wordsOf = text => (text.toLowerCase().match(/[a-zа-яіїєґ0-9][a-zа-яіїєґ0-9'’ʼ]*(?:[.,][0-9]+)*/gu) ?? [])
   .filter(word => word.length > 1 && !STOP.has(word)).map(stem);
 
+// "п.7.23", "табл. 7.1" and "ІV.1.16" → the form in which a number stands in the index.
+const plainNumber = text => text.toUpperCase().replace(/(?<!\p{L})ТАБЛ\p{L}*\.?\s*(?=[\p{L}\d])/gu, 'ТАБЛИЦЯ ').replace(/(?<!\p{L})РИС\p{L}*\.?\s*(?=[\p{L}\d])/gu, 'РИСУНОК ')
+  .replace(/(?<!\p{L})ПП?\.\s*(?=[\p{L}\d])/gu, ' ').replaceAll('І', 'I');
+// Not a part of a longer number and not a quantity such as 7.2 кВт.
+const numberPattern = number => new RegExp(`(?<![\\p{L}\\d.])${number.replaceAll('.', '\\.')}(?!\\d|\\.\\d|\\s*(?:%|°|(?:ММ|СМ|М|КВТ|ВТ|КВ|МА)(?!\\p{L})))`, 'gu');
+
 export function loadNorms(path = new URL('norms-index.json', import.meta.url)) {
   const { documents, clauses } = JSON.parse(readFileSync(path, 'utf8'));
   const entries = clauses.map(clause => {
@@ -53,12 +59,19 @@ export function loadNorms(path = new URL('norms-index.json', import.meta.url)) {
   for (const { counts } of entries) for (const word of counts.keys()) spread.set(word, (spread.get(word) ?? 0) + 1);
   const average = entries.reduce((sum, { length }) => sum + length, 0) / entries.length;
 
-  // The clauses that fit best. A number such as 7.24 or Д.3.5 finds the clause itself.
+  // The longest first, so that "Таблиця 7.1" is not taken for clause 7.1.
+  const numbers = [...new Set(clauses.map(({ clause }) => clause))].sort((a, b) => b.length - a.length).map(number => [number, numberPattern(plainNumber(number))]);
+  function namedIn(query) {
+    let rest = plainNumber(query);
+    return new Set(numbers.filter(([, pattern]) => rest !== (rest = rest.replace(pattern, ' '))).map(([number]) => number));
+  }
+
+  // The clauses that fit best. A number such as 7.24, Д.3.5 or "Таблиця 7.1" finds the clause itself.
   function search(query, limit = 10) {
     const said = wordsOf(query), asked = new Set([...said, ...said.flatMap(word => SYNONYMS.get(word) ?? [])]);
-    const numbers = query.toUpperCase().match(/[А-ЯІЇЄIV]*\.?\d+(?:\.\d+)+/gu) ?? [];
+    const named = namedIn(query);
     return entries.map(({ clause, counts, length, priority }) => {
-      let score = numbers.includes(clause.clause) ? 50 : 0;
+      let score = named.has(clause.clause) ? 100 : 0;
       for (const word of asked) {
         const count = counts.get(word) ?? 0, clausesWithIt = spread.get(word) ?? 0;
         score += Math.log(1 + (entries.length - clausesWithIt + 0.5) / (clausesWithIt + 0.5)) * count * 2.4 / (count + 0.49 + 0.91 * length / average);

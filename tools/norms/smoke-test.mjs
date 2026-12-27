@@ -26,6 +26,8 @@ const LINES = [
   [{ name: 'Пожежна сигналізація та датчики диму', chain: [afdd, breaker] }, ['fire_afdd'], ['socket_rcd']],
   [{ name: 'Сигналізація від злому, відеодомофон', chain: [afdd, breaker] }, [], ['fire_afdd', 'ask_fire']],
   [{ name: 'Підсвітка дзеркала 24В', cable: 'wire_2_07', note: 'Блок живлення 24 В у щиті' }, ['low_voltage'], ['socket_rcd']],
+  [{ name: 'Живлення блока LED 24 В', to: ['wire'], room: 'hall' }, ['low_voltage'], ['stove_section', 'heat']],
+  [{ name: 'Світло вітальні', note: 'Без гофри в порожнині висотою 3 діаметри кабелю' }, ['laying_in_text'], ['low_voltage', 'bundled', 'hot']],
   [{ name: 'Розетки спальні', chain: [breaker] }, ['socket_rcd'], ['stove_section', 'low_voltage']],
   [{ name: 'Розетки', room: ['kitchen', 'kids'], to: ['socket'], note: 'Прокладено в каркасній стіні з мінватою' }, ['mixed_rooms', 'laying_in_text'], ['bundled']],
   [{ name: 'Освітлення мансарди', room: 'kids', to: ['bra'], comments: ['Дерев’яна кроквяна стеля'] }, ['combustible'], ['bundled', 'hot']],

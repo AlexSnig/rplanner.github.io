@@ -12,7 +12,7 @@ export function samplePlan({ rooms = {}, lines = [] }) {
   let count = 0;
   const put = (name, room) => {
     const id = `item${++count}`, left = Object.keys(rooms).indexOf(room) * SIZE;
-    plan.items[id] = { id, name, id_room: room, pc: { x: left + 50 + count, y: 100 }, width: 10, height: 10, rotated: false };
+    plan.items[id] = { id, name, id_room: room, pc: { x: left + 50 + count, y: 100 }, width: 10, height: 10, angle: 0 };
     return id;
   };
   const say = (text, item) => { const id = `comment${++count}`; plan.comments[id] = { id, text, id_item: item, p: plan.items[item].pc }; };

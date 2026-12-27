@@ -28,11 +28,15 @@ function isPointOverPolygon(point, polygon, edge = 1) {
   return isInside || (edge === 1 && polygon.some((a, i) => distanceToSegment(point, a, polygon.at(i - 1)) <= 0.5));
 }
 
-// The core keeps the outline of a symbol only in memory. It is needed for boxes that were moved over a ready cable.
-function outlineOf({ pc, width = 0, height = 0, rotated }) {
+// The core keeps the outline of a symbol only in memory and measures its scale from the icon (width_k and height_k).
+// Only boxes and shields need it: a free end of a cable inside the outline is connected. mcp/tests/norms.test.mjs compares it with the editor.
+const SCALE = { electric_box_wall: [1.12, 1], electric_shield: [1, 1.14], electric_shield_internal: [1, 1.7] };
+
+export function outlineOf({ name, pc, width = 0, height = 0, angle = 0 }) {
   if (!pc) return [];
-  const [w, h] = (rotated ? [height, width] : [width, height]).map(size => size / 2);
-  return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => ({ x: pc.x + x, y: pc.y + y }));
+  const [kx, ky] = SCALE[name] ?? [1, 1], [w, h] = [width * kx / 2, height * ky / 2];
+  const [sin, cos] = [Math.sin(angle * Math.PI / 180), Math.cos(angle * Math.PI / 180)];
+  return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => ({ x: pc.x + x * cos - y * sin, y: pc.y + x * sin + y * cos }));
 }
 
 // .plan files keep the plan in "plan", the state of the local server keeps it as text in "data".
@@ -50,12 +54,12 @@ const named = name => (name && name !== 'none' ? [name] : []);
 const RULES = {
   stove: ['stove_section', 'stove_phases', 'stove_line'],
   heat: ['heat', 'backup_heat'],
-  socket: ['socket_rcd', 'no_leakage', 'backup_rcd', 'mixed_line'],
+  socket: ['socket_rcd', 'no_leakage', 'backup_rcd', 'mixed_line', 'wet_rcd', 'wet_afdd', 'backup_wet_afdd'],
   bathroom: ['wet_rcd', 'wet_afdd', 'wet_light_poles', 'no_poles', 'no_leakage', 'backup_rcd', 'backup_wet_afdd', 'backup_wet_light_poles'],
 };
 
 /**
- * @returns {{boards: Map<string, string>, rooms: object[], lines: object[], findings: object[], findingsIf: (facts: object[]) => object[]}}
+ * @returns {{boards: Map<string, string>, laying: object, rooms: object[], lines: object[], findings: object[], findingsIf: (facts: object[]) => object[]}}
  *   findings = what boardChecks.check() says about the drawing,
  *   findingsIf([{line, kind: 'stove' | 'heat' | 'socket'} | {room, kind: 'bathroom'}]) = what it adds when these facts are true too.
  */
@@ -119,7 +123,7 @@ export function openPlan(document) {
       comments: unique(comments.filter(({ id_item }) => items.has(id_item)).map(({ text }) => text.trim())),
       isFeeder: all.some(({ fed_by }) => fed_by === line.id) && !fed.length,
       isLaid: Boolean(line.laying),
-      hasAfdd: chain.some(({ kind }) => kind === 'afdd'),
+      hasAfdd: Boolean(line.device) && boards.routes(board, line.device).flat().some(({ kind }) => kind === 'afdd'), // on any supply
     };
   })));
 
@@ -133,16 +137,18 @@ export function openPlan(document) {
       // A line that is not drawn yet has no section to check. 10 mm² is more than any of these rules asks for.
       if (!cables.some(({ type }) => checks.sectionOf(type))) cables.push({ id: 'not-drawn-' + line, type: 'wire_3_100', ends: [] });
       const lists = cables.filter(({ type }) => checks.sectionOf(type)).map(({ id }) => changed.get(id) ?? changed.set(id, []).get(id));
-      // The stove itself is drawn as a socket or as a cable outlet. Everything else on the line stays.
-      const list = lists.find(list => list.some(({ kind }) => kind === 'socket' || kind === 'other')) ?? lists[0];
-      const place = kind === 'stove' ? list.findIndex(({ kind }) => kind === 'socket' || kind === 'other') : -1;
-      if (place < 0) list.push({ kind, wet: false });
-      else list[place] = { ...list[place], kind };
+      // What the text names is drawn as a socket or as a cable outlet. A stove takes the place of the first one, because it needs its own line.
+      // Anything else is added. It stands in a bathroom only if all these outlets do: otherwise nobody knows which of them it is.
+      const isOutlet = ({ kind, name }) => kind === 'socket' || (kind === 'other' && !/^fan/.test(name)), outlets = lists.flat().filter(isOutlet);
+      if (kind === 'stove' && outlets.length) {
+        const list = lists.find(list => list.includes(outlets[0]));
+        list[list.indexOf(outlets[0])] = { ...outlets[0], kind };
+      } else lists[0].push({ kind, wet: outlets.length > 0 && outlets.every(({ wet }) => wet) });
     }
     const key = ({ rule, board, line, device, text }) => JSON.stringify([rule, board, line, device, text]);
     const known = new Set(findings.map(key)), allowed = new Set(facts.flatMap(({ kind }) => RULES[kind]));
     return check(again, changed).filter(finding => allowed.has(finding.rule) && !known.has(key(finding)));
   }
 
-  return { boards: new Map(all.map(({ id, name }) => [id, name || 'Щит без названия'])), rooms, lines, findings, findingsIf };
+  return { boards: new Map(all.map(({ id, name }) => [id, name || 'Щит без названия'])), laying: own(boards.LAYING), rooms, lines, findings, findingsIf };
 }

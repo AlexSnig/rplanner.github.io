@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { openPlan } from '../../tools/norms/saved-plan.mjs';
-import { at, startEditor } from './harness.mjs';
+import { openPlan, outlineOf } from '../../tools/norms/saved-plan.mjs';
+import { at, connected, saved, startEditor } from './harness.mjs';
 
 // Stands in for TypeSafe: a line whose name has "Індукція" feeds a stove, everything else is a clear "no".
 const requests = [];
@@ -83,6 +83,42 @@ test('also with junction boxes, light strips and heated floors', async () => {
   assert(saved.lines.every(({ rooms, socketRooms }) => Array.isArray(rooms) && Array.isArray(socketRooms)));
 });
 
+test('the outline of a box or a shield is the one of the editor', async () => {
+  const corners = [at(1500, 200), at(1900, 200), at(1900, 700)]; // one wall runs at an angle
+  await call('add_walls', { walls: corners.map((p1, i) => ({ p1, p2: corners[(i + 1) % 3] })) });
+  const names = ['electric_box', 'electric_box_wall', 'electric_shield', 'electric_shield_internal', 'electric_shield_old'], ids = [];
+  for (const [i, name] of names.entries()) {
+    const along = 250 + i * 80;
+    for (const [x, y] of [[215, along], [685, along], [along, 215], [along, 685], [1590 + i * 45, 290 + i * 56]]) ids.push(await place(name, x, y));
+  }
+  const compare = async () => {
+    const drawn = await page.evaluate(ids => ids.map(id => ({ props: project.copy().items[id], polygon: ITEMS[id].polygon.map(({ x, y }) => ({ x, y })) })), ids);
+    for (const { props, polygon } of drawn) {
+      const outline = outlineOf(props);
+      for (const corner of polygon) assert(outline.some(({ x, y }) => Math.hypot(x - corner.x, y - corner.y) < 0.2), `${props.name} at ${props.angle}°: ${JSON.stringify([polygon, outline])}`);
+    }
+    return new Set(drawn.map(({ props }) => Math.round(props.angle)));
+  };
+  assert((await compare()).size >= 5, 'every wall and the one at an angle');
+  await saved(page);
+  await page.reload();
+  await connected(page);
+  await compare();
+  await call('get_overview');
+});
+
+test('a free end of a cable in the corner of a turned box is connected', async () => {
+  const box = await place('electric_box_wall', 215, 460), { pc } = await page.evaluate(id => ITEMS[id].props, box);
+  await call('delete_objects', { collection: 'items', ids: [box] });
+  const feed = await cable('wire_3_25', symbol, at(pc.x, pc.y + 6)); // inside only if the longer side stands along the wall
+  const again = await place('electric_box_wall', 215, 460);
+  await cable('wire_3_25', again, await place('socket', 500, 215));
+  const [line] = (await call('set_board_lines', { board, lines: [{ device: devices[2], cables: [feed] }] })).lines;
+  const { saved, findings } = await same();
+  assert.deepEqual(saved.lines.find(({ id }) => id === line).kinds, ['socket']);
+  assert(findings.some(finding => finding.rule === 'socket_rcd' && finding.line === line));
+});
+
 test('norms are searched on this computer', async () => {
   const { clauses } = await call('search_norms', { query: 'переріз для плити', limit: 3 });
   assert.equal(clauses.length, 3);
@@ -97,7 +133,13 @@ test('texts of a plan are sent only after the user agrees', async () => {
   assert.equal(requests.length, 0);
   assert(JSON.stringify(shown.texts).includes('Індукція 7 кВт'));
 
-  const checked = await call('check_texts', { send: true });
+  await assert.rejects(call('check_texts', { send: 'yes' }), /Nothing was sent/);
+  await call('set_board_lines', { board, lines: [{ id: lines[0], name: 'Індукція, телефон замовника' }] });
+  await assert.rejects(call('check_texts', { send: shown.id }), /Nothing was sent/, 'a text that the user has not seen');
+  assert.equal(requests.length, 0);
+  await call('set_board_lines', { board, lines: [{ id: lines[0], name: 'Індукція 7 кВт' }] });
+
+  const checked = await call('check_texts', { send: shown.id });
   assert.deepEqual(requests.map(({ state }) => state), shown.texts, 'exactly what was shown is sent');
   assert.equal(requests[0].key, 'Bearer test');
   const [found, ...others] = checked.remarks.filter(({ line }) => line === lines[0]);

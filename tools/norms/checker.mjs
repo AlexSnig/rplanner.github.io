@@ -7,6 +7,9 @@ import { THRESHOLDS as T, anyClause, clauseQuestions, lineQuestions, roomQuestio
 const PER_REQUEST = 15; // lines or rooms: about 30 thousand tokens of the 64 thousand that one request may have
 const HEAT = 'IEC 60364-5-52, табл. B.52.14', BUNDLE = 'IEC 60364-5-52, табл. B.52.17';
 
+// How a text says a cable is laid → what may be chosen in the board. Which of the two a cavity is depends on its height.
+const LAYING = { insulated_wall: ['A2'], conduit: ['B2'], cavity: ['B1', 'B2'], plaster_or_surface: ['C'] };
+
 const portions = list => Array.from({ length: Math.ceil(list.length / PER_REQUEST) }, (_, i) => list.slice(i * PER_REQUEST, (i + 1) * PER_REQUEST));
 const withKeys = (ref, questions) => Object.entries(questions).map(([id, question]) => [`${ref}.${id}`, question]);
 
@@ -68,8 +71,8 @@ export function judge(plan, said) {
   const say = (level, rule, clause, p, text, place) => remarks.push({ level, rule, clause, text, source: 'jev', p, ...place });
   // Adds a fact to the check. Only the remarks that appear because of it are told. An open question matters only if a remark depends on it.
   const suppose = (fact, p, reason, question, place) => {
-    const added = plan.findingsIf([...facts, fact]);
-    const before = new Set(plan.findingsIf(facts).map(({ text }) => text)), news = added.filter(({ text }) => !before.has(text));
+    const before = new Set(plan.findingsIf(facts).map(finding => JSON.stringify(finding))); // two boards may have the same text
+    const news = plan.findingsIf([...facts, fact]).filter(finding => !before.has(JSON.stringify(finding)));
     if (is(p)) {
       facts.push(fact);
       for (const { level, rule, clause, board, line, text } of news) remarks.push({ level, rule, clause, board, line, text: `${reason} ${text}`, source: 'jev', p });
@@ -95,17 +98,21 @@ export function judge(plan, said) {
     if (is(fire)) say('must', 'fire_afdd', 'п. Д.3.5', fire, `${title}: по описанию это противопожарная защита, а в её цепи УЗДП ставить нельзя.`, place);
     else if (isOpen(fire)) say('unknown', 'ask_fire', 'п. Д.3.5', fire, `${title}: это противопожарная защита? В её цепи УЗДП ставить нельзя.`, place);
 
-    if (is(about(id, 'low_voltage'))) say('unknown', 'low_voltage', 'ПУЕ:2026 п. 1.7.69', about(id, 'low_voltage'), `${title}: по описанию это 12 или 24 В. Проверьте, что источник — безопасный разделительный трансформатор, а кабель проложен отдельно от 230 В.`, place);
+    if (is(about(id, 'low_voltage'))) say('unknown', 'low_voltage', 'ПУЕ:2026 п. 1.7.69', about(id, 'low_voltage'), `${title}: в описании есть 12 или 24 В. Проверьте, что источник — безопасный разделительный трансформатор, а кабель после него проложен отдельно от 230 В.`, place);
     if (is(about(id, 'ev_charger'))) say('advice', 'ev_charger', 'п. И.2, И.8, И.9', about(id, 'ev_charger'), `${title}: по описанию питает зарядку электромобиля. Проверьте требования приложения И.`, place);
     if (is(about(id, 'bundled'))) say('unknown', 'bundled', `п. 8.7, ${BUNDLE}`, about(id, 'bundled'), `${title}: по описанию кабели лежат в пучке. Тогда допустимый ток меньше, а проверка автомата этого не учитывает.`, place);
     if (is(about(id, 'hot'))) say('unknown', 'hot', `п. 8.7, ${HEAT}`, about(id, 'hot'), `${title}: по описанию кабель идёт через горячее место. Тогда допустимый ток меньше, а проверка автомата этого не учитывает.`, place);
     if (is(about(id, 'combustible'))) say('unknown', 'combustible', 'НАПБ А.01.001-2014 п. IV.1.12, IV.1.17', about(id, 'combustible'), `${title}: по описанию основание горючее. Проверьте негорючую прокладку под кабелем, розетками и выключателями.`, place);
-    if (is(about(id, 'laying_known'))) say('unknown', 'laying_in_text', 'п. 8.7, ПУЕ:2026 п. 3.1.32', about(id, 'laying_known'), `${title}: прокладка не выбрана, а описание похоже на способ ${about(id, 'laying')}. Выберите её в щите, чтобы точно проверить автомат.`, { ...place, laying: about(id, 'laying') });
+    if (is(about(id, 'laying_known'))) {
+      const ways = LAYING[about(id, 'laying')], names = ways.map(way => `«${plan.laying[way]}»`).join(' или ');
+      say('unknown', 'laying_in_text', 'п. 8.7, ПУЕ:2026 п. 3.1.32', about(id, 'laying_known'), `${title}: прокладка не выбрана, а описание похоже на ${names}. Выберите её в щите, чтобы точно проверить автомат.`, { ...place, laying: ways });
+    }
 
-    const kinds = new Set(line.socketRooms.filter(room => about(room, 'kind_known') >= T.COMPANION).map(room => about(room, 'kind')));
-    if (kinds.has('living_or_bedroom') && (kinds.has('kitchen') || kinds.has('corridor'))) {
-      const p = Math.min(...line.socketRooms.map(room => about(room, 'kind_known') ?? 1));
-      say('advice', 'mixed_rooms', 'п. 7.23', p, `${title}: питает розетки и жилой комнаты, и кухни или коридора. Для них рекомендуются разные линии.`, place);
+    // How sure it is that sockets stand in a room of one of these kinds.
+    const surest = (...kinds) => Math.max(0, ...line.socketRooms.filter(room => kinds.includes(about(room, 'kind'))).map(room => about(room, 'kind_known')));
+    const mixed = Math.min(surest('living_or_bedroom'), surest('kitchen', 'corridor'));
+    if (mixed >= T.COMPANION) {
+      say('advice', 'mixed_rooms', 'п. 7.23', mixed, `${title}: питает розетки и жилой комнаты, и кухни или коридора. Для них рекомендуются разные линии.`, place);
     }
   }
   return bySeverity(remarks);
@@ -130,8 +137,8 @@ export async function checkSituation(situation, norms, ask, limit = 25) {
     const relevant = answers[`${key}.relevant`].noul, conflict = answers[`${key}.conflict`].noul, force = answers[`${key}.force`].choice;
     if (relevant < T.MAYBE_RELEVANT || force === 'definition') continue;
     const entry = { ...clause, relevant, conflict, force };
-    // Nobody breaks a recommendation or a permission, so those are left to the user.
-    if (relevant >= T.RELEVANT && conflict >= T.CONFLICT && ['requirement', 'ban'].includes(force)) result.conflicts.push(entry);
+    // Nobody breaks a recommendation or a permission, and a shortened text proves nothing, so those are left to the user.
+    if (relevant >= T.RELEVANT && conflict >= T.CONFLICT && clause.verbatim && ['requirement', 'ban'].includes(force)) result.conflicts.push(entry);
     else if (conflict >= T.MAYBE_CONFLICT) result.review.push(entry);
     else if (relevant >= T.RELEVANT) result.applicable.push(entry);
   }

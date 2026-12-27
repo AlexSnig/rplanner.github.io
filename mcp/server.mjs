@@ -3,6 +3,7 @@
 // files/js/v2/agent-commands.js and forwards calls to the editor tab through tools/server.mjs.
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Server } from '@modelcontextprotocol/server';
@@ -113,11 +114,14 @@ const local = [
   },
   {
     name: 'check_texts', kind: 'read', openWorld: true,
-    inputSchema: schema({ send: { type: 'boolean', description: 'true = the user has agreed to send these texts. Without it the tool only returns what would be sent.' } }),
-    description: 'Finds what check_boards cannot see: a stove, a water heater, a bathroom or 24 V that is only written in the name of a line or of a room, in a note of a device or in a comment. SENDS these texts of the project to api.typesafe.ai (Jev) and needs TYPESAFE_API_KEY. Ask the user before you pass send: true. The remarks have the form of check_boards, and "p" is the probability that Jev understood the text so. Tell the user that they rest on a guess about the text.',
-    async run({ send = false, tab }) {
+    inputSchema: schema({ send: { type: 'string', description: 'The "id" of the texts, after the user has seen them and agreed to send them. Without it the tool only returns the texts and their "id".' } }),
+    description: 'Finds what check_boards cannot see: a stove, a water heater, a bathroom or 24 V that is only written in the name of a line or of a room, in a note of a device or in a comment. SENDS these texts of the project to api.typesafe.ai (Jev) and needs TYPESAFE_API_KEY. First call it without "send", show the texts to the user and ask. If they have changed since then, nothing is sent. The remarks have the form of check_boards, and "p" is the probability that Jev understood the text so. Tell the user that they rest on a guess about the text.',
+    async run({ send, tab }) {
       const { document, revision } = await call('read_document', { tab }), plan = openPlan(document);
-      if (!send) return { revision, sent: false, texts: planRequests(plan).map(({ state }) => state) };
+      // The user agrees to these very texts, not to whatever the tab holds a minute later.
+      const texts = planRequests(plan).map(({ state }) => state), id = createHash('sha256').update(JSON.stringify(texts)).digest('hex').slice(0, 16);
+      if (send === undefined) return { revision, sent: false, id, texts };
+      if (send !== id) throw new Error('Nothing was sent: these are not the texts that the user agreed to. Call check_texts without "send" and ask again.');
       const { remarks, model, tokens, dollars } = await checkTexts(plan, typesafeClient());
       return { revision, sent: true, remarks, model, tokens, dollars };
     },

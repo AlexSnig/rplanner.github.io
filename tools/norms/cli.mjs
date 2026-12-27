@@ -43,6 +43,7 @@ async function main() {
   const text = rest.join(' ').trim(), isDry = values['dry-run'];
   if (help || !command) return print(HELP);
   if (!['search', 'ask', 'check-plan'].includes(command) || !text) throw new Error(`Нужны команда и её аргумент.\n\n${HELP}`);
+  if ((jev || isDry) && command !== 'check-plan') throw new Error('--jev и --dry-run есть только у check-plan. Команда ask отправляет описание всегда.');
   if (isDry && !jev) throw new Error('--dry-run показывает, что отправит --jev. Укажите оба.');
 
   if (command === 'search') {

@@ -21,11 +21,12 @@ const ROOM_KINDS = {
   utility_or_storage: 'Laundry, boiler room, pantry, wardrobe, balcony, garage or workshop (Пральня, Котельня, Комора, Гардеробна, Балкон).',
 };
 
+// The norms tell two kinds of cavities apart by their height, which a text seldom gives. checker.mjs leaves that to the user.
 const LAYING = {
-  A2: 'Inside a thermally insulated wall, for example mineral wool in a frame wall (в утепленій стіні, в мінваті, в каркасній стіні з утеплювачем).',
-  B2: 'In a conduit or corrugated pipe, whether in a wall, in screed or above a ceiling (в гофрі під стяжкою, в трубі в штробі).',
-  B1: 'Without a conduit in an open cavity, for example above a suspended or stretch ceiling (за підвісною стелею без гофри).',
-  C: 'Without a conduit, right in plaster or masonry or clipped to the surface of a wall (під штукатуркою без гофри, відкрито по стіні).',
+  insulated_wall: 'Inside a thermally insulated wall, for example mineral wool in a frame wall (в утепленій стіні, в мінваті, в каркасній стіні з утеплювачем).',
+  conduit: 'In a conduit or corrugated pipe, whether in a wall, in screed or above a ceiling (в гофрі під стяжкою, в трубі в штробі).',
+  cavity: 'Without a conduit in an empty space of any height, for example above a suspended or stretch ceiling (за підвісною стелею без гофри).',
+  plaster_or_surface: 'Without a conduit, right in plaster or masonry or clipped to the surface of a wall (під штукатуркою без гофри, відкрито по стіні).',
 };
 
 const text = ref => `the name, notes or comments of ${ref}`;
@@ -82,9 +83,9 @@ export function lineQuestions(ref, { kinds, isFeeder, isLaid, hasAfdd }) {
         'The text names a fire alarm, smoke detectors, smoke extraction, fire pumps or evacuation lighting (пожежна сигналізація, димовидалення).',
         'The text names a burglar alarm, an intercom, Wi-Fi, ordinary lighting, sockets or appliances, or says nothing about fire protection.'),
     }),
-    low_voltage: noul(`Do ${text(ref)} say that the line works at 12 V or 24 V or feeds a transformer or a power supply for 12 V or 24 V?`,
+    low_voltage: noul(`Do ${text(ref)} mention a voltage of 12 V or 24 V?`,
       'The text names 12 V, 24 V, SELV or БННН, or a transformer or a driver for such a voltage (12В, 24 В, ТР12В).',
-      'The text names 230 V or 400 V, or does not mention a low voltage.'),
+      'The text names only 230 V or 400 V, or no voltage.'),
     ev_charger: noul(`Do ${text(ref)} say that the line feeds a charger for an electric car?`,
       'The text names a wallbox or a charging station or socket for a car (зарядка авто, електромобіль, СЗЕ).',
       'The text names garage sockets, lighting or household appliances, or no car charger.'),
