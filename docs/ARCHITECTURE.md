@@ -30,6 +30,8 @@
 | Реєстр команд і виконання дій у вкладці | [agent-commands.js](../files/js/v2/agent-commands.js) |
 | Кнопка «Агент», ревізії, транзакції та відкат | [agent-bridge.js](../files/js/v2/agent-bridge.js) |
 
+Пошук у нормах і перевірка збереженого плану без браузера лежать у [tools/norms/](../tools/norms/). Вони виконують `boards.js`, `board-checks.js` і каталог редактора в окремому контексті Node.js. Якщо ці модулі почнуть читати нову глобальну змінну ядра, додайте її в [saved-plan.mjs](../tools/norms/saved-plan.mjs). Подробиці є в [довідці з норм](NORMS.md).
+
 Панелі та інструменти розмічено в [index.html](../index.html), стилі форку зібрано в [planner_ui.css](../files/css/planner_ui.css). Комплектацію, моделі й кольори розеток шукайте в [equipment.js](../files/js/equipment.js) і [fixture_options.js](../files/js/fixture_options.js). Серверні файли описано нижче та в [довідці MCP](MCP.md).
 
 ## Завантаження і ядро

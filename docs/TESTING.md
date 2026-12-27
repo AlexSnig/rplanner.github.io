@@ -48,6 +48,7 @@ node --test --test-name-pattern="length of a cable" mcp/tests/electrical.test.mj
 | Коробки, приєднання кабелів і креслення мишею | — | [junction-boxes.test.mjs](../mcp/tests/junction-boxes.test.mjs) |
 | Щити, апарати, лінії та кабелі | [boards.test.mjs](../tests/boards.test.mjs) | [boards.test.mjs](../mcp/tests/boards.test.mjs) |
 | Перевірка щита за нормами | [board-checks.test.mjs](../tests/board-checks.test.mjs) | [board-checks.test.mjs](../mcp/tests/board-checks.test.mjs) |
+| База норм, перевірка файлу `.plan`, Jev | [norms.test.mjs](../tests/norms.test.mjs) | [norms.test.mjs](../mcp/tests/norms.test.mjs) |
 | Схема та DIN-рейка | [board-diagram.test.mjs](../tests/board-diagram.test.mjs) | [board-diagram.test.mjs](../mcp/tests/board-diagram.test.mjs) |
 | Наліпки та бланк вимірювань | [board-labels.test.mjs](../tests/board-labels.test.mjs), [board-protocol.test.mjs](../tests/board-protocol.test.mjs) | [board-diagram.test.mjs](../mcp/tests/board-diagram.test.mjs) |
 | Специфікація щита та з’єднувачі | [board-parts.test.mjs](../tests/board-parts.test.mjs) | [board-parts.test.mjs](../mcp/tests/board-parts.test.mjs) |
@@ -58,6 +59,8 @@ node --test --test-name-pattern="length of a cable" mcp/tests/electrical.test.mj
 | Каталог оздоблення, ліній і прорізів | — | [catalog-finishes.test.mjs](../mcp/tests/catalog-finishes.test.mjs), [catalog-lines.test.mjs](../mcp/tests/catalog-lines.test.mjs), [catalog-openings.test.mjs](../mcp/tests/catalog-openings.test.mjs) |
 
 Для електрики обчисліть очікуване значення вручну за [правилами розрахунку](ELECTRICAL.md). Наприклад, у першому тесті `electrical.test.mjs` до довжини траси по підлозі додаються 1,20 м до щита, 0,30 м до розетки й два кінці по 0,15 м. Отже, очікувана різниця становить 1,80 м.
+
+Тести норм замість Jev використовують задані відповіді й нічого не надсилають. Після зміни запитань Jev окремо запустіть [живу перевірку](NORMS.md#як-змінити-запитання).
 
 Для кожного нового інструмента MCP додайте [прямий виклик і перевірку результату](MCP.md) у браузерному тесті. Для змін у збереженні перевірте, що відхилений запит залишає попередній план на диску.
 

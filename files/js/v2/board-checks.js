@@ -49,11 +49,17 @@ const boardChecks = (() => {
         return SECTIONS[size] && {cores: Number(cores), mm2: SECTIONS[size]};
     }
 
-    // What every power cable of the drawing ends at: {kind, wet} for each consumer. "wet" = it stands in a room with a bath or a shower.
-    function drawn() {
-        const roomOf = ({id_room, pc}) => ROOMS2[id_room] || Object.values(ROOMS2).find(({polygon}) => pc && polygon.length && LIB.isPointOverPolygon(pc, polygon));
+    const roomOf = ({id_room, pc}) => ROOMS2[id_room] || Object.values(ROOMS2).find(({polygon}) => pc && polygon.length && LIB.isPointOverPolygon(pc, polygon));
+
+    // Rooms with a bath or a shower, by the name of a zone or by what stands there.
+    function bathrooms() {
         const wet = new Set(Object.values(ROOMS2).filter(({zones}) => (zones || []).some(({name}) => WET_NAMES.test(name))));
         for (const {props} of Object.values(ITEMS)) if (BATHS.test(props?.name) && roomOf(props)) wet.add(roomOf(props));
+        return wet;
+    }
+
+    // What every power cable of the drawing ends at: {kind, wet, name, vertex, room} for each consumer. "wet" = it stands in a bathroom.
+    function drawn(wet = bathrooms()) {
         const isInWet = point => [...wet].some(({polygon}) => polygon.length && LIB.isPointOverPolygon(point, polygon, 0));
         // Thermostat → its heating cables. A mat may lie in a bathroom while the thermostat hangs outside.
         const heated = new Map();
@@ -62,14 +68,18 @@ const boardChecks = (() => {
         }
         const consumer = ({id, point}) => {
             const [itemId, postId] = id.split('|s|');
-            if (LED_STRIPS[itemId] || LINE_STRIPS[itemId] || STRIPES_LIGHT[itemId]) return {kind: 'strip', wet: wet.has(roomOf({pc: point}))};
+            if (LED_STRIPS[itemId] || LINE_STRIPS[itemId] || STRIPES_LIGHT[itemId]) {
+                const room = roomOf({pc: point});
+                return {kind: 'strip', wet: wet.has(room), name: 'led_strip', vertex: id, room: room?.id};
+            }
             const props = ITEMS[itemId]?.props;
             if (!props) return null;
             const name = props.socket_group?.find(({id}) => id === postId)?.name || props.name;
             const {group} = global_tools[name] || {};
             const kind = SOCKETS.includes(name) ? 'socket' : name === 'wire_stove' ? 'stove' : name === 'wire_light' || group === 'lights' ? 'lamp'
                 : name === 'socket_thermo' && heated.has(id) ? 'heat' : group === 'switches' ? 'switch' : group === 'wires' || /^fan/.test(name) ? 'other' : null;
-            return kind && {kind, wet: wet.has(roomOf(props)) || (kind === 'heat' && heated.get(id).some(isInWet))};
+            const room = roomOf(props);
+            return kind && {kind, wet: wet.has(room) || (kind === 'heat' && heated.get(id).some(isInWet)), name, vertex: id, room: room?.id};
         };
         return new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cable.vertexes.map(consumer).filter(Boolean)]));
     }
@@ -280,6 +290,6 @@ const boardChecks = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {highest, check, sectionOf, hasRcd};
+    return {highest, check, sectionOf, hasRcd, bathrooms, drawn};
 })();
 if (typeof module !== 'undefined') module.exports = boardChecks;

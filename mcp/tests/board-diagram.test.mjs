@@ -34,6 +34,7 @@ test('the window shows the sheets of a board', async () => {
     device, name: ['Щитовая: ЖЖЖЖ ШШШШ ЩЩЩЩ №№№№', '<img src=x onerror="window.broken=1">', 'Світло їдальні, ґанок'][i % 3], laying: ['B1', 'C', 'A2'][i % 3], ...(!i && { cables: created.cables_socket }),
   })) });
   await field('sheets').click();
+  await page.locator('.boards_sheet svg').first().waitFor(); // the window draws them a moment later
   // 20 columns, 11 to a sheet. 28 modules on three rails, all on one sheet.
   assert.equal(await page.locator('.boards_sheet svg').count(), 3);
   assert.equal(await page.locator('.boards_sheet img').count(), 0);

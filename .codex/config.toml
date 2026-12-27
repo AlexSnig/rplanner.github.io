@@ -3,3 +3,5 @@
 [mcp_servers.remplanner]
 command = "node"
 args = ["mcp/server.mjs"]
+# Only check_texts needs it, and only after the user agrees to send texts of the plan.
+env_vars = ["TYPESAFE_API_KEY"]
