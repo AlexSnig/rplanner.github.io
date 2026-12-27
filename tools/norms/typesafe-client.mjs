@@ -6,7 +6,7 @@ const DOLLARS_PER_MTOK = 0.042; // of the input, half of it until 2027-01-01; th
 const RETRY = new Set([408, 429, 500, 502, 503, 504]);
 
 const isAnswer = ({ type, criteria }, answer) => answer?.type === type
-  && (type === 'choice' ? Object.hasOwn(criteria, answer.choice) : typeof answer.noul === 'number' && answer.noul >= 0 && answer.noul <= 1);
+  && (type === 'choice' ? typeof answer.choice === 'string' && Object.hasOwn(criteria, answer.choice) : typeof answer.noul === 'number' && answer.noul >= 0 && answer.noul <= 1);
 
 export function typesafeClient({
   apiKey = process.env.TYPESAFE_API_KEY, baseUrl = process.env.TYPESAFE_BASE_URL || 'https://api.typesafe.ai',

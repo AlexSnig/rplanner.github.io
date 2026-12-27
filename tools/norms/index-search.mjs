@@ -67,11 +67,21 @@ export function loadNorms(path = new URL('norms-index.json', import.meta.url)) {
 
   // The longest first, so that "Таблиця 7.1" is not taken for clause 7.1.
   const numbers = [...new Set(clauses.map(({ clause }) => clause))].sort((a, b) => b.length - a.length).map(number => [number, numberPattern(plainNumber(number))]);
+  // In "п. 8.7, ПУЕ:2026 п. 3.1.32" the document belongs only to the second number, in "п. 1.1.13 ПУЕ" to the one before it.
   function namedIn(query) {
     let rest = plainNumber(query);
-    const cut = ([, pattern]) => rest !== (rest = rest.replace(pattern, ' ')), names = list => new Set(list.filter(cut).map(([name]) => name));
-    const books = names(Object.entries(DOCUMENTS)), clauses = names(numbers);
-    return ({ doc, clause }) => clauses.has(clause) && (!books.size || books.has(doc));
+    const cut = list => list.flatMap(([name, pattern]) => {
+      const places = [];
+      rest = rest.replace(pattern, (match, start) => { places.push({ name, start, end: start + match.length }); return '#'.repeat(match.length); });
+      return places;
+    });
+    const books = cut(Object.entries(DOCUMENTS)).sort((a, b) => a.start - b.start), isBeside = (from, to) => !rest.slice(from, to).trim();
+    const references = cut(numbers).map(({ name, start, end }) => {
+      const before = books.findLast(book => book.end <= start), after = books.find(book => book.start >= end);
+      const isAfter = after && isBeside(end, after.start) && !(before && isBeside(before.end, start));
+      return { clause: name, doc: (isAfter ? after : before)?.name };
+    });
+    return clause => references.some(named => named.clause === clause.clause && (!named.doc || named.doc === clause.doc));
   }
 
   // The clauses that fit best. A number such as 7.24, Д.3.5 or "Таблиця 7.1" finds the clause itself.

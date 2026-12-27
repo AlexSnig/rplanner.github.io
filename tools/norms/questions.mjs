@@ -63,7 +63,7 @@ export function lineQuestions(ref, { kinds, isFeeder, isLaid, hasAfdd }) {
   if (isFeeder) return conditions;
   return {
     ...conditions,
-    ...(!kinds.includes('socket') && !kinds.includes('stove') && {
+    ...(!kinds.includes('socket') && {
       socket: noul(`Do ${text(ref)} say that the line feeds sockets?`,
         'The text names sockets (розетка, розетки, блок розеток) or an appliance with a plug, such as a washing machine, a fridge or a TV.',
         'The line is for lighting, for a light strip, for 12 V or 24 V or for another board, or the text does not say what it feeds.'),
@@ -96,6 +96,10 @@ export function lineQuestions(ref, { kinds, isFeeder, isLaid, hasAfdd }) {
       laying_known: noul(`Do ${text(ref)} say how the cable is laid?`,
         'The text names a conduit, plaster, an insulated wall, the space above a ceiling, or another way of laying.',
         'The text names only what the line feeds, the room or the size of the cable.'),
+      // The board offers no such way, and a Choice would pick a wrong one.
+      laying_other: noul(`Do ${text(ref)} say that the cable lies on a tray or a ladder, in the ground or in free air?`,
+        'The text names a perforated tray, a cable ladder, a trench or a cable hung in the air (на лотку, на драбині, в землі, у повітрі).',
+        'The text names a conduit, plaster, a wall or an empty space in a wall or above a ceiling, or does not say how the cable is laid.'),
       laying: choice(`How is the cable of ${ref} laid?`, LAYING),
     }),
   };
@@ -118,7 +122,3 @@ export function clauseQuestions(ref) {
       '`situation` agrees with the clause, the clause is about something else, or `situation` does not state the facts that the clause is about.'),
   };
 }
-
-export const anyClause = noul('Does at least one clause in `clauses` set a rule for the case described in `situation`?',
-  'At least one clause contains a rule for the equipment, room, protection or wiring in `situation`.',
-  'All clauses are about other equipment, other voltages, other buildings or other topics.');

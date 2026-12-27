@@ -2,7 +2,7 @@
 // files/js/v2/board-checks.js: a fact from a text is put into the same check that the editor makes.
 //
 //   remarks have the form of board-checks.js: {level, rule, clause, board?, text, line?, room?}, and "source" = 'jev' with "p", the probability.
-import { THRESHOLDS as T, anyClause, clauseQuestions, lineQuestions, roomQuestions } from './questions.mjs';
+import { THRESHOLDS as T, clauseQuestions, lineQuestions, roomQuestions } from './questions.mjs';
 
 const PER_REQUEST = 15; // lines or rooms: about 30 thousand tokens of the 64 thousand that one request may have
 const HEAT = 'IEC 60364-5-52, табл. B.52.14', BUNDLE = 'IEC 60364-5-52, табл. B.52.17';
@@ -108,12 +108,12 @@ export function judge(plan, said) {
     if (is(fire)) say('must', 'fire_afdd', 'п. Д.3.5', fire, `${title}: по описанию это противопожарная защита, а в её цепи УЗДП ставить нельзя.`, place);
     else if (isOpen(fire)) say('unknown', 'ask_fire', 'п. Д.3.5', fire, `${title}: это противопожарная защита? В её цепи УЗДП ставить нельзя.`, place);
 
-    if (is(about(id, 'low_voltage'))) say('unknown', 'low_voltage', 'ПУЕ:2026 п. 1.7.69', about(id, 'low_voltage'), `${title}: в описании есть 12 или 24 В. Проверьте, что источник — безопасный разделительный трансформатор, а кабель после него проложен отдельно от 230 В.`, place);
+    if (is(about(id, 'low_voltage'))) say('unknown', 'low_voltage', 'ПУЕ:2026 п. 1.7.69', about(id, 'low_voltage'), `${title}: в описании есть 12 или 24 В. Источником должен быть безопасный разделительный трансформатор или равноценный источник, а кабель после него нужно отделить от 230 В: проложить отдельно, в экране или в дополнительной оболочке.`, place);
     if (is(about(id, 'ev_charger'))) say('advice', 'ev_charger', 'п. И.2, И.8, И.9', about(id, 'ev_charger'), `${title}: по описанию питает зарядку электромобиля. Проверьте требования приложения И.`, place);
     if (is(about(id, 'bundled'))) say('unknown', 'bundled', `п. 8.7, ${BUNDLE}`, about(id, 'bundled'), `${title}: по описанию кабели лежат в пучке. Тогда допустимый ток меньше, а проверка автомата этого не учитывает.`, place);
     if (is(about(id, 'hot'))) say('unknown', 'hot', `п. 8.7, ${HEAT}`, about(id, 'hot'), `${title}: по описанию кабель идёт через горячее место. Тогда допустимый ток меньше, а проверка автомата этого не учитывает.`, place);
     if (is(about(id, 'combustible'))) say('unknown', 'combustible', 'НАПБ А.01.001-2014 п. IV.1.12, IV.1.17', about(id, 'combustible'), `${title}: по описанию основание горючее. Проверьте негорючую прокладку под кабелем, розетками и выключателями.`, place);
-    if (is(about(id, 'laying_known'))) {
+    if (is(about(id, 'laying_known')) && about(id, 'laying_other') <= T.NO) {
       const ways = LAYING[about(id, 'laying')], names = ways.map(way => `«${plan.laying[way]}»`).join(' или ');
       say('unknown', 'laying_in_text', 'п. 8.7, ПУЕ:2026 п. 3.1.32', about(id, 'laying_known'), `${title}: прокладка не выбрана, а описание похоже на ${names}. Выберите её в щите, чтобы точно проверить автомат.`, { ...place, laying: ways });
     }
@@ -141,7 +141,7 @@ export async function checkSituation(situation, norms, ask, limit = 25) {
   if (!found.length) return result;
   const { answers, ...spent } = await ask({
     state: { situation, clauses: Object.fromEntries(found.map(([key, { title, clause, text }]) => [key, { document: title, number: clause, text }])) },
-    questions: { any: anyClause, ...Object.fromEntries(found.flatMap(([key]) => withKeys(key, clauseQuestions(`\`clauses.${key}\``)))) },
+    questions: Object.fromEntries(found.flatMap(([key]) => withKeys(key, clauseQuestions(`\`clauses.${key}\``)))),
   });
   for (const [key, clause] of found) {
     const relevant = answers[`${key}.relevant`].noul, conflict = answers[`${key}.conflict`].noul, force = answers[`${key}.force`].choice;
@@ -156,6 +156,6 @@ export async function checkSituation(situation, norms, ask, limit = 25) {
   for (const list of [result.conflicts, result.review]) list.sort((a, b) => b.conflict - a.conflict);
   result.applicable.sort((a, b) => b.relevant - a.relevant);
   result.status = result.conflicts.length ? 'conflict' : result.review.length ? 'review'
-    : result.applicable.length && answers.any.noul >= T.COMPANION ? 'no_conflict_seen' : 'no_clauses';
-  return { ...result, any: answers.any.noul, ...spent };
+    : result.applicable.length ? 'no_conflict_seen' : 'no_clauses';
+  return { ...result, ...spent };
 }

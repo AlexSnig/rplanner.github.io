@@ -59,6 +59,14 @@ before(async () => {
   await editor.addRoom(1000, 200, 1300, 700);
 });
 
+test('a plan without texts has nothing to send', async () => {
+  for (const args of [{}, { send: 'any' }]) {
+    const { sent, id, texts, remarks } = await call('check_texts', args);
+    assert.deepEqual([sent, id, texts, remarks], [false, undefined, [], []]);
+  }
+  assert.equal(requests.length, 0);
+});
+
 let board, symbol, devices, lines;
 test('a saved plan gets the remarks of the editor', async () => {
   symbol = await place('electric_shield_internal', 215, 300);

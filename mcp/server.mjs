@@ -121,6 +121,7 @@ const local = [
       const { document, revision } = await call('read_document', { tab }), plan = openPlan(document);
       // The user agrees to these very texts, not to whatever the tab holds a minute later.
       const texts = planRequests(plan).map(({ state }) => state), id = createHash('sha256').update(JSON.stringify(texts)).digest('hex').slice(0, 16);
+      if (!texts.length) return { revision, sent: false, texts, remarks: [] }; // nothing to ask about
       if (send === undefined) return { revision, sent: false, id, texts };
       if (send !== id) throw new Error('Nothing was sent: these are not the texts that the user agreed to. Call check_texts without "send" and ask again.');
       const { remarks, model, tokens, dollars } = await checkTexts(plan, typesafeClient());
