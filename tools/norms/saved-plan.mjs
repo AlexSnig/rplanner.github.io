@@ -12,20 +12,22 @@ function modules() {
     .map(path => new vm.Script(readFileSync(new URL(path, MODULES), 'utf8'), { filename: path }));
 }
 
-function distanceToSegment(point, a, b) {
-  const [dx, dy] = [b.x - a.x, b.y - a.y];
-  const along = dx || dy ? Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy))) : 0;
-  return Math.hypot(point.x - a.x - along * dx, point.y - a.y - along * dy);
-}
-
-// LIB.isPointOverPolygon of the core: with "edge" a point within 0.5 cm of the outline counts as inside.
-function isPointOverPolygon(point, polygon, edge = 1) {
+// LIB.isPointOverPolygon of the core: with "edge" a point at a corner or within 0.5 cm of a side counts as inside. The core also takes
+// a point a little beyond the end of a side. mcp/tests/norms.test.mjs compares both on random points.
+export function isPointOverPolygon(point, polygon, edge = 1) {
+  const isSame = (p, q) => Math.abs(p.x - q.x) <= 0.5 && Math.abs(p.y - q.y) <= 0.5;
+  const distance = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  const isNear = (a, b) => {
+    const [dx, dy] = [b.x - a.x, b.y - a.y], along = ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy);
+    const foot = { x: a.x + along * dx, y: a.y + along * dy };
+    return distance(point, foot) <= 0.5 && (isSame(foot, a) || isSame(foot, b) || distance(a, foot) + distance(b, foot) - distance(a, b) < 0.01);
+  };
   let isInside = false;
   polygon.forEach((a, i) => {
     const b = polygon.at(i - 1);
     if (a.y > point.y !== b.y > point.y && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x) isInside = !isInside;
   });
-  return isInside || (edge === 1 && polygon.some((a, i) => distanceToSegment(point, a, polygon.at(i - 1)) <= 0.5));
+  return isInside || (edge === 1 && polygon.some((a, i) => isSame(point, a) || isNear(a, polygon.at(i - 1))));
 }
 
 // The core keeps the outline of a symbol only in memory and measures its scale from the icon (width_k and height_k).
@@ -50,18 +52,22 @@ export function planOf(document) {
 const map = (records, change) => Object.fromEntries(Object.entries(records ?? {}).map(([id, value]) => [id, change(value)]));
 const named = name => (name && name !== 'none' ? [name] : []);
 
-// Rules of board-checks.js that depend on a fact, so a fact from a text can add only these.
+// Rules of board-checks.js that depend on a fact, so a fact from a text can add only these, and only to its own line.
 const RULES = {
   stove: ['stove_section', 'stove_phases', 'stove_line'],
+  load: ['stove_line'], // something else next to a stove
   heat: ['heat', 'backup_heat'],
   socket: ['socket_rcd', 'no_leakage', 'backup_rcd', 'mixed_line', 'wet_rcd', 'wet_afdd', 'backup_wet_afdd'],
   bathroom: ['wet_rcd', 'wet_afdd', 'wet_light_poles', 'no_poles', 'no_leakage', 'backup_rcd', 'backup_wet_afdd', 'backup_wet_light_poles'],
 };
+const OUTLETS = ['wire', 'floor_wire', 'ceiling_wire']; // they do not say what is connected, unlike wire_oven
+const isEntry = name => /^electric_(box|shield)/.test(name); // a comment on a box or a shield is not about one line
 
 /**
  * @returns {{boards: Map<string, string>, laying: object, rooms: object[], lines: object[], findings: object[], findingsIf: (facts: object[]) => object[]}}
  *   findings = what boardChecks.check() says about the drawing,
- *   findingsIf([{line, kind: 'stove' | 'heat' | 'socket'} | {room, kind: 'bathroom'}]) = what it adds when these facts are true too.
+ *   findingsIf([{line, kind: 'stove' | 'load' | 'heat' | 'socket'} | {room, kind: 'bathroom'}]) = what it adds when all these facts are true too.
+ *   Each of these findings has "because", the facts it comes from.
  */
 export function openPlan(document) {
   const plan = planOf(document);
@@ -111,12 +117,15 @@ export function openPlan(document) {
   const all = boards.all();
   const lines = own(all.flatMap(board => board.lines.map(line => {
     const cables = survey.lines.get(line.id).cables.map(({ id }) => context.CABLES_SOCKET[id]);
-    const fed = cables.flatMap(({ id }) => consumers.get(id)), items = new Set(fed.map(({ vertex }) => vertex.split('|s|')[0]));
+    const fed = cables.flatMap(({ id }) => consumers.get(id)), seen = new Set(fed.map(({ vertex }) => vertex.split('|s|')[0]));
+    // Everything on the line, also what the check makes nothing of, such as a thermostat without a heating mat.
+    const items = new Set(cables.flatMap(({ vertexes }) => vertexes.map(({ id }) => id.split('|s|')[0])).filter(id => !isEntry(context.ITEMS[id]?.props.name)));
+    const others = [...items].filter(id => !seen.has(id)).map(id => context.ITEMS[id]?.props.name).filter(Boolean);
     const chain = line.device ? boards.upstream(board, line.device) : [];
     return {
       id: line.id, board: board.id, title: boards.lineTitle(line),
       name: line.name.trim(),
-      kinds: unique(fed.map(({ kind }) => kind)), items: unique(fed.map(({ name }) => name)),
+      kinds: unique(fed.map(({ kind }) => kind)), items: unique([...fed.map(({ name }) => name), ...others]),
       rooms: unique(fed.map(({ room }) => roomNames.get(room)).filter(Boolean)),
       socketRooms: unique(fed.filter(({ kind, room }) => kind === 'socket' && room).map(({ room }) => room)),
       notes: chain.map(({ name, note }) => [name, note].filter(Boolean).join(': ')).filter(Boolean),
@@ -127,27 +136,44 @@ export function openPlan(document) {
     };
   })));
 
+  // Lines with something in a room, or with a heating mat there.
+  const linesOf = new Map();
+  function isLineIn(line, room) {
+    if (!linesOf.has(room)) {
+      const inside = checks.drawn(new Set([context.ROOMS2[room]]));
+      linesOf.set(room, new Set([...survey.lines].filter(([, { cables }]) => cables.some(({ id }) => inside.get(id)?.some(({ wet }) => wet))).map(([id]) => id)));
+    }
+    return linesOf.get(room).has(line);
+  }
+
+  const key = ({ rule, board, line, device, text }) => JSON.stringify([rule, board, line, device, text]);
+  const known = new Set(findings.map(key));
+
   function findingsIf(facts) {
-    const wet = new Set(bathrooms);
-    for (const { room, kind } of facts) if (kind === 'bathroom') wet.add(context.ROOMS2[room]);
-    const changed = checks.drawn(wet), again = boards.survey();
-    for (const { line, kind } of facts) {
-      if (!line) continue;
-      const { cables } = again.lines.get(line);
+    const wet = new Set([...bathrooms, ...facts.filter(({ kind }) => kind === 'bathroom').map(({ room }) => context.ROOMS2[room])]);
+    const changed = new Map([...wet.size > bathrooms.size ? checks.drawn(wet) : consumers].map(([id, list]) => [id, [...list]]));
+    const again = { ...survey, lines: new Map([...survey.lines].map(([id, line]) => [id, { ...line, cables: [...line.cables] }])) };
+    const byLine = Map.groupBy(facts.filter(({ line }) => line), ({ line }) => line);
+    for (const [line, own] of byLine) {
+      const { cables } = again.lines.get(line), has = wanted => own.some(({ kind }) => kind === wanted);
       // A line that is not drawn yet has no section to check. 10 mm² is more than any of these rules asks for.
       if (!cables.some(({ type }) => checks.sectionOf(type))) cables.push({ id: 'not-drawn-' + line, type: 'wire_3_100', ends: [] });
       const lists = cables.filter(({ type }) => checks.sectionOf(type)).map(({ id }) => changed.get(id) ?? changed.set(id, []).get(id));
-      // What the text names is drawn as a socket or as a cable outlet. A stove takes the place of the first one, because it needs its own line.
-      // Anything else is added. It stands in a bathroom only if all these outlets do: otherwise nobody knows which of them it is.
-      const isOutlet = ({ kind, name }) => kind === 'socket' || (kind === 'other' && !/^fan/.test(name)), outlets = lists.flat().filter(isOutlet);
-      if (kind === 'stove' && outlets.length) {
-        const list = lists.find(list => list.includes(outlets[0]));
-        list[list.indexOf(outlets[0])] = { ...outlets[0], kind };
-      } else lists[0].push({ kind, wet: outlets.length > 0 && outlets.every(({ wet }) => wet) });
+      // What a text names is drawn as a socket or as an outlet. A stove takes the place of the first one.
+      const outlets = lists.flat().filter(({ kind, name }) => kind === 'socket' || OUTLETS.includes(name));
+      if (has('stove')) {
+        const list = lists.find(list => list.includes(outlets[0])) ?? lists[0], stove = { ...outlets[0], kind: 'stove' };
+        list.splice(outlets.length ? list.indexOf(outlets[0]) : 0, outlets.length ? 1 : 0, stove);
+      }
+      // Anything else is added. It stands in a bathroom only if all the outlets do: otherwise nobody knows which of them it is.
+      for (const kind of ['heat', 'socket']) if (has(kind)) lists[0].push({ kind, wet: outlets.length > 0 && outlets.every(({ wet }) => wet), isNamed: true });
+      if (has('load')) lists[0].push({ kind: 'other', wet: false });
     }
-    const key = ({ rule, board, line, device, text }) => JSON.stringify([rule, board, line, device, text]);
-    const known = new Set(findings.map(key)), allowed = new Set(facts.flatMap(({ kind }) => RULES[kind]));
-    return check(again, changed).filter(finding => allowed.has(finding.rule) && !known.has(key(finding)));
+    // A stove may have a socket of its own, so a named socket alone does not mean that the line is shared.
+    const isShared = line => again.lines.get(line).cables.some(({ id }) => changed.get(id)?.some(({ kind, isNamed }) => kind !== 'stove' && !isNamed));
+    return check(again, changed).filter(finding => !known.has(key(finding)) && (finding.rule !== 'stove_line' || isShared(finding.line)))
+      .map(finding => ({ ...finding, because: facts.filter(({ kind, line, room }) => RULES[kind].includes(finding.rule) && (line ? line === finding.line : isLineIn(finding.line, room))) }))
+      .filter(({ because }) => because.length);
   }
 
   return { boards: new Map(all.map(({ id, name }) => [id, name || 'Щит без названия'])), laying: own(boards.LAYING), rooms, lines, findings, findingsIf };

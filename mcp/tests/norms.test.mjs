@@ -2,9 +2,11 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { openPlan, outlineOf } from '../../tools/norms/saved-plan.mjs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { isPointOverPolygon, openPlan, outlineOf } from '../../tools/norms/saved-plan.mjs';
 import { at, connected, saved, startEditor } from './harness.mjs';
 
 // Stands in for TypeSafe: a line whose name has "Індукція" feeds a stove, everything else is a clear "no".
@@ -22,9 +24,15 @@ const service = createServer(async (request, response) => {
 await once(service, 'listening');
 Object.assign(process.env, { TYPESAFE_BASE_URL: `http://127.0.0.1:${service.address().port}`, TYPESAFE_API_KEY: 'test' });
 
+// Stands in for the browser of the user: writes down what it was given.
+const programs = await mkdtemp(join(tmpdir(), 'rplanner-programs-')), opened = join(programs, 'environment');
+for (const name of ['xdg-open', 'open']) await writeFile(join(programs, name), `#!/bin/sh\nenv > '${opened}.part' && mv '${opened}.part' '${opened}'\n`, { mode: 0o755 });
+process.env.PATH = programs + delimiter + process.env.PATH;
+
 const editor = await startEditor(), { call } = editor;
 after(async () => {
   service.close();
+  await rm(programs, { recursive: true, force: true });
   await editor.close();
 });
 let page, saves = 0;
@@ -43,7 +51,9 @@ const same = async () => {
 };
 
 before(async () => {
+  const opening = call('open_editor');
   page = await editor.openPage();
+  await opening;
   page.setDefaultTimeout(5000);
   await editor.addRoom(200, 200, 700, 700);
   await editor.addRoom(1000, 200, 1300, 700);
@@ -105,6 +115,28 @@ test('the outline of a box or a shield is the one of the editor', async () => {
   await connected(page);
   await compare();
   await call('get_overview');
+});
+
+test('a point is inside an outline when the editor says so', async () => {
+  const cases = await page.evaluate(() => {
+    const found = [], random = (from, to) => from + Math.random() * (to - from);
+    for (let i = 0; i < 4000; i++) {
+      const size = [random(5, 40), random(5, 40)], angle = i % 2 ? random(0, 360) : 90 * (i % 4);
+      const polygon = LIB.rotateRectangle(LIB.GetPolygonBySize({ x: 100, y: 100 }, ...size), angle), corner = polygon[i % 4], next = polygon[(i + 1) % 4], along = Math.random();
+      const near = i % 3 ? corner : { x: corner.x + (next.x - corner.x) * along, y: corner.y + (next.y - corner.y) * along };
+      const point = { x: near.x + random(-1, 1), y: near.y + random(-1, 1) };
+      found.push({ point, polygon, edge: i % 5 ? 1 : 0, isInside: Boolean(LIB.isPointOverPolygon(point, polygon, i % 5 ? 1 : 0)) });
+    }
+    return found;
+  });
+  assert(cases.some(({ isInside }) => isInside) && cases.some(({ isInside }) => !isInside));
+  assert.deepEqual(cases.filter(({ point, polygon, edge, isInside }) => isPointOverPolygon(point, polygon, edge) !== isInside), []);
+});
+
+test('the browser of the user does not get the key', { skip: process.platform === 'win32' }, async () => {
+  const environment = await readFile(opened, 'utf8');
+  assert.match(environment, /^RPLANNER_URL=/m);
+  assert.doesNotMatch(environment, /TYPESAFE_API_KEY/);
 });
 
 test('a free end of a cable in the corner of a turned box is connected', async () => {

@@ -73,6 +73,9 @@ export function lineQuestions(ref, { kinds, isFeeder, isLaid, hasAfdd }) {
         'The text names a stove, a cooking range, a cooktop or an induction hob (плита, електроплита, варильна поверхня, індукція).',
         'The text names only an oven (духовка), a microwave, a dishwasher, a kettle, kitchen sockets or other loads, or no appliance.'),
     }),
+    other_load: noul(`Do ${text(ref)} name a load other than an electric stove or cooktop?`,
+      'The text names an oven, sockets for other things, lighting, a water heater or another appliance, alone or next to a stove (плита і розетки, індукція + духовка).',
+      'The text names only a stove or a cooktop, with or without its own socket or cable (розетка для плити), or names no load.'),
     ...(!kinds.includes('heat') && {
       heat: noul(`Do ${text(ref)} say that the line feeds electric heating or an electric water heater?`,
         'The text names a convector, underfloor heating, a heated towel rail, an electric boiler or a water heater (конвектор, тепла підлога, рушникосушка, бойлер, електрокотел).',

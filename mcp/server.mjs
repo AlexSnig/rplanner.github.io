@@ -63,7 +63,8 @@ const local = [
       let tabs = await request('agent/tabs');
       if (!tabs.length) {
         const [command, ...args] = { darwin: ['open'], win32: ['cmd', '/c', 'start', ''] }[process.platform] ?? ['xdg-open'];
-        const opener = spawn(command, [...args, EDITOR.href], { detached: true, stdio: 'ignore' });
+        const { TYPESAFE_API_KEY, ...env } = process.env; // the browser does not need the key
+        const opener = spawn(command, [...args, EDITOR.href], { detached: true, stdio: 'ignore', env });
         const failed = new Promise(done => opener.once('error', done));
         opener.unref();
         for (let i = 0; i < 60 && !tabs.length; i++) {

@@ -48,6 +48,12 @@ const plainNumber = text => text.toUpperCase().replace(/(?<!\p{L})ТАБЛ\p{L}*
 // Not a part of a longer number and not a quantity such as 7.2 кВт.
 const numberPattern = number => new RegExp(`(?<![\\p{L}\\d.])${number.replaceAll('.', '\\.')}(?!\\d|\\.\\d|\\s*(?:%|°|(?:ММ|СМ|М|КВТ|ВТ|КВ|МА)(?!\\p{L})))`, 'gu');
 
+// How a query names a document, after plainNumber(). Clause 7.49 is in both ДБН, so the document decides.
+const DOCUMENTS = {
+  dbn_2_5_23_2025: /(?:ДБН\s*)?(?:[ВB]\.?\s?)?2\.5[-–]23(?::\s?\d{4})?/gu, dbn_2_2_15_2019: /(?:ДБН\s*)?(?:[ВB]\.?\s?)?2\.2[-–]15(?::\s?\d{4})?/gu,
+  pue_2026: /(?<!\p{L})ПУ[ЕЭ](?!\p{L})(?::\s?\d{4})?/gu, napb_2014: /(?<!\p{L})НАПБ(?!\p{L})|(?<!\p{L})[АA]\.?\s?01\.001(?:[-–]2014)?/gu,
+};
+
 export function loadNorms(path = new URL('norms-index.json', import.meta.url)) {
   const { documents, clauses } = JSON.parse(readFileSync(path, 'utf8'));
   const entries = clauses.map(clause => {
@@ -63,15 +69,17 @@ export function loadNorms(path = new URL('norms-index.json', import.meta.url)) {
   const numbers = [...new Set(clauses.map(({ clause }) => clause))].sort((a, b) => b.length - a.length).map(number => [number, numberPattern(plainNumber(number))]);
   function namedIn(query) {
     let rest = plainNumber(query);
-    return new Set(numbers.filter(([, pattern]) => rest !== (rest = rest.replace(pattern, ' '))).map(([number]) => number));
+    const cut = ([, pattern]) => rest !== (rest = rest.replace(pattern, ' ')), names = list => new Set(list.filter(cut).map(([name]) => name));
+    const books = names(Object.entries(DOCUMENTS)), clauses = names(numbers);
+    return ({ doc, clause }) => clauses.has(clause) && (!books.size || books.has(doc));
   }
 
   // The clauses that fit best. A number such as 7.24, Д.3.5 or "Таблиця 7.1" finds the clause itself.
   function search(query, limit = 10) {
     const said = wordsOf(query), asked = new Set([...said, ...said.flatMap(word => SYNONYMS.get(word) ?? [])]);
-    const named = namedIn(query);
+    const isNamed = namedIn(query);
     return entries.map(({ clause, counts, length, priority }) => {
-      let score = named.has(clause.clause) ? 100 : 0;
+      let score = isNamed(clause) ? 100 : 0;
       for (const word of asked) {
         const count = counts.get(word) ?? 0, clausesWithIt = spread.get(word) ?? 0;
         score += Math.log(1 + (entries.length - clausesWithIt + 0.5) / (clausesWithIt + 0.5)) * count * 2.4 / (count + 0.49 + 0.91 * length / average);

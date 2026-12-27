@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSituation, checkTexts, drawnRemarks, planRequests } from '../tools/norms/checker.mjs';
+import { checkSituation, checkTexts, drawnRemarks, judge, planRequests } from '../tools/norms/checker.mjs';
 import { loadNorms, synonyms } from '../tools/norms/index-search.mjs';
 import { samplePlan } from '../tools/norms/sample-plan.mjs';
 import { openPlan } from '../tools/norms/saved-plan.mjs';
@@ -67,6 +67,11 @@ test('search does not depend on the form of a word', () => {
     assert.equal(found(query)[0], clause, query);
   }
   assert.deepEqual(norms.clauses.filter(({ clause }) => !norms.search(clause, 4).some(hit => hit.clause.clause === clause)).map(({ clause }) => clause), [], 'every clause is found by its number');
+  const first = query => { const [{ clause }] = norms.search(query, 1); return `${clause.doc} ${clause.clause}`; };
+  assert.equal(first('ДБН В.2.2-15:2019 п. 7.49'), 'dbn_2_2_15_2019 7.49');
+  assert.equal(first('ДБН В.2.5-23:2025, п. 7.49'), 'dbn_2_5_23_2025 7.49');
+  assert.equal(first('п. 1.1.13 ПУЕ:2026'), 'pue_2026 1.1.13');
+  assert.equal(first('НАПБ А.01.001-2014 IV.1.12'), 'napb_2014 IV.1.12');
   assert.notEqual(found('плита 7.2 кВт')[0], '7.2', 'a power is not a number of a clause');
   assert.deepEqual(found('цемент щебінь'), []);
   assert.deepEqual(synonyms.filter(word => !norms.has(word)), [], 'words that the norms do not use');
@@ -102,6 +107,53 @@ test('a stove drawn as a socket is checked as a stove', async () => {
   const [open] = await remarksOf({ ...kitchen, lines: [line] }, { 'line1.stove': 0.5 });
   assert.deepEqual([open.level, open.rule, open.clause, open.line], ['unknown', 'ask_stove', 'п. 7.23', 'line1']);
   assert.deepEqual(await remarksOf({ ...kitchen, lines: [line] }), []);
+});
+
+test('a stove needs its own line, whatever is on the others', async () => {
+  const rooms = { kitchen: { name: 'Кухня' } }, stove = { name: 'Кухня', cable: 'wire_3_60', room: 'kitchen', to: ['wire_stove'] };
+  const found = async (lines, answers) => (await remarksOf({ rooms, lines }, answers)).map(({ rule, line }) => `${line}:${rule}`);
+  const undrawn = { name: 'Окрема силова розетка для електроплити', cable: null };
+  assert.deepEqual(await found([stove, undrawn], { 'line1.heat': 0.9, 'line2.stove': 0.9 }), [], 'a stove on line 2 says nothing about line 1');
+  assert.deepEqual(await found([stove], { 'line1.other_load': 0.9 }), ['line1:stove_line']);
+  assert.deepEqual(await found([stove], { 'line1.other_load': 0.5 }), ['line1:ask_load']);
+  assert.deepEqual(await found([undrawn], { 'line1.stove': 0.98, 'line1.socket': 0.98 }), [], 'the socket is the one of the stove');
+  assert.deepEqual(await found([undrawn], { 'line1.stove': 0.98, 'line1.socket': 0.98, 'line1.other_load': 0.9 }), ['line1:stove_line']);
+  assert.deepEqual(await found([{ ...stove, to: ['wire'] }], { 'line1.stove': 0.9 }), [], 'this outlet is the stove');
+  assert.deepEqual(await found([{ ...stove, to: ['wire_oven'] }], { 'line1.stove': 0.9 }), ['line1:stove_line'], 'an oven stays an oven');
+});
+
+test('an open question is asked when a sure fact makes it matter', async () => {
+  const plan = { rooms: { some: { name: 'Кімната' } }, lines: [{ name: 'Вивід', room: 'some', to: ['wire'], chain: [rcd(), breaker()] }] };
+  assert.deepEqual(rules(await remarksOf(plan, { 'some.bathroom': 0.5 })), []);
+  const [asked, ...others] = await remarksOf(plan, { 'some.bathroom': 0.5, 'line1.socket': 0.98 });
+  assert.deepEqual([asked.rule, asked.room, asked.clause, others.length], ['ask_bathroom', 'some', 'п. 7.25, п. Д.3.6', 0]);
+  assert.deepEqual(rules(await remarksOf(plan, { 'some.bathroom': 0.5, 'line1.socket': 0.5 })).sort(), ['unknown:ask_bathroom', 'unknown:ask_socket'], 'or together with another open question');
+  const [sure] = await remarksOf(plan, { 'some.bathroom': 0.8, 'line1.socket': 0.98 });
+  assert.deepEqual([sure.rule, sure.p], ['wet_afdd', 0.8], 'as sure as the least sure of its facts');
+  assert.equal((await remarksOf(plan, { 'some.bathroom': 0.98, 'line1.socket': 0.75 }))[0].p, 0.75);
+});
+
+test('a remark names only the facts of its own line and rooms', async () => {
+  const outlet = room => ({ name: `Вивід ${room}`, room, to: ['wire'], chain: [breaker()] });
+  const plan = { rooms: { spa: { name: 'Spa' }, wash: { name: 'Wash' } }, lines: [outlet('spa'), outlet('wash')] };
+  const told = (await remarksOf(plan, { 'spa.bathroom': 0.95, 'wash.bathroom': 0.8 })).map(({ line, p, text }) => [line, p, text.match(/Помещение «\w+»/g)]);
+  assert.deepEqual(told, [['line1', 0.95, ['Помещение «Spa»']], ['line2', 0.8, ['Помещение «Wash»']]]);
+  const stoves = (await remarksOf(plan, { 'line1.stove': 0.95, 'line2.stove': 0.8 })).map(({ line, p, text }) => [line, p, text.match(/По описанию/g).length]);
+  assert.deepEqual(stoves, [['line1', 0.95, 1], ['line2', 0.8, 1]]);
+});
+
+test('a long plan does not need a check for every line', () => {
+  const plan = openPlan(samplePlan({ lines: Array.from({ length: 60 }, (_, i) => ({ name: `Розетки ${i}`, chain: [breaker()] })) }));
+  let checks = 0;
+  const counted = { ...plan, findingsIf: facts => { checks++; return plan.findingsIf(facts); } };
+  const said = new Map(plan.lines.map(({ id }, i) => [id, { socket: i % 2 ? 0.9 : 0.5 }]));
+  assert.equal(judge(counted, said).length, 60);
+  assert(checks <= 7, `${checks} checks`);
+});
+
+test('a comment on a thermostat without a heating mat belongs to its line', () => {
+  const [line] = openPlan(samplePlan({ rooms: { hall: { name: 'Хол' } }, lines: [{ name: '', room: 'hall', to: ['socket_thermo'], comments: ['Тепла підлога'] }] })).lines;
+  assert.deepEqual([line.kinds, line.items, line.comments], [[], ['socket_thermo'], ['Тепла підлога']]);
 });
 
 test('sockets known only from the name need an RCD, but a blank field is not a mistake', async () => {
@@ -168,6 +220,8 @@ test('other facts from texts', async () => {
   assert((await checkTexts(openPlan(reserve), jev({ 'line1.fire_safety': 0.9 }))).remarks.some(({ rule }) => rule === 'fire_afdd'), 'arc fault detection on the second supply');
   const [voltage] = await remarksOf({ lines: [line] }, { 'line1.low_voltage': 0.9 });
   assert.deepEqual([voltage.level, voltage.clause], ['unknown', 'ПУЕ:2026 п. 1.7.69']);
+  const extra = async request => { const reply = await jev()(request); return { ...reply, answers: { ...reply.answers, 'line_1.fire_safety': { type: 'noul', noul: 0.99 } } }; };
+  assert.deepEqual((await checkTexts(openPlan(samplePlan({ lines: [{ ...line, chain: [breaker()] }] })), extra)).remarks, [], 'an answer that nobody asked for');
   const [laying] = await remarksOf({ lines: [line] }, { 'line1.laying_known': 0.9, 'line1.laying': 'conduit' });
   assert.deepEqual([laying.rule, laying.laying], ['laying_in_text', ['B2']]);
   assert.match(laying.text, /похоже на «В трубе, гофре или узкой пустоте»\./);
@@ -213,6 +267,8 @@ test('a described design is compared with the clauses that were found', async ()
   assert.equal((await compare({ ...yes, 'clause_1.conflict': 0.9, 'clause_1.force': 'recommendation' })).status, 'review', 'nobody breaks a recommendation');
   const short = { search: () => [{ clause: { title: 'ДБН', clause: '7.1', text: 'Скорочений текст', verbatim: false } }] };
   assert.equal((await checkSituation('Будинок 40 кВт', short, jev({ ...yes, 'clause_1.conflict': 0.99 }))).status, 'review', 'a shortened text proves nothing');
+  const advice = { search: () => [{ clause: { ...norms.clauses.find(({ clause, doc }) => clause === '14.13' && doc === 'dbn_2_5_23_2025'), verbatim: true } }] };
+  assert.equal((await checkSituation('Вимикач біля одного входу', advice, jev({ ...yes, 'clause_1.conflict': 0.99, 'clause_1.force': 'requirement' }))).status, 'review', 'the index knows that it is a recommendation');
   assert.equal((await compare({ ...yes, 'clause_1.conflict': 0.5, any: 0.1 })).status, 'review', 'a clause to look at is not "nothing found"');
   assert.equal((await compare(yes)).status, 'no_conflict_seen');
   assert.equal((await compare({ any: 0.9 })).status, 'no_clauses', 'no clause passed, so nothing was compared');
@@ -253,7 +309,8 @@ test('a failed call is an error and never an answer', async () => {
   replies = [{ body: { answers: {} } }];
   await assert.rejects(ask(request), /without a valid answer: a/);
   const options = { state: {}, questions: { a: { type: 'choice', criteria: { yes: '', no: '' } } } };
-  for (const [asked, answer] of [[request, { noul: null }], [request, { noul: '0.9' }], [request, { noul: 1.2 }], [request, {}], [options, { choice: 'maybe' }], [options, { choice: null }], [options, { noul: 0.9 }]]) {
+  for (const [asked, answer] of [[request, { type: 'noul', noul: null }], [request, { type: 'noul', noul: '0.9' }], [request, { type: 'noul', noul: 1.2 }], [request, { type: 'choice', noul: 0.9 }], [request, {}],
+    [options, { type: 'choice', choice: 'maybe' }], [options, { type: 'choice', choice: null }], [options, { type: 'noul', noul: 0.9 }]]) {
     replies = [{ body: { answers: { a: answer } } }];
     await assert.rejects(ask(asked), /without a valid answer: a/, JSON.stringify(answer));
   }

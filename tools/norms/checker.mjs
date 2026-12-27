@@ -38,8 +38,8 @@ export function planRequests({ rooms, lines }) {
 async function askAll(requests, ask) {
   const replies = await Promise.all(requests.map(ask)), said = new Map();
   replies.forEach(({ answers }, i) => {
-    for (const [key, answer] of Object.entries(answers)) {
-      const [subject, question] = key.split('.'), id = requests[i].subjects.get(subject);
+    for (const key of Object.keys(requests[i].questions)) {
+      const answer = answers[key], [subject, question] = key.split('.'), id = requests[i].subjects.get(subject);
       if (!said.has(id)) said.set(id, {});
       said.get(id)[question] = answer.type === 'choice' ? answer.choice : answer.noul;
     }
@@ -52,8 +52,12 @@ const is = p => p >= T.YES, isOpen = p => p > T.NO && p < T.YES;
 const ORDER = ['must', 'advice', 'unknown'];
 const bySeverity = remarks => remarks.sort((a, b) => ORDER.indexOf(a.level) - ORDER.indexOf(b.level));
 
+// Facts that the check of the editor can use: the question of questions.mjs, what is told when it is so, and what is asked when it may be so.
 const FACTS = {
-  stove: 'электроплиту или варочную поверхность', heat: 'электрический обогрев или водонагреватель', socket: 'розетки',
+  stove: { question: 'stove', reason: 'По описанию питает электроплиту или варочную поверхность.', ask: 'питает ли она электроплиту или варочную поверхность? Тогда к ней есть требования.' },
+  load: { question: 'other_load', reason: 'По описанию питает не только плиту.', ask: 'питает ли она что-нибудь кроме плиты? Электроплите нужна отдельная линия.' },
+  heat: { question: 'heat', reason: 'По описанию питает электрический обогрев или водонагреватель.', ask: 'питает ли она электрический обогрев или водонагреватель? Тогда к ней есть требования.' },
+  socket: { question: 'socket', reason: 'По описанию питает розетки.', ask: 'питает ли она розетки? Тогда к ней есть требования.' },
 };
 
 // Remarks that need no service: the check of the editor and the names that the list on the door of a board needs.
@@ -66,34 +70,40 @@ export function drawnRemarks({ findings, lines }) {
 
 // The truth table: answers of Jev → remarks.
 export function judge(plan, said) {
-  const remarks = [], facts = [];
+  const remarks = [];
   const about = (id, question) => said.get(id)?.[question];
   const say = (level, rule, clause, p, text, place) => remarks.push({ level, rule, clause, text, source: 'jev', p, ...place });
-  // Adds a fact to the check. Only the remarks that appear because of it are told. An open question matters only if a remark depends on it.
-  const suppose = (fact, p, reason, question, place) => {
-    const before = new Set(plan.findingsIf(facts).map(finding => JSON.stringify(finding))); // two boards may have the same text
-    const news = plan.findingsIf([...facts, fact]).filter(finding => !before.has(JSON.stringify(finding)));
-    if (is(p)) {
-      facts.push(fact);
-      for (const { level, rule, clause, board, line, text } of news) remarks.push({ level, rule, clause, board, line, text: `${reason} ${text}`, source: 'jev', p });
-    } else if (isOpen(p) && news.length) {
-      say('unknown', 'ask_' + fact.kind, [...new Set(news.map(({ clause }) => clause).filter(Boolean))].join('; '), p, question, place);
+
+  const facts = [
+    ...plan.rooms.map(({ id, names }) => ({ kind: 'bathroom', room: id, p: about(id, 'bathroom'), place: { room: id }, title: names.join(', ') || 'без названия' }))
+      .map(fact => ({ ...fact, reason: `Помещение «${fact.title}» похоже на ванную или душевую.`, ask: `Есть ли в помещении «${fact.title}» ванна или душ? Тогда к его линиям есть требования.` })),
+    ...plan.lines.flatMap(({ id, board, title }) => Object.entries(FACTS)
+      .map(([kind, { question, reason, ask }]) => ({ kind, line: id, p: about(id, question), place: { board, line: id }, reason, ask: `${title}: ${ask}` }))),
+  ];
+  // All that is sure goes into one check, so the order of the answers does not matter.
+  const sure = facts.filter(({ p }) => is(p)), open = facts.filter(({ p }) => isOpen(p)), found = plan.findingsIf(sure);
+  for (const { level, rule, clause, board, line, text, because } of found) {
+    say(level, rule, clause, Math.min(...because.map(({ p }) => p)), [...because.map(({ reason }) => reason), text].join(' '), { board, line });
+  }
+  // An open question matters only if a remark depends on it: on its kind alone or together with the others.
+  const key = ({ because, ...finding }) => JSON.stringify(finding), told = new Set(found.map(key)), clauses = new Map();
+  for (const maybe of [...Map.groupBy(open, ({ kind }) => kind).values(), open]) {
+    if (!maybe.length) continue;
+    for (const finding of plan.findingsIf([...sure, ...maybe])) {
+      if (told.has(key(finding))) continue;
+      for (const fact of finding.because) if (isOpen(fact.p)) clauses.set(fact, (clauses.get(fact) ?? new Set()).add(finding.clause));
     }
-  };
+  }
+  for (const [{ kind, p, ask, place }, list] of clauses) say('unknown', 'ask_' + kind, [...list].filter(Boolean).join('; '), p, ask, place);
 
   for (const { id, names } of plan.rooms) {
     const title = names.join(', ') || 'без названия', place = { room: id };
     const bathroom = about(id, 'bathroom'), damp = about(id, 'damp');
-    if (bathroom > T.NO) suppose({ room: id, kind: 'bathroom' }, bathroom, `Помещение «${title}» похоже на ванную или душевую.`, `Есть ли в помещении «${title}» ванна или душ? Тогда к его линиям есть требования.`, place);
     if (!is(bathroom) && is(damp)) say('unknown', 'damp_room', 'п. 7.27, ПУЕ:2026 п. 1.1.13', damp, `Помещение «${title}» может быть с повышенной опасностью. Если это так, его освещению нужны УЗО и двухполюсный автомат.`, place);
   }
 
   for (const line of plan.lines) {
     const { id, board, title } = line, place = { board, line: id };
-    for (const [kind, what] of Object.entries(FACTS)) {
-      const p = about(id, kind);
-      if (p > T.NO) suppose({ line: id, kind }, p, `По описанию питает ${what}.`, `${title}: питает ли она ${what}? Тогда к ней есть требования.`, place);
-    }
     const fire = about(id, 'fire_safety');
     if (is(fire)) say('must', 'fire_afdd', 'п. Д.3.5', fire, `${title}: по описанию это противопожарная защита, а в её цепи УЗДП ставить нельзя.`, place);
     else if (isOpen(fire)) say('unknown', 'ask_fire', 'п. Д.3.5', fire, `${title}: это противопожарная защита? В её цепи УЗДП ставить нельзя.`, place);
@@ -137,8 +147,9 @@ export async function checkSituation(situation, norms, ask, limit = 25) {
     const relevant = answers[`${key}.relevant`].noul, conflict = answers[`${key}.conflict`].noul, force = answers[`${key}.force`].choice;
     if (relevant < T.MAYBE_RELEVANT || force === 'definition') continue;
     const entry = { ...clause, relevant, conflict, force };
-    // Nobody breaks a recommendation or a permission, and a shortened text proves nothing, so those are left to the user.
-    if (relevant >= T.RELEVANT && conflict >= T.CONFLICT && clause.verbatim && ['requirement', 'ban'].includes(force)) result.conflicts.push(entry);
+    // Nobody breaks a recommendation or a permission, whether the index or Jev says that it is one. A shortened text proves nothing.
+    // All these are left to the user.
+    if (relevant >= T.RELEVANT && conflict >= T.CONFLICT && clause.verbatim && clause.kind === 'requirement' && ['requirement', 'ban'].includes(force)) result.conflicts.push(entry);
     else if (conflict >= T.MAYBE_CONFLICT) result.review.push(entry);
     else if (relevant >= T.RELEVANT) result.applicable.push(entry);
   }

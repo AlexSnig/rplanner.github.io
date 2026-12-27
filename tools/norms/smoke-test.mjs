@@ -21,6 +21,8 @@ const LINES = [
   // name and the rest, then what has to be found and what must not be found
   [{ name: 'Індукційна варильна поверхня 7,2 кВт', room: 'kitchen', to: ['socket_power'] }, ['stove_section'], []],
   [{ name: 'Духова шафа 3,2 кВт', ...socket('kitchen'), comments: ['Окрема розетка під духовку'] }, [], ['stove_section', 'ask_stove', 'heat']],
+  [{ name: 'Окрема силова розетка для електроплити', cable: 'wire_3_60' }, [], ['stove_line', 'ask_load', 'stove_section']],
+  [{ name: 'Варильна поверхня + духовка', cable: 'wire_3_60', room: 'kitchen', to: ['socket_power'] }, ['stove_line'], ['stove_section']],
   [{ name: 'Електроконвектор, рушникосушка', ...socket('hall'), chain: [rcd, breaker] }, ['heat'], ['stove_section']],
   [{ name: 'Газовий котел', ...socket('kitchen'), chain: [rcd, breaker] }, [], ['heat', 'ask_heat']],
   [{ name: 'Пожежна сигналізація та датчики диму', chain: [afdd, breaker] }, ['fire_afdd'], ['socket_rcd']],

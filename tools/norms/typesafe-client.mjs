@@ -5,7 +5,8 @@ const MODEL = 'jev-1.16.0'; // supported at least until 2028-12-16; check the th
 const DOLLARS_PER_MTOK = 0.042; // of the input, half of it until 2027-01-01; the output is free
 const RETRY = new Set([408, 429, 500, 502, 503, 504]);
 
-const isAnswer = ({ type, criteria }, answer) => (type === 'choice' ? Object.hasOwn(criteria, answer?.choice) : answer?.noul >= 0 && answer.noul <= 1 && typeof answer.noul === 'number');
+const isAnswer = ({ type, criteria }, answer) => answer?.type === type
+  && (type === 'choice' ? Object.hasOwn(criteria, answer.choice) : typeof answer.noul === 'number' && answer.noul >= 0 && answer.noul <= 1);
 
 export function typesafeClient({
   apiKey = process.env.TYPESAFE_API_KEY, baseUrl = process.env.TYPESAFE_BASE_URL || 'https://api.typesafe.ai',
