@@ -4,9 +4,9 @@ const agentBridge = (() => {
     // Counters and logs that move while the drawing itself stays the same.
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
-    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge,
+    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge and next to a wall,
     // and points of a device that follow from its place, which the core rounds to 0.001 cm one way or the other.
-    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'center3d', 'icon_center', 'wall_line'];
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'neighbors', 'center3d', 'icon_center', 'wall_line'];
     // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
     const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
     // So does drawing the elevations of a room with its signs: {disable: 0} for every wall.
@@ -16,10 +16,20 @@ const agentBridge = (() => {
         key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
     let rolledBack = null;
-    // Steps of the native history that agents made: the number of a step → what the core stored for it. The user may undo
-    // a step and make another one with the same number, so the number alone does not tell whose it is.
-    const steps = new Map();
-    const isAgentStep = number => steps.has(number) && steps.get(number) === storage[number];
+    // Numbers of the steps of the native history that agents made. The user may undo a step and make another one with
+    // the same number, even with the same drawing, so every save forgets the steps that it replaces.
+    const steps = new Set();
+    const isAgentStep = number => steps.has(number);
+    let watchedSave;
+    function watchSteps() {
+        if (project.localSave === watchedSave) return;
+        const save = project.localSave;
+        project.localSave = watchedSave = function() {
+            const last = copy_counter, result = save.apply(this, arguments);
+            if (copy_counter !== last) for (const number of steps) if (number >= copy_counter) steps.delete(number);
+            return result;
+        };
+    }
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
 
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -32,20 +42,22 @@ const agentBridge = (() => {
         // The PDF sorts the rooms by area, which is no edit either.
         if (drawing.rooms2) drawing.rooms2 = sorted(drawing.rooms2);
         // Places that follow from others: of a socket in its frame along the wall, and of the end of a cable at the device it is joined to.
+        // The rooms before the renovation get new IDs every time they are drawn, and the devices of the original plan are in them.
         const each = (records, change) => Object.fromEntries(Object.entries(records || {}).map(([id, record]) => [id, change(record)]));
-        drawing.items = each(drawing.items, item => item?.socket_group ? {...item, socket_group: item.socket_group.map(({center, distance, ...post}) => post)} : item);
+        drawing.items = each(drawing.items, item => item && {...item, ...(item.plan?.a && {id_room: undefined}),
+            ...(Array.isArray(item.socket_group) && {socket_group: item.socket_group.map(({center, distance, ...post}) => post)})});
         drawing.cables_socket = each(drawing.cables_socket, cable => cable?.vertexes
             ? {...cable, vertexes: cable.vertexes.map(({point, ...vertex}) => vertex.type === 'node' ? {...vertex, point} : vertex)} : cable);
         return drawing;
     }
 
     // The revision depends on content only, so it survives a page reload. Walls that are not square to the axes
-    // move by about 1e-11 cm every time they are drawn, and the core writes some flags as true at first and as 1 later.
-    // Reading a plan lists the neighbours of a wall in another order. None of this is an edit.
+    // move by about 1e-11 cm every time they are drawn, and the core writes dimensions.display as true at first and as 1
+    // later. None of this is an edit. Other flags are not alike: the core shows a height only when over_floor.display is true, and demolishes an item only when demount is 1.
     function revisionOf(document) {
         const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined :
-            key === 'neighbors' && value && !Array.isArray(value) ? sorted(value) :
-            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : typeof value === 'boolean' ? Number(value) : value);
+            key === 'dimensions' && typeof value?.display === 'boolean' ? {...value, display: Number(value.display)} :
+            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
         let a = 0xdeadbeef, b = 0x41c6ce57;
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
@@ -123,8 +135,15 @@ const agentBridge = (() => {
         if (tabs.length > 1) await showSheet('create_walls');
         const tab = tabs[tabs.length - 1];
         await settled();
-        tab.click();
-        await settled();
+        // The core makes a step of the history out of this, and a step after an undo takes "redo" away from the user.
+        const saving = window.no_local_save;
+        window.no_local_save = true;
+        try {
+            tab.click();
+            await settled();
+        } finally {
+            window.no_local_save = saving;
+        }
         if (activeSheet() !== sheet) throw new Error(`The editor did not open the sheet "${sheet}".`);
     }
 
@@ -186,19 +205,23 @@ const agentBridge = (() => {
             outcome.notices.push(...(await watch(() => mountingHeights.follow())).notices);
             drawWithRooms();
             after = copy();
+            revisionOf(after); // a record that cannot be read would stop every command after this one
         } catch (error) {
             manager_lining.hide_temporary_line();
             tool_deactivate();
             restore(before, known);
-            window.no_local_save = false;
+            drawWithRooms();
             if (activeSheet() !== sheet) await showSheet(sheet);
+            mountingHeights.follow(); // forgets the warnings about the refused edit
+            window.no_local_save = false;
             rolledBack = {was: args.revision, now: revisionOf(copy())};
             throw error;
         }
         tool_deactivate();
         window.no_local_save = false;
+        watchSteps();
         project.localSave();
-        steps.set(copy_counter, storage[copy_counter]);
+        steps.add(copy_counter);
         command.committed?.();
         const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
         if (outcome.notices.length) reply.notices = [...new Set(outcome.notices)];
@@ -269,5 +292,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, assertCurrent, isAgentStep, restore, showSheet, activeSheet, settled};
+    return {copy, revisionOf, isDerived, assertCurrent, isAgentStep, restore, showSheet, activeSheet, settled};
 })();

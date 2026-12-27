@@ -7,7 +7,7 @@ const { find, closest } = createRequire(import.meta.url)('../files/js/v2/agent-s
 const entries = [
   ['socket', 'Стандартная розетка', 'Стандартна розетка'], ['wire_3_25', 'Кабель 3 x 2.5', 'Кабель 3×2,5 мм²'], ['wire_3_15', 'Кабель 3 x 1.5', 'Кабель 3×1,5 мм²'],
   ['electric_box', 'Распред. короб', 'Розподільна коробка'], ['light_switch', '1-клавишный выключатель', '1-клавішний вимикач'], ['membrane', 'Мембранная изоляция'], ['bra', 'Светильник-бра'],
-  ['led_strip', 'Светодиодная подсветка', 'Світлодіодне підсвічування'], ['electric_shield', 'Накладной электрощиток'], ['handrail_titled', 'Поручень'], ['tile', 'Плитка'], ['stove', 'Плита электрическая'], ['heater', 'Тёплый пол'],
+  ['led_strip', 'Светодиодная подсветка', 'Світлодіодне підсвічування'], ['electric_shield', 'Накладной электрощиток'], ['handrail_titled', 'Поручень'], ['window', 'Стандартное окно'], ['door_garage', 'Гаражные ворота'], ['toilet', 'Унитаз напольный'], ['ward', 'Шкаф гардеробный'], ['shelving', 'Стеллаж'], ['niche', 'Потолочная закладная'], ['tile', 'Плитка'], ['stove', 'Плита электрическая'], ['heater', 'Тёплый пол'],
 ].map(([name, ...titles]) => ({ name, titles }));
 const names = query => find(entries, query).found.map(({ name }) => name);
 
@@ -15,6 +15,11 @@ test('finds other forms, Ukrainian words and every way to write a cable', () => 
   for (const [query, name] of [['розетки', 'socket'], ['розеток', 'socket'], ['вимикачі', 'light_switch'], ['коробка', 'electric_box'], ['распаечная коробка', 'electric_box'], ['светодиодная лента', 'led_strip'],
     ['щит', 'electric_shield'], ['ELECTRIC_box', 'electric_box'], ['теплый пол', 'heater'], ['тёплый', 'heater'],
     ['кабель 3x2.5', 'wire_3_25'], ['кабель 3х2,5', 'wire_3_25'], ['3 × 2,5', 'wire_3_25'], ['wire_3_25', 'wire_3_25']]) assert.deepEqual(names(query), [name], query);
+});
+
+test('finds a cable by its section and Ukrainian words without a translation', () => {
+  for (const [query, ...found] of [['2.5', 'wire_3_25'], ['2,5', 'wire_3_25'], ['кабель 1,5', 'wire_3_15'], ['вікно', 'window'], ['вікон', 'window'], ['гаражні ворота', 'door_garage'], ['унітаз', 'toilet'], ['шафа', 'ward'], ['стелаж', 'shelving']]) assert.deepEqual(names(query), found, query);
+  assert(names('стеля').includes('niche'));
 });
 
 test('puts the word itself first and leaves out letters inside other words', () => {

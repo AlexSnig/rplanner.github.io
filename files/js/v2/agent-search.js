@@ -2,7 +2,16 @@
 // The catalogue is Russian, but an agent may ask in Ukrainian, in the plural, or write a cable as 3х2,5.
 const agentSearch = (() => {
     // What people call things that the catalogue calls otherwise: the start of their word → the word of the catalogue.
-    const SYNONYMS = {лент: 'подсветка', стрічк: 'подсветка', распа: 'распред', розпа: 'распред', бойлер: 'водонагреватель'};
+    // Half of the titles have no Ukrainian translation, because they are never printed, so these are the words that differ.
+    const SYNONYMS = {
+        лент: 'подсветка', стрічк: 'подсветка', распа: 'распред', розпа: 'распред', бойлер: 'водонагреватель',
+        вікн: 'окно', вікон: 'окно', отвір: 'проем', отвор: 'проем', проріз: 'проем', стін: 'стена', стеля: 'потолочный', стелі: 'потолочный', стельов: 'потолочный', балк: 'ригель', цегл: 'кирпич',
+        дзеркал: 'зеркало', шаф: 'шкаф', стіл: 'стол', стілец: 'стул', стільц: 'стул', ліжк: 'кровать', крісл: 'кресло', полиц: 'полка', сход: 'лестница', драбин: 'лестница',
+        піч: 'печь', праль: 'стиральная', посудомий: 'посудомоечная', сушар: 'сушилка', пилос: 'пылесос', умивальник: 'раковина', мийк: 'мойка', змішувач: 'смеситель', рушник: 'полотенцесушитель',
+        опаленн: 'отопительный', обігрівач: 'обогреватель'
+    };
+    // Letters that the two languages write differently in one word: унітаз and унитаз, двері and двери.
+    const alike = word => word.replace(/[іїы]/g, 'и').replace(/[єэ]/g, 'е').replace(/ґ/g, 'г').replace(/['’ьъ]/g, '');
 
     // "3 x 2.5", "3х2,5" with a Cyrillic letter and "3×2,5" are the same cable.
     const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
@@ -28,9 +37,10 @@ const agentSearch = (() => {
     function find(entries, query) {
         const asked = wordsOf(query);
         if (!asked.length) return {found: entries, partial: false};
-        const variants = asked.map(word => [word, ...Object.keys(SYNONYMS).filter(start => word.startsWith(start)).map(start => SYNONYMS[start])]);
+        const variants = asked.map(word => [word, ...Object.keys(SYNONYMS).filter(start => word.startsWith(start)).map(start => SYNONYMS[start])].map(alike));
         const rows = entries.map(entry => {
-            const words = [entry.name, ...entry.titles].flatMap(wordsOf);
+            // A cable is also found by its section alone: 2,5.
+            const words = [entry.name, ...entry.titles].flatMap(wordsOf).flatMap(word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])]);
             return {entry, marks: variants.map(forms => Math.max(0, ...forms.flatMap(form => words.map(word => likeness(form, word)))))};
         });
         // "бра" is a lamp, not a part of "мембрана": letters inside a word count only when no word begins so.

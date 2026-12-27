@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { at, connected, saved, startEditor } from './harness.mjs';
 
-const editor = await startEditor(), { call, client, raw } = editor;
+const editor = await startEditor(), { call, client, raw, refused } = editor;
 after(editor.close);
 let page, room, walls, board, shield, socket, post;
 const place = async (name, x, y, more) => (await call('add_items', { items: [{ name, ...at(x, y), ...more }] })).ids[0];
@@ -11,12 +11,6 @@ const record = async (id, collection = 'items') => (await call('get_objects', { 
 const set = (id, fields, collection = 'items') => call('update_objects', { collection, changes: [{ id, set: fields }] });
 const revision = async () => (await call('get_overview')).revision;
 const elevations = async () => (await call('get_wall_elevations', { room })).rooms[0];
-// The call fails with this message and the plan stays as it was.
-async function refused(work, message) {
-  const was = await revision();
-  await assert.rejects(work(), message);
-  assert.equal(await revision(), was, 'nothing has changed');
-}
 
 before(async () => {
   page = await editor.openPage();
@@ -32,6 +26,7 @@ test('a cable cannot end at a post that does not exist', async () => {
   const connect = (...ids) => call('connect', { type: 'wire_3_25', path: ids.map(id => ({ id })) });
   await refused(() => connect(shield, `${socket}|s|not-a-post`), new RegExp(`has no post "not-a-post".*${post.replaceAll('|', '\\|')}`));
   await refused(() => connect(`${shield}|s|x`, post), /is not a frame/);
+  await refused(() => connect(shield, `${post}|s|missing`), /is not the ID of a post/);
   assert.equal((await connect(shield, post)).created.cables_socket.length, 1);
 });
 
@@ -154,6 +149,29 @@ test('an agent undoes its own steps, not those of the user', async () => {
   await assert.rejects(undo(), /Nothing was changed.*Ask the user/);
   await undo({ users_step: true });
   assert.equal(await names(), 'Кухня');
+  // The user takes both steps of the agent back and makes two others. The last one leaves the plan exactly as the agent had it.
+  for (const name of ['Один', 'Два']) await call('set_room', { room, name });
+  for (let i = 0; i < 2; i++) await undo();
+  for (const name of ['Три', 'Два']) await page.evaluate(name => { Object.values(ROOMS2)[0].zones[0].name = name; project.localSave(); }, name);
+  await call('get_overview');
+  await assert.rejects(undo(), /Nothing was changed.*Ask the user/);
+  for (let i = 0; i < 2; i++) await undo({ users_step: true });
+  assert.equal(await names(), 'Кухня');
+});
+
+test('an agent that looks at a sheet or makes a mistake leaves "redo" to the user', async () => {
+  const name = () => page.evaluate(() => Object.values(ROOMS2)[0].zones[0].name);
+  await page.evaluate(() => { Object.values(ROOMS2)[0].zones[0].name = 'Скасовано'; project.localSave(); });
+  await call('get_overview');
+  await call('history', { direction: 'undo', users_step: true });
+  await call('show_sheet', { sheet: 'cables' });
+  await refused(() => place('socket', 600, 215, { props: { heigth: 90 } }), /no field "heigth"/); // needs the sheet of sockets
+  for (const { id } of (await call('get_overview')).sheets) await call('show_sheet', { sheet: id });
+  assert.notEqual(await name(), 'Скасовано');
+  await page.locator('.footer_bar_tool.redo.available').click();
+  await page.waitForFunction(() => Object.values(ROOMS2)[0]?.zones[0].name === 'Скасовано');
+  await call('get_overview');
+  await call('history', { direction: 'undo', users_step: true });
 });
 
 test('a device follows a wall at an angle and keeps its depth', async () => {
@@ -207,7 +225,8 @@ test('wrong arguments are explained', async () => {
 
 test('the catalogue is searched in both languages and page by page', async () => {
   const first = async query => (await call('search_catalog', { query, limit: 5 })).types.map(({ name }) => name);
-  for (const [query, name] of [['розетки', 'socket'], ['кабель 3x2.5', 'wire_3_25'], ['кабель 3х2,5', 'wire_3_25'], ['вимикач', 'light_switch'], ['розподільна коробка', 'electric_box'], ['светодиодная лента', 'led_strip'], ['бра', 'bra'], ['щит', 'electric_shield'], ['бойлер', 'boiler'], ['плита', 'stove']]) {
+  for (const [query, name] of [['розетки', 'socket'], ['кабель 3x2.5', 'wire_3_25'], ['кабель 3х2,5', 'wire_3_25'], ['вимикач', 'light_switch'], ['розподільна коробка', 'electric_box'], ['светодиодная лента', 'led_strip'], ['бра', 'bra'], ['щит', 'electric_shield'], ['бойлер', 'boiler'], ['плита', 'stove'],
+    ['2,5', 'wire_3_25'], ['кабель 2.5', 'wire_3_25'], ['вікно', 'window'], ['двері', 'door'], ['балконний блок', 'window_balcony'], ['гаражні ворота', 'door_garage'], ['дзеркало', 'mirror'], ['унітаз', 'toilet'], ['пральна машина', 'washing_machine']]) {
     assert((await first(query)).includes(name), `${query}: ${await first(query)}`);
   }
   assert.equal((await call('search_catalog', { query: 'подвійна розетка' })).partial, true);

@@ -54,7 +54,7 @@ test('places items, snaps them to walls and rolls back bad ones', async () => {
   const count = objects.length;
   await assert.rejects(call('add_items', { items: [{ name: 'socket', ...at(300, 225) }, { name: 'socket', ...at(400, 350) }] }), /No room wall/);
   assert.equal((await call('list_objects', { collection: 'items' })).total, count);
-  await assert.rejects(call('update_objects', { collection: 'items', changes: [{ id: lamps[0], set: { plan: null } }] }), /rejected|failed/);
+  await assert.rejects(call('update_objects', { collection: 'items', changes: [{ id: lamps[0], set: { plan: { light: null } } }] }), /on one sheet at least/);
   assert.equal((await call('list_objects', { collection: 'items' })).total, count);
 });
 
@@ -104,10 +104,10 @@ test('what the core rewrites by itself does not make a revision stale', async ()
     .map(y => agentBridge.revisionOf({ borders_init: [{ y }] })));
   assert.equal(noise, exact);
   assert.notEqual(edited, exact);
-  const [first, reread, moved] = await page.evaluate(() => [[{ a: 1, b: 2 }, true], [{ b: 2, a: 1 }, 1], [{ a: 2, b: 1 }, true]]
+  const [first, reread, hidden] = await page.evaluate(() => [[{ a: '', b: '' }, true], [{ b: '' }, 1], [{ a: '', b: '' }, false]]
     .map(([neighbors, display]) => agentBridge.revisionOf({ walls: { w: { neighbors } }, items: { i: { dimensions: { display } } } })));
-  assert.equal(reread, first, 'the core lists neighbours in another order and writes flags as numbers after reading a plan');
-  assert.notEqual(moved, first);
+  assert.equal(reread, first, 'the core works out the neighbours again and writes this flag as a number after reading a plan');
+  assert.notEqual(hidden, first);
 });
 
 test('undo and redo step over sheet changes', async () => {

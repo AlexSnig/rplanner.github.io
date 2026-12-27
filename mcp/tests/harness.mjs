@@ -73,7 +73,17 @@ export async function startEditor() {
         await page.context().addCookies([{ name: 'planner_show_help', value: 'off', url: base }]);
         await page.goto(base);
         await connected(page);
+        editor.page = page;
         return page;
+      },
+
+      // The command fails with this message, and the plan, the open sheet and the history of the user stay as they were.
+      async refused(work, message) {
+        const state = async () => [(await editor.call('get_overview')).revision, ...await editor.page.evaluate(() => [plan, copy_counter, copy_counter_max_value, JSON.stringify(storage)])];
+        const was = await state();
+        await assert.rejects(work(), message);
+        const now = await state();
+        assert.deepEqual(now.map((value, i) => value === was[i]), [true, true, true, true, true], 'nothing has changed: revision, sheet, step, last step, history');
       },
 
       // A closed rectangular room. Returns its walls: top, right, bottom, left.
