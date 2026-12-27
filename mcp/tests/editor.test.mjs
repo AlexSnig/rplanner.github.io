@@ -168,7 +168,14 @@ test('exports, imports and converts plan files', async () => {
   assert.deepEqual(await page.evaluate(() => [CABLES_WARM_FLOOR.warm?.vertexes.length, params.total_height]), [2, 260]);
   // Every sheet has to open with a converted plan: one that fails leaves the editor behind a grey screen.
   const { sheets, rooms } = await call('get_overview');
-  assert(sheets.length > 20);
+  const expectedSheets = [
+    'init', 'break_walls', 'create_walls', 'rooms', 'furniture', 'santeh',
+    'sockets', 'light', 'light_connections', 'cables', 'warm_floor', 'projections',
+    'security', 'conditioners', 'ventilation', 'waterplan', 'radiators',
+    'floor', 'walls', 'ceiling', 'hydroisolation', 'isolation', 'shtukaturka', 'styazhka',
+  ];
+  assert.deepEqual(sheets.map(({ id }) => id), expectedSheets);
+  assert.deepEqual(await page.evaluate(() => [...document.getElementById('compact_sheet').options].map(o => o.value)), expectedSheets);
   for (const sheet of sheets) await call('show_sheet', { sheet: sheet.id });
   await call('set_finish', { room: rooms[0].id, type: 'stretch_ceiling' });
   assert.match(JSON.stringify(await call('get_quantities')), /stretch_ceiling/);
@@ -179,6 +186,17 @@ test('exports, imports and converts plan files', async () => {
   }
   await saved(page);
   assert((await readdir(join(directory, 'state', 'history'))).length >= 1, 'the server keeps replaced projects');
+});
+
+test('top navigation tabs open electrical sheets, wall elevations and rooms by click', async () => {
+  for (const id of ['rooms', 'sockets', 'light', 'light_connections', 'cables', 'warm_floor', 'projections', 'cables']) {
+    await page.evaluate(id => document.querySelector(`#groups_navi .groups_navi_item[data-plan="${id}"]`).click(), id);
+    await page.waitForFunction(id => (window.rename_plan(window.plan) || window.plan) === id &&
+      !document.querySelector('#planner_container.plan_change') &&
+      getComputedStyle(document.getElementById('fog')).display === 'none', id);
+    assert.equal(await page.evaluate(() => document.getElementById('compact_sheet').value), id);
+  }
+  await call('get_overview');
 });
 
 test('several tabs need an explicit choice, and the user can switch access off', async () => {
