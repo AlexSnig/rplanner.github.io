@@ -31,16 +31,23 @@ test('connectors, holes and tags follow the cables of the plan', async () => {
 
   const { connectors, bars, combs, blanks } = await call('get_board_parts', { board });
   assert.deepEqual(connectors.map(({ wago, count, lines }) => [wago, count, lines]), [
-    ['221-412', 3, { 2: 3 }], // the cable to the near socket goes on in the box: three cores, two ends
-    ['221-413', 5, { 1: 5 }], // the feed, the switch and the lamp: three cores and two keys
+    // The light: phase to the switch, neutral and earth to the lamp, a wire from each of the two keys. The cable to the near socket goes on
+    // in the box: three cores, two ends.
+    ['221-412', 5 + 3, { 1: 5, 2: 3 }],
   ]);
   // Three cables leave the board: one of the light and two of the sockets. One more hole is for the feed.
   assert.deepEqual(bars.map(({ kind, conductors }) => [kind, conductors]), [['N', 4], ['PE', 4]]);
   assert.deepEqual([combs[0].pieces, blanks], [[{ modules: 2, fed_by: 'QD1' }], 12 - 2 - 1 - 1]);
 
-  // A dimmer has one output, although the core lets it have any number of light groups.
+  // A dimmer has one output, although the core lets it have any number of light groups. Phase and earth have three ends now.
   const dimmer = await post('light_dimmer', 400, 215);
   await call('set_board_lines', { board, lines: [{ id: (await call('get_boards')).boards[0].lines[0].id, cables: [...light, ...await cable('wire_3_15', box, dimmer)] }] });
-  assert.deepEqual((await call('get_board_parts', { board })).connectors.map(({ wago, count }) => [wago, count]), [['221-412', 3], ['221-413', 3], ['221-415', 3]]);
+  assert.deepEqual((await call('get_board_parts', { board })).connectors.map(({ wago, count }) => [wago, count]), [['221-412', 2 + 2 + 3], ['221-413', 2]]);
   assert.deepEqual((await call('get_board_diagram', { board, set: 'labels' })).sheets, ['Наліпки', 'Перелік ліній', 'Бирки кабелів']);
+
+  // The lamp is fed from the switch and not from the box, so the cable to the switch carries the neutral: three cores go on in the box.
+  const other = await place('electric_box_wall', 500, 690), key = await post('light_switch', 600, 690), last = await place('bra', 750, 690);
+  const passing = [...await cable('wire_3_15', symbol, other), ...await cable('wire_3_15', other, key), ...await cable('wire_2_15', key, last)];
+  await call('set_board_lines', { board, lines: [{ name: 'Коридор', device: devices[1], cables: passing }] });
+  assert.deepEqual((await call('get_board_parts', { board })).connectors.find(({ wago }) => wago === '221-412').lines, { 1: 4, 2: 3, 3: 3 });
 });

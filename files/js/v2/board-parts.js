@@ -74,7 +74,7 @@ const boardParts = (() => {
         return article && {article, width: WIDTHS[kind]?.(article) || poles};
     }
 
-    const widthOf = device => model.widthOf(device) || hager(device)?.width || 0;
+    const {widthOf} = model;
 
     // ---- busbars ----
 
@@ -107,7 +107,7 @@ const boardParts = (() => {
 
     function combs(board, codes, warnings) {
         const runs = [];
-        for (const {devices} of model.pack(board, widthOf)) {
+        for (const {devices} of model.pack(board)) {
             let run = null;
             for (const {device} of devices) {
                 const poles = combOf(board, device);
@@ -166,6 +166,10 @@ const boardParts = (() => {
             if (model.isSource(device) || !hasNeutral(device) || device === inlets[0]) continue;
             put(device.from ? groupOf(model.upstream(board, device.from)) : null, codes.get(device.id));
         }
+        // The electronics of a voltage relay and the coil of a contactor need a neutral too when only the phase goes through.
+        for (const device of board.devices) {
+            if (['contactor', 'voltage_relay'].includes(device.kind) && !hasNeutral(device)) put(device.from ? groupOf(model.upstream(board, device.from)) : null, codes.get(device.id));
+        }
         let earths = 1 + board.devices.filter(({kind}) => kind === 'spd').length; // the inlet and the surge protection
         for (const line of board.lines) {
             const cables = model.outgoing(board, line, survey), device = board.devices.find(({id}) => id === line.device);
@@ -182,34 +186,40 @@ const boardParts = (() => {
     // WAGO 221 by the thickest wire, mm², https://www.wago.com/global/p/221-412 and so on: for 2, 3 and 5 conductors.
     const WAGO = [{upTo: 4, articles: {2: '221-412', 3: '221-413', 5: '221-415'}}, {upTo: 6, articles: {2: '221-612', 3: '221-613', 5: '221-615'}}];
 
-    // Connectors in the boxes on the lines of a board. In a box all cables of a line are joined core to core: phase, neutral and earth.
-    // One key of a switch needs one connector more, for the wire from the key to the lamps: it is counted for three conductors.
+    // Conductors that meet in a box, a number for every joint. The phase goes to the switches and to what has no key of its own; the neutral
+    // and the earth pass the switches by; from every key a wire comes back and goes on to its lamps. Which key feeds which lamp cable is
+    // not known, so they are shared out evenly. Cables of one phase share the three phases of a feeder in the same way.
+    function joints(ends, isThree) {
+        const total = list => list.reduce((sum, own) => sum + own, 0), share = (count, parts) => Array.from({length: parts}, (_, i) => Math.floor(count / parts) + (i < count % parts ? 1 : 0));
+        const switches = ends.filter(({to}) => to === 'switch'), keys = total(switches.map(({keys}) => keys));
+        const lamps = keys ? ends.filter(({to}) => to === 'lamp') : [], others = ends.filter(end => !switches.includes(end) && !lamps.includes(end));
+        if (!keys && ends.length === 2) return Array(Math.min(...ends.map(({cores}) => cores))).fill(2); // one cable goes on as another, core by core
+        const wide = isThree ? others.filter(({cores}) => cores > 3).length : 0, single = others.length - wide + switches.length;
+        const earth = [...others, ...lamps].filter(({cores}) => cores > 2).length + switches.filter(({cores, keys}) => cores > keys + 1).length;
+        const back = Math.max(keys, total(lamps.map(({cores}) => cores > 3 ? Math.min(keys, cores - 2) : 1)));
+        return [...(wide ? share(single, 3).map(own => own + wide) : [single]), others.length + lamps.length, earth, ...(keys ? share(back, keys).map(own => own + 1) : [])].filter(wires => wires > 1);
+    }
+
+    // Connectors in the boxes on the lines of a board.
     function connectors(board, survey) {
         const found = new Map(), thick = new Set();
         for (const line of board.lines) {
             const boxes = new Map();
-            for (const {type, joints = {}, keys = {}} of survey.lines.get(line.id).cables) {
+            for (const {type, branches = {}} of survey.lines.get(line.id).cables) {
                 const {cores, mm2} = checks.sectionOf(type) || {};
                 if (!cores) continue;
-                for (const [id, count] of Object.entries(joints)) {
-                    const box = boxes.get(id) || {all: 0, earth: 0, phases: 0, mm2: 0, keys: 0};
-                    box.all += count;
-                    if (cores > 2) box.earth += count;
-                    if (cores > 3) box.phases += count;
-                    box.mm2 = Math.max(box.mm2, mm2);
-                    box.keys += keys[id] || 0;
-                    boxes.set(id, box);
-                }
+                for (const [id, ends] of Object.entries(branches)) boxes.set(id, [...boxes.get(id) || [], ...ends.map(end => ({...end, cores, mm2}))]);
             }
-            for (const {all, earth, phases, mm2, keys} of boxes.values()) {
-                if (all < 2) continue;
-                const row = WAGO.find(({upTo}) => mm2 <= upTo);
+            const breaker = line.device && model.upstream(board, line.device).find(({kind, curve}) => ['breaker', 'rcbo'].includes(kind) || (kind === 'afdd' && curve));
+            const isThree = !['1', '1N', '2'].includes(breaker?.poles); // five cores behind a single-phase breaker are one phase with several switched cores
+            for (const ends of boxes.values()) {
+                if (ends.length < 2) continue;
+                const row = WAGO.find(({upTo}) => Math.max(...ends.map(({mm2}) => mm2)) <= upTo);
                 if (!row) {
                     thick.add(line.number);
                     continue;
                 }
-                for (const wires of [all, all, earth, phases, phases, ...Array(keys).fill(3)]) {
-                    if (wires < 2) continue;
+                for (const wires of joints(ends, isThree)) {
                     for (const ways of fit(wires, [2, 3, 5])) {
                         const article = row.articles[ways], own = found.get(article) || {article, ways, upTo: row.upTo, count: 0, lines: new Map()};
                         own.count++;
@@ -278,7 +288,7 @@ const boardParts = (() => {
                 found.devices.some(({breaking}) => breaking) && 'Вимикальну здатність автоматів, 6 чи 10 кА, звірте зі струмом короткого замикання на вводі.',
                 found.combs.length && 'Гребінки KDN вилкові. Зрізані кінці закрийте кришками: KZN021 для 1P, KZN023 для 2P і 3P, KZN024 для 4P.',
                 found.bars.length && 'Отвори шин: по одному проводу в отвір, разом із вводом. Дві шини з\'єднує перемичка, вона займає отвір у кожній.',
-                found.connectors.length && 'WAGO: у коробці всі кабелі лінії з\'єднано жила до жили. На кожну клавішу вимикача додано один з\'єднувач на 3 проводи: від клавіші до світильників.'
+                found.connectors.length && 'WAGO: фаза в коробці йде до вимикачів, нуль і земля — до світильників, кожна клавіша має свій з\'єднувач. Прохідні вимикачі пораховано як звичайні. Звірте зі своєю схемою.'
             ].filter(Boolean).map(value => ({value, fill: '#444'}))
         ].map(({value, fill}) => ({fill, lines: diagram.wrap(value, INNER, SIZE)}));
         const step = SIZE * LEADING, bottom = SPACE - notes.reduce((sum, {lines}) => sum + lines.length, 0) * step - 4;

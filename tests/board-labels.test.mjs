@@ -120,6 +120,9 @@ test('the list for the door gives each line its breaker, RCD, cable and phase', 
   // Only the inlet protects it, and there is no RCD.
   assert.deepEqual(after('Л3', 4), ['Л3', 'Ворота', 'QF1 C40', '3×2,5 мм²']);
   assert(found.includes('Вимкнути всі лінії: QF1'));
+  add('spd', null, { poles: '2', spd_type: '2' });
+  boards.setDevice(board.id, { id: inlet, from: add('meter') });
+  assert(texts(page('Перелік ліній')[0].svg).includes('Вимкнути всі лінії: QF1'), 'an SPD beside the inlet and a meter before it change nothing');
   boards.setLine(board.id, { name: 'Домофон' });
   assert(!texts(page('Перелік ліній')[0].svg).some(text => text.startsWith('Вимкнути')), 'nobody knows what feeds the new line');
 });

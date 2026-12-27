@@ -109,7 +109,7 @@ const boardChecks = (() => {
             for (const line of board.lines) {
                 const {cables} = survey.lines.get(line.id);
                 const say = (level, rule, clause, text) => report(level, rule, clause, board, `${model.lineTitle(line)}: ${text}`, {line: line.id});
-                const power = cables.map(cable => ({...sectionOf(cable.type), to: consumers.get(cable.id) || []})).filter(({mm2}) => mm2);
+                const power = cables.map(cable => ({...sectionOf(cable.type), exits: cable.exits, to: consumers.get(cable.id) || []})).filter(({mm2}) => mm2);
                 // A thin cable to a light strip may be the low-voltage side of its driver, so its section says nothing.
                 const wires = power.filter(({mm2, to}) => mm2 >= 1.5 || !to.some(({kind}) => kind === 'strip'));
                 const to = power.flatMap(({to}) => to), toBoard = feedsBoard(line);
@@ -130,14 +130,18 @@ const boardChecks = (() => {
                 } else if (toBoard && thinnest(wires) < 2.5) {
                     say('unknown', 'feeder_section', 'п. 8.7, табл. 8.1', 'питает щит кабелем 1,5 мм². К квартирному щиту или счётчику нужно не меньше 2,5 мм².');
                 }
-                // Two cores are enough only between a switch and its lamp.
-                const isDrop = to => to.some(({kind}) => kind === 'switch' || kind === 'strip') && to.every(point => point.kind === 'switch' || isLight(point));
-                if (isGroup && wires.some(({cores, to}) => cores === 2 && !isDrop(to))) {
-                    say('must', 'no_earth', 'п. 7.22', 'есть двухжильный кабель без PE, а однофазная линия должна быть трёхпроводной.');
+                // Two cores are enough only from a box down to a switch: the lamp gets its PE from the box. A light strip may be fed by its driver.
+                const isDrop = ({to, exits = {}}) => to.length > 0 && to.every(({kind}) => kind === 'switch') && !Object.keys(exits).length ||
+                    to.some(({kind}) => kind === 'strip') && to.every(point => point.kind === 'switch' || isLight(point));
+                if (isGroup && wires.some(wire => wire.cores === 2 && !isDrop(wire))) {
+                    say('must', 'no_earth', 'п. 7.22', 'есть двухжильный кабель без PE, а однофазная линия должна быть трёхпроводной. Две жилы подходят только для спуска от коробки к выключателю.');
                 }
                 if (has('stove')) {
                     const single = thinnest(wires.filter(wire => phases(wire) === 1));
-                    if (single < 6) say('must', 'stove_section', 'п. 7.23', `однофазной плите нужен медный кабель не меньше 6 мм², а не ${comma(single)}.`);
+                    // Two poles and five cores may as well be two phases with a neutral, which a single-phase rule does not cover.
+                    const isTwoPhase = breaker?.poles === '2' && wires.filter(({mm2}) => mm2 < 6).every(({cores}) => cores === 5);
+                    if (single < 6 && isTwoPhase) say('unknown', 'stove_phases', 'п. 7.23', `автомат двухполюсный, а кабель ${comma(single)} мм² пятижильный. Если плита подключена к одной фазе, нужно не меньше 6 мм². Для двух фаз этого правила нет.`);
+                    else if (single < 6) say('must', 'stove_section', 'п. 7.23', `однофазной плите нужен медный кабель не меньше 6 мм², а не ${comma(single)}.`);
                     if (to.some(({kind}) => kind !== 'stove')) say('must', 'stove_line', 'п. 7.23', 'электроплите нужна отдельная линия, а здесь есть и другие потребители.');
                 }
                 if (has('socket') && (light || has('switch'))) say('advice', 'mixed_line', 'п. 7.23', 'питает и розетки, и освещение. Рекомендуются отдельные линии.');
@@ -228,6 +232,12 @@ const boardChecks = (() => {
                     const uppers = new Set(model.routes(board, device.id).map(route => route.slice(1).find(hasRcd)).filter(Boolean));
                     for (const upper of uppers) below.set(upper, [...below.get(upper) || [], device]);
                 }
+                // What the board says about its own phases has to agree.
+                const isThree = ({poles}) => ['3', '3N', '4'].includes(poles), isSingle = ({poles}) => ['1', '1N', '2'].includes(poles);
+                const above = before.filter(upper => !model.isSource(upper)), narrow = isThree(device) && above.find(isSingle);
+                const phased = !isThree(device) && device.phase && above.find(({phase}) => phase);
+                if (narrow) say('unknown', 'phase_conflict', null, `${nameOf(device)}: трёхфазный аппарат стоит после однофазного «${nameOf(narrow)}». Проверьте полюса или питание.`);
+                else if (phased && phased.phase !== device.phase) say('unknown', 'phase_conflict', null, `${nameOf(device)}: указана фаза ${device.phase}, а питание идёт от «${nameOf(phased)}» с фазой ${phased.phase}.`);
                 if (device.kind === 'changeover') {
                     if (!device.reserve) say('unknown', 'no_second_supply', null, `${nameOf(device)}: не выбран второй ввод.`);
                     else if (!model.sourcesOf(board, device.reserve).length) say('unknown', 'same_supply', null, `${nameOf(device)}: на втором вводе нет ни генератора, ни инвертора. Если это не второй ввод от сети, добавьте источник в щит.`);

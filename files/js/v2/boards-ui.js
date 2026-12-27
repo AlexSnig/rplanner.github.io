@@ -98,6 +98,9 @@ const boardsUi = (() => {
     }
 
     function create(item = null) {
+        // The only symbol on the plan that has no board yet is this board: without it nobody knows which cables leave the board.
+        const free = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(board => board.item === id));
+        if (!item && free.length === 1) [item] = free;
         shown = boards.setBoard({item}).id;
         symbol = selected = null;
     }

@@ -33,6 +33,16 @@ test('a row tells what protects the line, and a dash stands where there is no RC
   ]);
 });
 
+test('an RCD above the RCDs of the lines has a row of its own', () => {
+  const fire = add('rcd', null, { leakage: 300, selective: true }), rcd = add('rcd', fire, { leakage: 30 });
+  line(add('breaker', rcd, { current: 16, curve: 'C' }), 'Кухня');
+  const all = texts(draw()[0]), at = all.indexOf('селективне ПЗВ перед іншими ПЗВ');
+  // No line, breaker or cable, then the RCD, continuity, insulation, loop and, after two empty cells, polarity.
+  assert.deepEqual(all.slice(at - 1, all.indexOf('Л1')), ['—', 'селективне ПЗВ перед іншими ПЗВ', '—', '—', 'QD1 300 мА', '—', '—', '—', '—']);
+  line(add('breaker', fire, { current: 10, curve: 'B' }), 'Свет'); // now a line names it
+  assert(!texts(draw()[0]).some(text => text.includes('перед іншими')));
+});
+
 test('a line is measured on every source, its cable only once', () => {
   const inlet = add('breaker', null, { current: 40, curve: 'C' }), generator = add('generator'), inverter = add('inverter', inlet);
   const first = add('changeover', inlet, { reserve: generator }), second = add('changeover', first, { reserve: inverter });
@@ -57,6 +67,7 @@ test('the form prints only the limits that were read in the standard', () => {
   line(add('breaker'), 'Свет');
   const found = texts(draw()[0]).join(' ');
   assert.match(found, /не менше 1 МОм за 500 В; для SELV і PELV не менше 0,5 МОм за 250 В \(IEC 60364-6:2006, табл. 6A\)/);
+  assert.match(found, /За редакцією 2016 року \(п\. 6\.4\.3\.3\) міряють ще й між струмовідними провідниками/);
   assert.match(found, /Межі для петлі, струму й часу ПЗВ візьміть із проєкту/);
 });
 
