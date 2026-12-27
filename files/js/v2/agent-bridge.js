@@ -15,15 +15,19 @@ const agentBridge = (() => {
         key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
     let rolledBack = null;
+    // Revisions that agents left behind in this tab: what they may undo, and what they undid and may redo.
+    const steps = {undo: new Set(), redo: new Set()};
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
 
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+    const sorted = value => Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1));
 
     function drawingOf(document) {
         const drawing = {...document};
         for (const key of VOLATILE) delete drawing[key];
         // The PDF sorts the rooms by area, which is no edit either.
-        if (drawing.rooms2) drawing.rooms2 = Object.fromEntries(Object.entries(drawing.rooms2).sort(([a], [b]) => a < b ? -1 : 1));
+        if (drawing.rooms2) drawing.rooms2 = sorted(drawing.rooms2);
         // Places that follow from others: of a socket in its frame along the wall, and of the end of a cable at the device it is joined to.
         const each = (records, change) => Object.fromEntries(Object.entries(records || {}).map(([id, record]) => [id, change(record)]));
         drawing.items = each(drawing.items, item => item?.socket_group ? {...item, socket_group: item.socket_group.map(({center, distance, ...post}) => post)} : item);
@@ -33,10 +37,12 @@ const agentBridge = (() => {
     }
 
     // The revision depends on content only, so it survives a page reload. Walls that are not square to the axes
-    // move by about 1e-11 cm every time they are drawn, which is not an edit.
+    // move by about 1e-11 cm every time they are drawn, and the core writes some flags as true at first and as 1 later.
+    // Reading a plan lists the neighbours of a wall in another order. None of this is an edit.
     function revisionOf(document) {
         const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined :
-            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
+            key === 'neighbors' && value && !Array.isArray(value) ? sorted(value) :
+            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : typeof value === 'boolean' ? Number(value) : value);
         let a = 0xdeadbeef, b = 0x41c6ce57;
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
@@ -105,7 +111,11 @@ const agentBridge = (() => {
     async function showSheet(sheet) {
         if (activeSheet() === sheet) return;
         const tabs = document.querySelectorAll(`#groups_navi .groups_navi_item[data-plan="${CSS.escape(sheet)}"]`);
-        if (!tabs.length) throw new Error(`Unknown sheet "${sheet}". get_overview lists the sheets.`);
+        if (!tabs.length) {
+            const sheets = [...document.querySelectorAll('#groups_navi .groups_navi_item[data-plan]')].map(({dataset, firstChild}) => [dataset.plan, firstChild.textContent.trim()]);
+            const meant = sheets.find(([, title]) => title.toLowerCase() === sheet.toLowerCase());
+            throw new Error(`Unknown sheet "${sheet}". ${meant ? `Use its ID, "${meant[0]}".` : `Use one of: ${[...new Set(sheets.map(([id]) => id))].join(', ')}.`}`);
+        }
         // Two sheets have a visible tab that goes through "create_walls" on timers, and a hidden one that opens them.
         if (tabs.length > 1) await showSheet('create_walls');
         const tab = tabs[tabs.length - 1];
@@ -148,15 +158,20 @@ const agentBridge = (() => {
         return changes;
     }
 
+    function assertCurrent(revision, document = copy()) {
+        const current = revisionOf(document);
+        if (revision !== current && !(rolledBack?.now === current && rolledBack.was === revision)) {
+            throw new Error('The project has changed since this revision. Read it again and repeat the edit on the current state.');
+        }
+        return current;
+    }
+
     // One command is one undo step. Anything that goes wrong restores the previous drawing.
     async function edit(command, args) {
         assertIdle();
         const sheet = activeSheet();
         const initial = copy();
-        const current = revisionOf(initial);
-        if (args.revision !== current && !(rolledBack?.now === current && rolledBack.was === args.revision)) {
-            throw new Error('The project has changed since this revision. Read it again and repeat the edit on the current state.');
-        }
+        const current = assertCurrent(args.revision, initial);
         tool_deactivate();
         if (command.sheet) await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet);
         const before = copy(), known = new Set(graphics());
@@ -165,7 +180,8 @@ const agentBridge = (() => {
         try {
             outcome = await watch(notices => command.run(args, agentBridge, notices));
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
-            mountingHeights.follow();
+            // It warns about devices above the ceiling, and the agent has to hear that too.
+            outcome.notices.push(...(await watch(() => mountingHeights.follow())).notices);
             drawWithRooms();
             after = copy();
         } catch (error) {
@@ -175,13 +191,16 @@ const agentBridge = (() => {
             window.no_local_save = false;
             if (activeSheet() !== sheet) await showSheet(sheet);
             rolledBack = {was: args.revision, now: revisionOf(copy())};
+            for (const known of Object.values(steps)) if (known.has(current)) known.add(rolledBack.now);
             throw error;
         }
         tool_deactivate();
         window.no_local_save = false;
         project.localSave();
         command.committed?.();
-        const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
+        const revision = revisionOf(copy());
+        if (revision !== current) steps.undo.add(revision);
+        const reply = {revision, sheet: activeSheet(), ...difference(before, after), ...outcome.result};
         if (outcome.notices.length) reply.notices = [...new Set(outcome.notices)];
         return reply;
     }
@@ -250,5 +269,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, restore, showSheet, activeSheet, settled};
+    return {copy, revisionOf, assertCurrent, steps, restore, showSheet, activeSheet, settled};
 })();

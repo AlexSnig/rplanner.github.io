@@ -1,0 +1,35 @@
+// Search words of agents, see files/js/v2/agent-search.js. The real catalogue is searched in mcp/tests/agent-safety.test.mjs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const { find, closest } = createRequire(import.meta.url)('../files/js/v2/agent-search.js');
+const entries = [
+  ['socket', 'Стандартная розетка', 'Стандартна розетка'], ['wire_3_25', 'Кабель 3 x 2.5', 'Кабель 3×2,5 мм²'], ['wire_3_15', 'Кабель 3 x 1.5', 'Кабель 3×1,5 мм²'],
+  ['electric_box', 'Распред. короб', 'Розподільна коробка'], ['light_switch', '1-клавишный выключатель', '1-клавішний вимикач'], ['membrane', 'Мембранная изоляция'], ['bra', 'Светильник-бра'],
+  ['led_strip', 'Светодиодная подсветка', 'Світлодіодне підсвічування'], ['electric_shield', 'Накладной электрощиток'], ['handrail_titled', 'Поручень'], ['tile', 'Плитка'], ['stove', 'Плита электрическая'], ['heater', 'Тёплый пол'],
+].map(([name, ...titles]) => ({ name, titles }));
+const names = query => find(entries, query).found.map(({ name }) => name);
+
+test('finds other forms, Ukrainian words and every way to write a cable', () => {
+  for (const [query, name] of [['розетки', 'socket'], ['розеток', 'socket'], ['вимикачі', 'light_switch'], ['коробка', 'electric_box'], ['распаечная коробка', 'electric_box'], ['светодиодная лента', 'led_strip'],
+    ['щит', 'electric_shield'], ['ELECTRIC_box', 'electric_box'], ['теплый пол', 'heater'], ['тёплый', 'heater'],
+    ['кабель 3x2.5', 'wire_3_25'], ['кабель 3х2,5', 'wire_3_25'], ['3 × 2,5', 'wire_3_25'], ['wire_3_25', 'wire_3_25']]) assert.deepEqual(names(query), [name], query);
+});
+
+test('puts the word itself first and leaves out letters inside other words', () => {
+  assert.deepEqual(names('плита'), ['stove', 'tile']);
+  assert.deepEqual(names('бра'), ['bra']);
+  assert.deepEqual(names('led'), ['led_strip']);
+  assert.deepEqual(names(''), entries.map(({ name }) => name));
+});
+
+test('says when only some of the words fit', () => {
+  assert.deepEqual([find(entries, 'подвійна розетка').partial, names('подвійна розетка')], [true, ['socket']]);
+  assert.deepEqual(find(entries, 'холодильник'), { found: [], partial: false });
+});
+
+test('corrects a letter or two, not a different word', () => {
+  const fields = ['width', 'height', 'over_floor', 'name'];
+  assert.deepEqual(['heigth', 'Height', 'over_flor', 'nonsense', 'x'].map(field => closest(field, fields)), ['height', 'height', 'over_floor', undefined, undefined]);
+});

@@ -1,4 +1,4 @@
-// A saved plan has to get the same remarks as the open one, and texts of a plan leave the computer only after "send".
+// A saved plan has to get the same remarks as the open one, and texts of a plan leave the computer only through check_texts.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -60,10 +60,10 @@ before(async () => {
 });
 
 test('a plan without texts has nothing to send', async () => {
-  for (const args of [{}, { send: 'any' }]) {
-    const { sent, id, texts, remarks } = await call('check_texts', args);
-    assert.deepEqual([sent, id, texts, remarks], [false, undefined, [], []]);
-  }
+  const { id, texts } = await call('get_texts');
+  assert.deepEqual([id, texts], [undefined, []]);
+  const { sent, remarks } = await call('check_texts', { id: 'any' });
+  assert.deepEqual([sent, remarks], [false, []]);
   assert.equal(requests.length, 0);
 });
 
@@ -135,6 +135,9 @@ test('a point is inside an outline when the editor says so', async () => {
       const point = { x: near.x + random(-1, 1), y: near.y + random(-1, 1) };
       found.push({ point, polygon, edge: i % 5 ? 1 : 0, isInside: Boolean(LIB.isPointOverPolygon(point, polygon, i % 5 ? 1 : 0)) });
     }
+    // The core rounds distances to 4 digits, so a little more than 0.5 cm is still near.
+    const polygon = LIB.rotateRectangle(LIB.GetPolygonBySize({ x: 100, y: 100 }, 30, 20), 0);
+    for (const y of [89.5, 89.49997, 89.49996, 89.4999, 89.49]) found.push({ point: { x: 90, y }, polygon, edge: 1, isInside: Boolean(LIB.isPointOverPolygon({ x: 90, y }, polygon, 1)) });
     return found;
   });
   assert(cases.some(({ isInside }) => isInside) && cases.some(({ isInside }) => !isInside));
@@ -168,22 +171,24 @@ test('norms are searched on this computer', async () => {
 
 test('texts of a plan are sent only after the user agrees', async () => {
   await call('set_board_lines', { board, lines: [{ id: lines[0], name: 'Індукція 7 кВт' }] });
-  const shown = await call('check_texts');
-  assert.equal(shown.sent, false);
+  const shown = await call('get_texts');
+  await assert.rejects(call('check_texts'), /"?id"?.*get_texts/);
   assert.equal(requests.length, 0);
   assert(JSON.stringify(shown.texts).includes('Індукція 7 кВт'));
 
-  await assert.rejects(call('check_texts', { send: 'yes' }), /Nothing was sent/);
+  await assert.rejects(call('check_texts', { id: 'yes' }), /Nothing was sent/);
   await call('set_board_lines', { board, lines: [{ id: lines[0], name: 'Індукція, телефон замовника' }] });
-  await assert.rejects(call('check_texts', { send: shown.id }), /Nothing was sent/, 'a text that the user has not seen');
+  await assert.rejects(call('check_texts', { id: shown.id }), /Nothing was sent/, 'a text that the user has not seen');
   assert.equal(requests.length, 0);
   await call('set_board_lines', { board, lines: [{ id: lines[0], name: 'Індукція 7 кВт' }] });
 
-  const checked = await call('check_texts', { send: shown.id });
+  const checked = await call('check_texts', { id: shown.id });
   assert.deepEqual(requests.map(({ state }) => state), shown.texts, 'exactly what was shown is sent');
   assert.equal(requests[0].key, 'Bearer test');
   const [found, ...others] = checked.remarks.filter(({ line }) => line === lines[0]);
   assert.deepEqual([found.level, found.rule, found.clause, found.board, found.p, others.length], ['must', 'stove_section', 'п. 7.23', board, 0.93, 0]);
   const { tools } = await editor.client.listTools();
   assert.deepEqual(tools.filter(({ annotations }) => annotations.openWorldHint).map(({ name }) => name), ['check_texts']);
+  // Some clients run read-only tools without asking, so the one that sends must not be among them.
+  assert.deepEqual(['get_texts', 'check_texts'].map(wanted => tools.find(({ name }) => name === wanted).annotations.readOnlyHint), [true, false]);
 });

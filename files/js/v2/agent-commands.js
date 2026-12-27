@@ -50,8 +50,10 @@ const agentCommands = (() => {
 
     function record(name, id) {
         const found = storages()[name][id];
-        if (!found) throw new Error(`No "${id}" in ${name}. Use list_objects to find IDs.`);
-        return found;
+        if (found) return found;
+        if (name !== 'rooms2') throw new Error(`No "${id}" in ${name}. Use list_objects to find IDs.`);
+        const rooms = Object.values(ROOMS2).map(room => room.id + (roomName(room) && ` (${roomName(room)})`));
+        throw new Error(`No room "${id}". Pass the ID of one of: ${rooms.join(', ') || 'none, the plan has no closed rooms yet'}.`);
     }
 
     function lineTools() {
@@ -106,20 +108,82 @@ const agentCommands = (() => {
     }
 
     // JSON merge patch (RFC 7396): null removes a field, objects merge, everything else replaces.
-    function merge(target, patch) {
+    // The core reads a number in the place of an object as an empty object, so a value has to keep its form.
+    const formOf = value => Array.isArray(value) ? 'a list' : value && typeof value === 'object' ? 'an object' : 'a plain value';
+    function merge(target, patch, path = '') {
+        const isEmpty = target === null || target === undefined || (typeof target === 'object' && !Object.keys(target).length);
+        if (patch !== null && !isEmpty && formOf(target) !== formOf(patch)) {
+            throw new Error(`"${path}" is ${formOf(target)}, not ${formOf(patch)}. Now it is ${JSON.stringify(target).slice(0, 200)}.`);
+        }
         if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return patch;
         const result = target && typeof target === 'object' && !Array.isArray(target) ? {...target} : {};
         for (const [key, value] of Object.entries(patch)) {
             if (key === '__proto__') throw new Error('Invalid field name');
             if (value === null) delete result[key];
-            else result[key] = merge(result[key], value);
+            else result[key] = merge(result[key], value, path ? path + '.' + key : key);
         }
         return result;
     }
 
+    // Fields of an item that the class of the core does not name, because other parts of the editor keep them.
+    const ITEM_FIELDS = ['electric_direction', 'fixture_class', 'fixture_color', 'fixture_shutters'];
+    const sources = new Map();
+
+    // The editor carries a field that it does not know along without a word, so a misspelled one would look like a success.
+    // A field is real when some record of the collection has it or the class of the core reads it.
+    function checkFields(name, given, own = {}) {
+        if (!sources.has(name)) {
+            const example = Object.values(storages()[name])[0], source = [];
+            for (let type = name === 'items' ? Item : example?.constructor; type && type !== Function.prototype; type = Object.getPrototypeOf(type)) source.push(type);
+            if (source.length) sources.set(name, source.join('\n'));
+        }
+        const known = new Set([...Object.keys(own), ...Object.values(project.copy()[name] || {}).flatMap(value => Object.keys(value)), ...(name === 'items' ? ITEM_FIELDS : [])]);
+        for (const field of Object.keys(given)) {
+            if (known.has(field) || (/^\w+$/.test(field) && new RegExp(`\\b${name === 'items' ? 'props' : 'this'}\\.${field}\\b`).test(sources.get(name) || ''))) continue;
+            const meant = agentSearch.closest(field, known);
+            throw new Error(`Records of ${name} have no field "${field}".${meant ? ` Did you mean "${meant}"?` : ''} Known fields: ${[...known].join(', ')}.`);
+        }
+    }
+
+    function checkItem(given) {
+        const place = given.over_floor;
+        if (place !== undefined) {
+            const example = 'Pass {"over_floor": {"value": 90}}: centimetres from the finished floor to the middle of a socket or to the lower edge of a board.';
+            if (!place || typeof place !== 'object' || Array.isArray(place)) throw new Error(`"over_floor" is an object. ${example}`);
+            const wrong = Object.keys(place).find(key => !['value', 'display', 'vd', 'from_ceiling'].includes(key));
+            if (wrong) throw new Error(`"over_floor" has no field "${wrong}". ${example}`);
+            if ('value' in place && !(place.value !== null && place.value !== '' && Number(place.value) >= 0)) throw new Error(`${JSON.stringify(place.value)} is not a height. ${example}`);
+        }
+        const isPoint = value => value && typeof value === 'object' && ['x', 'y'].every(axis => !(axis in value) || Number.isFinite(value[axis]));
+        if (given.pc !== undefined && !isPoint(given.pc)) throw new Error('"pc" is the centre of the object: {"x": number, "y": number} in centimetres.');
+        for (const post of Array.isArray(given.socket_group) ? given.socket_group : []) {
+            if (!socketsGroup.is_allow(post?.name)) throw new Error(`"${post?.name}" cannot be placed in a frame.` + suggest(post?.name));
+        }
+    }
+
+    // A height set by an agent must not end up above the ceiling: the cable would be counted up to it.
+    function checkHeights(ids) {
+        mountingHeights.follow();
+        const high = mountingHeights.aboveCeiling().find(({props}) => ids.includes(props.id));
+        if (high) throw new Error(`"${high.props.id}" (${toolTitle(high.props.name)}) would be above the ceiling: ${mountingHeights.heightOf(high)} cm from the floor, and the room is ${params.total_height} cm high from slab to ceiling. Heights are in centimetres.`);
+    }
+
+    // The catalogue as agentSearch wants it. The Ukrainian title is the one that is printed.
+    function catalog() {
+        const lines = new Map(lineTools().map(({name, lining}) => [name, lining]));
+        return [...new Set([...Object.keys(global_tools), ...lines.keys()])].filter(name => name !== 'socket_group' && kindOf(name)).map(name => {
+            const lining = lines.get(name), title = lining?.tools_names?.[name] || global_tools[name]?.title || name;
+            return {name, lining, title, titles: [title, global_tools[name]?.title || '', printLanguage.say(title)]};
+        });
+    }
+
+    function suggest(name, isWanted = () => true) {
+        const {found} = agentSearch.find(catalog().filter(entry => isWanted(entry.name)), name || '');
+        return name && found.length ? ` Did you mean ${found.slice(0, 3).map(entry => `"${entry.name}" (${entry.title})`).join(', ')}?` : ' Use search_catalog to find names.';
+    }
+
     // Wall-mounted symbols touch the nearest room edge and turn to face the room.
-    function snapToWall(p, height, offset) {
-        const rooms = in_array(plan, ['a', 'b']) ? ROOMS1 : ROOMS2;
+    function snapToWall(p, height, offset, rooms = in_array(plan, ['a', 'b']) ? ROOMS1 : ROOMS2) {
         let best;
         for (const room of Object.values(rooms)) {
             for (const edge of room.edges || []) {
@@ -136,14 +200,43 @@ const agentCommands = (() => {
             pc: LIB.pointNearLineEnd(best.edge.p1, best.projection, height / 2 - offset, best.side)};
     }
 
-    function createItem({name, x, y, angle, width, height, props}) {
+    // The core moves an item to any place it is told. One that hangs on a wall has to stay on a wall, at its distance
+    // from it, or it would vanish from the elevations. "before" is its record before the move.
+    function moveAlongWalls(item, before) {
+        if (before.slope_side) throw new Error(`"${item.id}" is on the reveal of an opening. Delete it and place it again.`);
+        const rooms = /_old$/.test(item.name) && Object.keys(ROOMS1).length ? ROOMS1 : ROOMS2;
+        const {projection, angle, id_room, pc} = snapToWall(item.pc, item.height, global_tools[item.name].offset || 0, rooms);
+        const into = degrees => ({x: Math.sin(degrees * Math.PI / 180), y: -Math.cos(degrees * Math.PI / 180)}); // from the wall into the room
+        const was = into(before.angle), now = into(angle), from = before.projection;
+        const distance = from && (before.pc.x - from.x) * was.x + (before.pc.y - from.y) * was.y;
+        Object.assign(item, {projection, angle, id_room, pc: from ? {x: projection.x + distance * now.x, y: projection.y + distance * now.y} : pc});
+    }
+
+    // What makes a record this very item: its place, its cables and pipes. Like Item.copy() of the core, a copy leaves them behind.
+    const OWN_FIELDS = ['id', 'item_id', 'pc', 'projection', 'angle', 'comment', 'center3d', 'icon_center', 'wall_line', 'polygon', 'edges', 'p1', 'p2', 'p3', 'p4',
+        'id_room', 'id_room_zone', 'id_wall', 'id_hole', 'hole_group', 'slope_side', 'id_pillar', 'id_pillar_in', 'id_niche', 'id_ceiling', 'id_micro_room',
+        'santeh_parent_id', 'santeh_parent_id_2', 'water_panel_id', 'cable_id', 'point_connection'];
+    function withoutOwn(record, fields) {
+        const kept = {...record};
+        for (const field of [...fields, ...manager_lining.get_all_lining().map(lining => lining.name_object_lines)]) delete kept[field];
+        return kept;
+    }
+
+    function createItem({name, x, y, angle = 0, width, height, props = {}}) {
         const settings = global_tools[name];
-        if (!settings) throw new Error(`Unknown object "${name}". Use search_catalog to find names.`);
+        if (!settings) throw new Error(`Unknown object "${name}".` + suggest(name, other => kindOf(other) === 'item'));
+        if (name === 'socket_group' && !props.socket_group?.length) throw new Error('A frame is made of its devices: pass the first one as "name", e.g. "socket", and the others as "posts".');
+        checkFields('items', props);
+        checkItem(props);
+        width ||= props.width;
+        height ||= props.height;
+        props = withoutOwn(props, OWN_FIELDS);
+        if (props.socket_group) props.socket_group = props.socket_group.map(post => ({...withoutOwn(post, ['center']), id: LIB.id()}));
         const kind = kindOf(name);
         if (kind !== 'item') throw new Error(`"${name}" is not an item. ` + (kind ? `Use ${COMMAND_OF[kind]}.` : 'Use divide_room, demolish, remove_finish or delete_objects.'));
         const size = {width: width || settings.width, height: height || settings.height};
         const onWall = settings.anchor === 'wall';
-        const pose = onWall ? snapToWall({x, y}, size.height, settings.offset || 0) : {pc: {x, y}, angle: angle || 0, id_room: roomAt({x, y})?.id};
+        const pose = onWall ? snapToWall({x, y}, size.height, settings.offset || 0) : {pc: {x, y}, angle, id_room: roomAt({x, y})?.id};
         const {place, ...placed} = pose;
         const item = new Item({...props, name, ...size, ...placed});
         ITEMS[item.props.id] = item;
@@ -157,13 +250,17 @@ const agentCommands = (() => {
 
     function resolveEnd(lining, end) {
         if ('x' in end) return {point: {x: end.x, y: end.y}};
+        const [owner, post] = end.id.split('|s|');
         const target = lining.get_item(end.id) || storages().led_strips[end.id] || LINE_STRIPS[end.id] || STRIPES_LIGHT[end.id] || WARM_FLOORS[end.id];
         if (!target) throw new Error(`No object "${end.id}" to connect.`);
-        if (target.props?.name === 'socket_group' && !end.id.includes('|s|')) {
-            const posts = target.props.socket_group;
-            if (posts.length > 1) throw new Error(`"${end.id}" has several posts. Use one of: ${posts.map(post => `${end.id}|s|${post.id} (${toolTitle(post.name)})`).join(', ')}.`);
-            return {target, id: end.id + '|s|' + posts[0].id};
+        if (target.props?.name === 'socket_group') {
+            const posts = target.props.socket_group, choice = () => posts.map(({id, name}) => `${owner}|s|${id} (${toolTitle(name)})`).join(', ');
+            // The core joins a cable to a post that does not exist, and counts its metres.
+            if (post !== undefined && !posts.some(({id}) => id === post)) throw new Error(`"${owner}" has no post "${post}". Use one of: ${choice()}.`);
+            if (post === undefined && posts.length > 1) throw new Error(`"${end.id}" has several posts. Use one of: ${choice()}.`);
+            return {target, id: owner + '|s|' + (post ?? posts[0].id)};
         }
+        if (post !== undefined) throw new Error(`"${owner}" is not a frame with posts. Use "${owner}".`);
         if (lining.is_strip(target)) {
             const nodes = Object.keys(target.nodes);
             const node = end.node || nodes[0];
@@ -175,7 +272,7 @@ const agentCommands = (() => {
 
     function drawLine(name, path, notices) {
         const lining = lineTools().find(tool => tool.name === name)?.lining;
-        if (!lining) throw new Error(`Unknown line type "${name}". Use search_catalog with kind "line".`);
+        if (!lining) throw new Error(`Unknown line type "${name}".` + suggest(name, other => kindOf(other) === 'line'));
         const ends = path.map(end => resolveEnd(lining, end));
         if (name === 'cable' && ends.some(end => end.point)) throw new Error('A light group connects switches and lamps directly. Remove the free points from path.');
         if (name === 'freeline_arrow' && path.length > 2) throw new Error('An arrow is one straight segment. Pass two points.');
@@ -256,6 +353,8 @@ const agentCommands = (() => {
         else target.delete();
     }
 
+    const nextPage = (found, offset, limit) => found.length > offset + limit ? {next_offset: offset + limit} : {};
+
     // ---- reading ----
 
     define('get_overview', {
@@ -294,10 +393,11 @@ const agentCommands = (() => {
         },
         required: ['collection'],
         run({collection, name, room, limit = 100, offset = 0}, bridge) {
+            if (room && !ROOMS1[room]) record('rooms2', room);
             const document = bridge.copy();
             const found = Object.values(document[collection] || {}).filter(value =>
                 (!name || value.name === name || value.type === name || value.socket_group?.some(post => post.name === name)) && (!room || value.id_room === room));
-            return {revision: bridge.revisionOf(document), total: found.length, objects: found.slice(offset, offset + limit).map(value => describe(collection, value))};
+            return {revision: bridge.revisionOf(document), total: found.length, ...nextPage(found, offset, limit), objects: found.slice(offset, offset + limit).map(value => describe(collection, value))};
         }
     });
 
@@ -323,7 +423,7 @@ const agentCommands = (() => {
             if (room) record('rooms2', room);
             const rooms = Object.values(ROOMS2).filter(({id, polygon}) => polygon && (!room || id === room));
             return {revision: bridge.revisionOf(bridge.copy()), rooms: rooms.map(one => ({
-                id: one.id, name: one.name, walls: wallElevations.survey(one).map(({length, devices}, index) => ({
+                id: one.id, name: roomName(one), walls: wallElevations.survey(one).map(({length, devices}, index) => ({
                     number: index + 1, length: round(length), devices: devices.map(({item: {props}, at, height}) => ({
                         id: props.id, name: props.name, from_left: round(at), height: round(height),
                         ...(props.socket_group ? {posts: props.socket_group.map(({name}) => name)} : {title: toolTitle(props.name)})
@@ -335,25 +435,23 @@ const agentCommands = (() => {
 
     define('search_catalog', {
         kind: 'read',
-        description: 'Find everything that can be put on the plan. Titles are in Russian ("розетка", "ламинат", "кабель"). "command" names the tool that takes the type.',
+        description: 'Find everything that can be put on the plan, by Russian or Ukrainian words or by a part of the name; the best matches come first. "command" names the tool that takes the type. "partial" = nothing fits all the words, these fit some. Breakers, RCDs and other devices inside a board are not here, see set_board_devices.',
         input: {
             query: text('Part of the title or name. Omit to list a whole sheet.'),
             sheet: text('Only types used on this sheet, e.g. "sockets", "light", "furniture".'),
             kind: {enum: ['item', 'line', 'finish', 'opening', 'wall', 'pillar', 'beam', 'niche'], description: 'item = furniture, plumbing, devices; line = cables, pipes, light strips; finish = materials of floors, walls and ceilings.'},
-            limit: {type: 'integer', minimum: 1, maximum: 200, description: 'Default 40.'}
+            limit: {type: 'integer', minimum: 1, maximum: 200, description: 'Default 40.'},
+            offset: {type: 'integer', minimum: 0, description: 'For the next page: "next_offset" of the reply.'}
         },
-        run({query = '', sheet, kind, limit = 40}) {
-            const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-            const lines = new Map(lineTools().map(({name, lining}) => [name, lining]));
-            const found = [...new Set([...Object.keys(global_tools), ...lines.keys()])].filter(kindOf).map(name => {
-                const tool = global_tools[name] || {};
-                const lining = lines.get(name), type = kindOf(name);
+        run({query = '', sheet, kind, limit = 40, offset = 0}) {
+            const wanted = catalog().map(({name, lining, title, titles}) => {
+                const tool = global_tools[name] || {}, type = kindOf(name);
                 const sheets = lining?.plan ? [rename_plan(lining.plan) || lining.plan] : sheetsOf(tool);
-                return {name, title: lining?.tools_names?.[name] || tool.title || name, kind: type, command: COMMAND_OF[type], group: tool.group, sheets,
-                    ...(type === 'item' && {at_wall: tool.anchor === 'wall', width: tool.width, height: tool.height})};
-            }).filter(tool => (!kind || tool.kind === kind) && (!sheet || tool.sheets.includes(sheet)) &&
-                words.every(word => (tool.title + ' ' + tool.name).toLowerCase().includes(word)));
-            return {total: found.length, types: found.slice(0, limit)};
+                return {name, titles, reply: {name, title, kind: type, command: COMMAND_OF[type], group: tool.group, sheets,
+                    ...(type === 'item' && {at_wall: tool.anchor === 'wall', width: tool.width, height: tool.height})}};
+            }).filter(({reply}) => (!kind || reply.kind === kind) && (!sheet || reply.sheets.includes(sheet)));
+            const {found, partial} = agentSearch.find(wanted, query);
+            return {total: found.length, ...nextPage(found, offset, limit), ...(partial && {partial}), types: found.slice(offset, offset + limit).map(({reply}) => reply)};
         }
     });
 
@@ -433,10 +531,18 @@ const agentCommands = (() => {
 
     define('history', {
         kind: 'view',
-        description: 'Undo or redo one step of the history shared with the user. Each agent edit is one step.',
-        input: {direction: {enum: ['undo', 'redo']}},
-        required: ['direction'],
-        async run({direction}, bridge) {
+        destructive: true,
+        description: 'Undo or redo one step of the history shared with the user. Each agent edit is one step. A step that no agent has made in this tab is left alone unless "users_step" is true.',
+        input: {
+            direction: {enum: ['undo', 'redo']}, revision: {type: 'string', description: 'Revision from the latest read or edit of this project.'},
+            users_step: {type: 'boolean', description: 'Undo or redo a change of the user too. Ask the user first.'}
+        },
+        required: ['direction', 'revision'],
+        async run({direction, revision, users_step}, bridge) {
+            const now = bridge.assertCurrent(revision);
+            if (!users_step && !bridge.steps[direction].has(now)) {
+                throw new Error(`Nothing was changed: the step to ${direction} was not made by an agent in this tab, so it may be the work of the user. Ask the user, then pass "users_step": true.`);
+            }
             const delta = direction === 'undo' ? -1 : 1;
             let from, to;
             do {
@@ -448,6 +554,7 @@ const agentCommands = (() => {
                 await bridge.settled();
                 // Opening a sheet is a step of its own. Go on to the one that changed the drawing.
             } while (from.plan !== to.plan && drawn(from) === drawn(to));
+            bridge.steps[direction === 'undo' ? 'redo' : 'undo'].add(bridge.revisionOf(bridge.copy()));
             return {direction, sheet: bridge.activeSheet()};
         }
     });
@@ -619,35 +726,36 @@ const agentCommands = (() => {
                 name: text('Name from search_catalog'), x: {type: 'number'}, y: {type: 'number'}, angle: number('Degrees, for free-standing objects.'),
                 width: number('Overrides the catalog size.', {exclusiveMinimum: 0}), height: number('Depth on the plan.', {exclusiveMinimum: 0}),
                 posts: list(text('Socket or switch name'), 'Further sockets or switches in the same frame, left to right.', {maxItems: 5}),
-                props: {type: 'object', description: 'Other native fields, as seen in get_objects.'}
+                props: {type: 'object', description: 'Other native fields, as seen in get_objects, e.g. {"over_floor": {"value": 110}} = mounting height. A whole record makes a copy without its cables; its place and angle come from this call.'}
             }, ['name', 'x', 'y']), 'Objects to place'),
             sheet: text('Sheet to place them on. Defaults to the first sheet of the catalog type.')
         },
         required: ['items'],
         sheet({items, sheet}, bridge) {
             const options = items.map(({name}) => {
-                if (!global_tools[name]) throw new Error(`Unknown object "${name}". Use search_catalog to find names.`);
+                if (!global_tools[name]) throw new Error(`Unknown object "${name}".` + suggest(name, other => kindOf(other) === 'item'));
                 return sheetsOf(global_tools[name]);
             });
             const fits = id => options.every(sheets => sheets.includes(id));
+            const places = () => 'They belong to: ' + [...new Set(items.map(({name}, i) => `${name} – ${options[i].join(', ')}`))].join('; ') + '.';
             if (sheet) {
-                if (!fits(sheet)) throw new Error(`These objects are not available on "${sheet}".`);
+                if (!fits(sheet)) throw new Error(`These objects are not available on "${sheet}". ${places()}`);
                 return sheet;
             }
             if (fits(bridge.activeSheet())) return bridge.activeSheet();
             const common = options[0].find(fits);
-            if (!common) throw new Error('These objects belong to different sheets. Add them in separate calls.');
+            if (!common) throw new Error(`These objects have no sheet in common. Add them in separate calls. ${places()}`);
             return common;
         },
         run({items}) {
-            return {ids: items.map(({posts = [], ...entry}) => {
+            const ids = items.map(({posts = [], ...entry}) => {
                 const id = createItem(entry);
                 if (!posts.length) return id;
                 const item = ITEMS[id];
                 if (item.props.name !== 'socket_group') throw new Error(`"${entry.name}" cannot share a frame.`);
                 if (posts.length + 1 > socketsGroup.max_count) throw new Error(`A frame holds at most ${socketsGroup.max_count} posts.`);
                 for (const name of posts) {
-                    if (!socketsGroup.is_allow(name)) throw new Error(`"${name}" cannot be placed in a frame.`);
+                    if (!socketsGroup.is_allow(name)) throw new Error(`"${name}" cannot be placed in a frame.` + suggest(name, other => socketsGroup.is_allow(other)));
                     item.props.socket_group.push({name, id: LIB.id()});
                     item.props.plan[socketsGroup.types[name].plan] = 1;
                 }
@@ -655,7 +763,9 @@ const agentCommands = (() => {
                 item.removeImages();
                 ITEMS[id] = new Item(item.props);
                 return id;
-            })};
+            });
+            checkHeights(ids.filter((id, i) => items[i].props?.over_floor));
+            return {ids};
         }
     });
 
@@ -672,7 +782,7 @@ const agentCommands = (() => {
         required: ['type', 'path'],
         sheet({type}, bridge) {
             const lining = lineTools().find(tool => tool.name === type)?.lining;
-            if (!lining) throw new Error(`Unknown line type "${type}". Use search_catalog with kind "line".`);
+            if (!lining) throw new Error(`Unknown line type "${type}".` + suggest(type, other => kindOf(other) === 'line'));
             return lining.plan ? rename_plan(lining.plan) || lining.plan : bridge.activeSheet();
         },
         run({type, path}, bridge, notices) {
@@ -704,7 +814,8 @@ const agentCommands = (() => {
 
     define('update_objects', {
         kind: 'edit',
-        description: 'Change fields of existing objects of any collection with a JSON merge patch: given fields replace, null removes. Read the records with get_objects first. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc".',
+        destructive: true,
+        description: 'Change fields of existing objects of any collection with a JSON merge patch: given fields replace, null removes. Read the records with get_objects first. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
         input: {
             collection,
             changes: list(object({id: text('Object ID'), set: {type: 'object', description: 'Merge patch for the native record'}}, ['id', 'set']), 'Changes, applied together')
@@ -715,12 +826,22 @@ const agentCommands = (() => {
             for (const {id, set} of changes) {
                 record(collection, id);
                 if ('id' in set) throw new Error('IDs cannot be changed.');
-                const value = document[collection][id] = merge(document[collection][id], set);
+                const before = document[collection][id];
+                checkFields(collection, set, before);
+                if (collection === 'items') checkItem(set);
+                const value = document[collection][id] = merge(before, set);
+                if (collection === 'items') {
+                    if (set.name && set.name !== before.name && (kindOf(set.name) !== 'item' || [set.name, before.name].includes('socket_group'))) throw new Error(`"${before.name}" cannot become "${set.name}". Delete the object and add another one.`);
+                    const isMoved = value.pc.x !== before.pc.x || value.pc.y !== before.pc.y;
+                    if (isMoved && global_tools[value.name]?.anchor === 'wall') moveAlongWalls(value, before);
+                }
+                if (LINES.includes(collection) && set.type && !storages()[collection][id].getLining().tools.includes(set.type)) throw new Error(`"${set.type}" is not a type of ${collection}.` + suggest(set.type, other => kindOf(other) === 'line'));
                 for (const hole of Object.values(value.holes || {})) if (set.holes?.[hole.id]) placeHole(value, hole);
             }
             bridge.restore(document);
             const lost = changes.filter(({id}) => !storages()[collection][id]).map(({id}) => id);
             if (lost.length) throw new Error(`The editor rejected the new values of ${lost.join(', ')}.`);
+            if (collection === 'items') checkHeights(changes.filter(({set}) => set.over_floor).map(({id}) => id));
         }
     });
 
@@ -1204,6 +1325,8 @@ const agentCommands = (() => {
         required: ['board'],
         run({board, devices = [], order}) {
             if (!devices.length && !order) throw new Error('Give "devices", "order" or both.');
+            const named = devices.map(({key}) => key).filter(Boolean), twice = named.find((key, i) => named.indexOf(key) !== i);
+            if (twice) throw new Error(`Two devices of this call have the key "${twice}", so "from" would be ambiguous. Give each its own.`);
             const keys = new Map();
             const ids = devices.map(({key, ...values}) => {
                 if (!values.id && !values.kind) throw new Error('A new device needs "kind".');

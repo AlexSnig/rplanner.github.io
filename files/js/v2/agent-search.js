@@ -1,0 +1,65 @@
+// Finds catalogue entries and corrects misspelled names for agents. The browser and Node.js both load this file.
+// The catalogue is Russian, but an agent may ask in Ukrainian, in the plural, or write a cable as 3х2,5.
+const agentSearch = (() => {
+    // What people call things that the catalogue calls otherwise: the start of their word → the word of the catalogue.
+    const SYNONYMS = {лент: 'подсветка', стрічк: 'подсветка', распа: 'распред', розпа: 'распред', бойлер: 'водонагреватель'};
+
+    // "3 x 2.5", "3х2,5" with a Cyrillic letter and "3×2,5" are the same cable.
+    const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
+    const wordsOf = text => plain(text).split(/[^\p{L}\p{N}.'’]+/u).map(word => word.replace(/^\.+|\.+$/g, '')).filter(Boolean);
+    const stemOf = word => {
+        const stem = /\d/.test(word) ? word : word.replace(/[аеиоуыэюяйьіїє]+$/, '');
+        return stem.length > 2 ? stem : word;
+    };
+
+    // 4 = the word itself, 3 = its beginning, 2 = another form of it, 1 = somewhere inside a word.
+    function likeness(asked, word) {
+        if (asked === word) return 4;
+        const stem = stemOf(asked);
+        if (word.startsWith(stem)) return 3;
+        if (/\d/.test(asked + word)) return 0;
+        let same = 0;
+        while (same < asked.length && asked[same] === word[same]) same++;
+        if (same > 3 && Math.max(asked.length, word.length) - same < 4) return 2;
+        return stem.length > 2 && word.includes(stem) ? 1 : 0;
+    }
+
+    // entries = [{name, titles}]. Returns them best first; "partial" = nothing fits every word of the query.
+    function find(entries, query) {
+        const asked = wordsOf(query);
+        if (!asked.length) return {found: entries, partial: false};
+        const variants = asked.map(word => [word, ...Object.keys(SYNONYMS).filter(start => word.startsWith(start)).map(start => SYNONYMS[start])]);
+        const rows = entries.map(entry => {
+            const words = [entry.name, ...entry.titles].flatMap(wordsOf);
+            return {entry, marks: variants.map(forms => Math.max(0, ...forms.flatMap(form => words.map(word => likeness(form, word)))))};
+        });
+        // "бра" is a lamp, not a part of "мембрана": letters inside a word count only when no word begins so.
+        variants.forEach((forms, i) => {
+            if (rows.some(({marks}) => marks[i] > 2)) for (const {marks} of rows) if (marks[i] === 1) marks[i] = 0;
+        });
+        const all = rows.filter(({marks}) => marks.every(Boolean)), some = all.length ? all : rows.filter(({marks}) => marks.some(Boolean));
+        const total = ({entry, marks}) => marks.reduce((sum, mark) => sum + mark, plain(entry.name) === plain(query).trim() ? 4 : 0);
+        return {found: some.map(row => [total(row), row.entry]).sort(([a], [b]) => b - a).map(([, entry]) => entry), partial: !all.length && some.length > 0};
+    }
+
+    // The name that was probably meant, if it differs by a letter or two.
+    function closest(name, names) {
+        const distance = (a, b) => {
+            let row = Array.from({length: b.length + 1}, (_, i) => i), above;
+            for (let i = 1; i <= a.length; i++) {
+                const next = [i];
+                for (let j = 1; j <= b.length; j++) {
+                    next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] !== b[j - 1]));
+                    if (above && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) next[j] = Math.min(next[j], above[j - 2] + 1); // two letters swapped
+                }
+                [above, row] = [row, next];
+            }
+            return row[b.length];
+        };
+        const [best] = [...names].map(other => [distance(name.toLowerCase(), other.toLowerCase()), other]).sort(([a], [b]) => a - b);
+        return best && best[0] <= Math.min(2, name.length / 3) ? best[1] : undefined;
+    }
+
+    return {find, closest};
+})();
+if (typeof module !== 'undefined') module.exports = agentSearch;

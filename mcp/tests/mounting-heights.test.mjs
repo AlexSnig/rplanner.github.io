@@ -44,7 +44,7 @@ test('a new wall junction box hangs 30 cm below the ceiling and moves with it un
   await ceiling(250);
   assert.equal((await placeOf(box)).value, 220);
   await call('history', { direction: 'undo' });
-  await call('history', { direction: 'undo' });
+  await call('history', { direction: 'undo', users_step: true }); // typed in the window
   assert.equal((await placeOf(box)).value, 240);
 
   await call('show_sheet', { sheet: 'cables' });

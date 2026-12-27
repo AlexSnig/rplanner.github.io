@@ -16,7 +16,7 @@ function modules() {
 // a point a little beyond the end of a side. mcp/tests/norms.test.mjs compares both on random points.
 export function isPointOverPolygon(point, polygon, edge = 1) {
   const isSame = (p, q) => Math.abs(p.x - q.x) <= 0.5 && Math.abs(p.y - q.y) <= 0.5;
-  const distance = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  const distance = (p, q) => Number(Math.hypot(p.x - q.x, p.y - q.y).toFixed(4)); // the core rounds it too
   const isNear = (a, b) => {
     const [dx, dy] = [b.x - a.x, b.y - a.y], along = ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy);
     const foot = { x: a.x + along * dx, y: a.y + along * dy };

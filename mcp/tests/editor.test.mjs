@@ -99,11 +99,15 @@ test('edits, deletes and annotates', async () => {
   assert.equal(deleted.cables.length, 1, 'its light group goes too');
 });
 
-test('rounding errors of the core do not make a revision stale', async () => {
+test('what the core rewrites by itself does not make a revision stale', async () => {
   const [exact, noise, edited] = await page.evaluate(() => [402.3371, 402.33710000005805, 402.3381]
     .map(y => agentBridge.revisionOf({ borders_init: [{ y }] })));
   assert.equal(noise, exact);
   assert.notEqual(edited, exact);
+  const [first, reread, moved] = await page.evaluate(() => [[{ a: 1, b: 2 }, true], [{ b: 2, a: 1 }, 1], [{ a: 2, b: 1 }, true]]
+    .map(([neighbors, display]) => agentBridge.revisionOf({ walls: { w: { neighbors } }, items: { i: { dimensions: { display } } } })));
+  assert.equal(reread, first, 'the core lists neighbours in another order and writes flags as numbers after reading a plan');
+  assert.notEqual(moved, first);
 });
 
 test('undo and redo step over sheet changes', async () => {

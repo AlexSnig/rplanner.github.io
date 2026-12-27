@@ -59,7 +59,7 @@ export async function startEditor() {
 
       // Passes the latest revision along, as the instructions tell agents to.
       async call(name, args = {}) {
-        const needsRevision = name === 'import_plan' || commands.get(name)?.kind === 'edit';
+        const needsRevision = name === 'import_plan' || commands.get(name)?.inputSchema.required.includes('revision');
         const result = await editor.raw(name, needsRevision ? { revision: editor.revision, ...args } : args);
         editor.revision = result.revision ?? editor.revision;
         return result;
