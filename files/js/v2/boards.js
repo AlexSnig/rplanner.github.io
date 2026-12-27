@@ -474,6 +474,8 @@ const boards = (() => {
 
     // What this module needs to know about the drawing.
     function wiring() {
+        // When a height changes, the core counts again only the cables of the open sheet.
+        for (const cable of Object.values(CABLES_SOCKET)) cable.updateCablesLength();
         return {
             boxes: new Set(Object.keys(ITEMS).filter(id => BOXES.includes(ITEMS[id].props?.name))),
             cables: Object.values(CABLES_SOCKET).map(cable => [cable, [...reached(cable)]]).map(([cable, places]) => ({

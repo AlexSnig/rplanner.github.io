@@ -46,6 +46,7 @@
 	<script src="/files/js/v2/legacy-plan.js"></script>
 	<script src="/files/js/v2/local-project.js"></script>
 	<script src="/files/js/v2/lighting-controls.js"></script>
+	<script src="/files/js/v2/mounting-heights.js"></script>
 	<script src="/files/js/v2/wiring-layers.js"></script>
 	<script src="/files/js/v2/print-language.js"></script>
 	<script src="/files/js/v2/plan-print.js"></script>
@@ -2321,6 +2322,7 @@
             <div>На плане <strong><span id="wiring_total_length">0,00</span> м</strong></div>
             <div title="По расчёту v2 с учётом подъёмов и опусков">С подъёмами и опусками <strong><span id="wiring_full_length">0,00</span> м</strong></div>
             <div title="На отходы и остатки бухты. Хранится в проекте"><label>С запасом <input id="wiring_reserve" type="number" min="0" max="100" value="0"> %</label> <strong><span id="wiring_reserve_length">0,00</span> м</strong></div>
+            <div id="wiring_warm_floor" title="Соединительный провод с листа «Теплые полы» с подъёмом к терморегулятору. В общую длину не входит" hidden>К терморегуляторам <strong><span id="wiring_warm_floor_length">0,00</span> м</strong></div>
             <div id="wiring_layers">
                 <label><input id="wiring_lights" type="checkbox" checked> Освещение</label>
                 <label><input id="wiring_sockets" type="checkbox" checked> Розетки</label>
@@ -3327,6 +3329,13 @@
 								Высота от пола:
 								<div class="contextmenu_item_input">
 									<input class="numeric" id="cm-furniture--floor-height" type="text" maxlength="5" value="" />
+									<span>ОК</span><em class="project-units">см</em>
+								</div>
+							</div>
+							<div class="contextmenu_item input" id="cm-furniture--ceiling-height--wrap">
+								Высота от потолка:
+								<div class="contextmenu_item_input">
+									<input class="numeric" id="cm-furniture--ceiling-height" type="text" maxlength="5" value="" />
 									<span>ОК</span><em class="project-units">см</em>
 								</div>
 							</div>

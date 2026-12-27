@@ -359,7 +359,7 @@ const agentCommands = (() => {
 
     define('get_quantities', {
         kind: 'read',
-        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls). For cables length_with_lifting_m is the calculated length and length_with_reserve_m adds the reserve of the project.',
+        description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls). For power cables, and for warm floor cables up to the thermostat, length_with_lifting_m is the calculated length and length_with_reserve_m adds the reserve of the project.',
         run() {
             manager_lining.project_update_length();
             const items = {};
@@ -375,11 +375,12 @@ const agentCommands = (() => {
                     const row = lines[name + ':' + line.type] ||= {collection: name, type: line.type, title: line.getLining().tools_names?.[line.type] || toolTitle(line.type), count: 0, length_on_plan_m: 0};
                     row.count++;
                     row.length_on_plan_m = round(row.length_on_plan_m + line.length);
-                    if (name === 'cables_socket') row.length_with_lifting_m = round((row.length_with_lifting_m || 0) + line.length_cables + line.length_lifting);
+                    const full = name === 'cables_socket' ? line.length_cables + line.length_lifting : name === 'cables_warm_floor' && mountingHeights.warmFloorLength(line).full;
+                    if (full !== false) row.length_with_lifting_m = round((row.length_with_lifting_m || 0) + full);
                 }
             }
             for (const row of Object.values(lines)) {
-                if (row.collection === 'cables_socket') row.length_with_reserve_m = round(wiringLayers.withReserve(row.length_with_lifting_m));
+                if (row.length_with_lifting_m !== undefined) row.length_with_reserve_m = round(wiringLayers.withReserve(row.length_with_lifting_m));
             }
             const {sockets, switches, frames} = window.getEquipmentSummary();
             const finishes = Object.values(ROOMS2).map(room => ({room: room.id, name: roomName(room), ...finishesOf(room)})).filter(room => Object.keys(room).length > 2);
@@ -547,7 +548,7 @@ const agentCommands = (() => {
 
     define('add_opening', {
         kind: 'edit',
-        description: 'Put a door, doorway, window, balcony block or ventilation hole into a wall.',
+        description: 'Put a door, doorway, window, balcony block or ventilation hole into a wall. An opening higher than the ceiling is cut to it.',
         input: {
             wall: text('Wall ID'), type: {enum: Object.keys(OPENINGS)},
             distance: number('Distance from p1 of the wall to the centre of the opening.', {minimum: 0}),
@@ -564,6 +565,7 @@ const agentCommands = (() => {
             const overlap = Object.values(wall.holes || {}).find(other => Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2);
             if (overlap) throw new Error(`The opening overlaps "${overlap.id}".`);
             placeHole(wall, hole);
+            mountingHeights.fitOpenings({holes: [hole]});
             (document.walls[wallId].holes ||= {})[hole.id] = hole;
             bridge.restore(document);
             if (!WALLS[wallId].holes[hole.id]) throw new Error('The editor rejected this opening.');
@@ -775,7 +777,7 @@ const agentCommands = (() => {
         for (const [sheet, {list, field}] of Object.entries(REGIONS)) {
             if (!field) continue;
             const regions = (room[list] || []).filter(region => region.exist);
-            if (regions.length) found[sheet] = regions.map(region => ({at: position(get_point_in_polygon(region.polygon, {w: 10, h: 10})), type: region[field] || (region.finish ? 'cap_finish' : undefined), area_m2: LIB.polygonArea(region.polygon), width: region.width || undefined, height: region.height || region.level || undefined}));
+            if (regions.length) found[sheet] = regions.map(region => ({at: position(get_point_in_polygon(region.polygon, {w: 10, h: 10})), type: region[field] || (region.finish ? 'cap_finish' : undefined), area_m2: LIB.polygonArea(region.polygon), width: region.width || undefined, height: (sheet === 'ceiling' ? region.level : region.height) || undefined}));
         }
         for (const lining of manager_lining.get_all_decor_lining()) {
             const faces = (room[lining.name_object_decor] || []).flatMap(face => face.exist ? Object.values(face.parts || {}) : []);
@@ -1056,11 +1058,14 @@ const agentCommands = (() => {
 
     define('set_ceiling_height', {
         kind: 'edit',
-        description: 'Set the ceiling height of the whole plan.',
+        description: 'Set the ceiling height of the whole plan, from the slab to the ceiling. Devices with over_floor.from_ceiling, such as wall junction boxes, move with the ceiling, others keep their height from the floor. "above_ceiling" lists devices that are higher than the ceiling now.',
         input: {height: number('Centimetres', {minimum: 50, maximum: 999})},
         required: ['height'],
         run({height}) {
             project.setHeigth(height);
+            mountingHeights.follow();
+            const above = mountingHeights.aboveCeiling().map(({props}) => ({id: props.id, name: props.name, title: toolTitle(props.name), over_floor: mountingHeights.heightOf({props})}));
+            return above.length ? {above_ceiling: above} : {};
         }
     });
 
@@ -1261,6 +1266,7 @@ const agentCommands = (() => {
         committed: () => project.save(false, true, '', {parent_id: 1, visual_data: ''}),
         run({document: file}, bridge) {
             const plan = upgradePlannerPlan(file.plan ?? file);
+            plan.total_height = Number(plan.total_height) || 270; // as in a new plan, not the height of the plan before
             bridge.restore(plan);
             const lost = collections.filter(name => name !== 'rooms2').flatMap(name => Object.keys(plan[name] || {})
                 .filter(id => !storages()[name][plan[name][id].id ?? id]).map(id => name + '/' + id));

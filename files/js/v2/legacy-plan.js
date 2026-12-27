@@ -133,11 +133,12 @@ function upgradePlannerPlan(input) {
         }
         return {...graph, matrix, vertexes};
     }
-    const result = {v: 3, walls, items, total_height: source.total_height,
+    const result = {v: 3, walls, items, total_height: Number(source.total_height) || 270, // 270 is the height of a new plan
         rooms2: index(source.rooms2, r => ({...r, plan: sheet(r.plan)})),
         pillars: index(source.pillars, points), rulers: index(source.rulers, points),
         comments: index(source.comments, c => ({...points(c), p: c.s})), final: true};
-    for (const key of ['cables', 'cables_socket', 'led_strips', 'line_strips', 'stripes_light', 'pipes']) {
+    for (const key of ['cables', 'cables_socket', 'cables_warm_floor', 'cables_conditioner', 'led_strips', 'line_strips', 'stripes_light',
+        'pipes', 'pipes_conditioner', 'pipes_heat']) {
         result[key] = index(source[key], graph);
     }
     return convertCeilings(result);

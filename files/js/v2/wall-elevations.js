@@ -9,7 +9,7 @@ const wallElevations = (() => {
     const NUMBERS = 21; // the numbers start under both lines of dimensions that the core draws below a wall
     const LEVEL = 24; // from one row of numbers to the next one, where they do not fit in one
 
-    const heightOf = ({props}) => parseFloat(props.over_floor?.value) || 0;
+    const {heightOf} = mountingHeights;
 
     // Boards, wall lamps, door phones, fans. "front" leaves out what hangs on the walls beside this one, the offset what hangs opposite.
     const hangsHere = ({name, path, offset}, {props}) => global_tools[name]?.anchor === 'wall' && path === 'front' && offset < 30 && SHEETS.some(sheet => props.plan?.[sheet]);
@@ -111,5 +111,8 @@ const wallElevations = (() => {
         });
     }
 
-    return {survey, draw, visible};
+    // The core prints the walls of a room only when it sees something on them itself.
+    const hasDevices = (wall, room) => devices(wall, room).length > 0;
+
+    return {survey, draw, visible, hasDevices};
 })();
