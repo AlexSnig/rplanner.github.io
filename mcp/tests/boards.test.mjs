@@ -180,6 +180,7 @@ test('the window edits the board and keeps its keys to itself', async () => {
 
   // Devices that would close a loop are not offered as a source.
   await field('device:' + group).click();
+  await page.locator(`[data-key="device:${group}"][aria-expanded="true"]`).waitFor(); // the window draws itself anew after the click
   const sources = await field('from').locator('option').evaluateAll(options => options.map(({ value }) => value));
   assert.deepEqual(sources, ['', board.devices[0].id]);
 

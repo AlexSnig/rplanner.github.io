@@ -31,6 +31,7 @@ const added = async type => {
 const enter = async (selector, value) => {
   await page.evaluate(([selector, value]) => $(selector).val(value).trigger($.Event('keyup', { keyCode: 13 })), [selector, value]);
   await page.waitForTimeout(600);
+  await saved(page); // the core works out the rooms on the way, about a second after the change
   await call('get_overview'); // the revision after a change by the user
 };
 const heightNow = () => page.evaluate(() => params.total_height);
