@@ -4,8 +4,9 @@ const agentBridge = (() => {
     // Counters and logs that move while the drawing itself stays the same.
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
-    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge.
-    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info'];
+    // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge,
+    // and points of a device that follow from its place, which the core rounds to 0.001 cm one way or the other.
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'center3d', 'icon_center', 'wall_line'];
     // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
     const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
     // So does drawing the elevations of a room with its signs: {disable: 0} for every wall.
@@ -15,8 +16,10 @@ const agentBridge = (() => {
         key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
     let rolledBack = null;
-    // Revisions that agents left behind in this tab: what they may undo, and what they undid and may redo.
-    const steps = {undo: new Set(), redo: new Set()};
+    // Steps of the native history that agents made: the number of a step → what the core stored for it. The user may undo
+    // a step and make another one with the same number, so the number alone does not tell whose it is.
+    const steps = new Map();
+    const isAgentStep = number => steps.has(number) && steps.get(number) === storage[number];
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
 
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -163,7 +166,6 @@ const agentBridge = (() => {
         if (revision !== current && !(rolledBack?.now === current && rolledBack.was === revision)) {
             throw new Error('The project has changed since this revision. Read it again and repeat the edit on the current state.');
         }
-        return current;
     }
 
     // One command is one undo step. Anything that goes wrong restores the previous drawing.
@@ -171,7 +173,7 @@ const agentBridge = (() => {
         assertIdle();
         const sheet = activeSheet();
         const initial = copy();
-        const current = assertCurrent(args.revision, initial);
+        assertCurrent(args.revision, initial);
         tool_deactivate();
         if (command.sheet) await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet);
         const before = copy(), known = new Set(graphics());
@@ -191,16 +193,14 @@ const agentBridge = (() => {
             window.no_local_save = false;
             if (activeSheet() !== sheet) await showSheet(sheet);
             rolledBack = {was: args.revision, now: revisionOf(copy())};
-            for (const known of Object.values(steps)) if (known.has(current)) known.add(rolledBack.now);
             throw error;
         }
         tool_deactivate();
         window.no_local_save = false;
         project.localSave();
+        steps.set(copy_counter, storage[copy_counter]);
         command.committed?.();
-        const revision = revisionOf(copy());
-        if (revision !== current) steps.undo.add(revision);
-        const reply = {revision, sheet: activeSheet(), ...difference(before, after), ...outcome.result};
+        const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
         if (outcome.notices.length) reply.notices = [...new Set(outcome.notices)];
         return reply;
     }
@@ -269,5 +269,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, assertCurrent, steps, restore, showSheet, activeSheet, settled};
+    return {copy, revisionOf, assertCurrent, isAgentStep, restore, showSheet, activeSheet, settled};
 })();

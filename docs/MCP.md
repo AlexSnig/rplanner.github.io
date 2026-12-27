@@ -28,7 +28,7 @@
 
 1. [mcp/server.mjs](../mcp/server.mjs) приймає виклик через stdio, перевіряє аргументи й читає спільний реєстр команд. [mcp/plans.mjs](../mcp/plans.mjs) відповідає за файли `.plan`.
 2. [tools/server.mjs](../tools/server.mjs) передає запит у [tools/agent-relay.mjs](../tools/agent-relay.mjs). Збережіть розмежування доступу. `/agent/call` і `/agent/tabs` відхиляють браузерні запити. Для `/agent/events` і `/agent/result` потрібен `Sec-Fetch-Site: same-origin`.
-3. [agent-bridge.js](../files/js/v2/agent-bridge.js) у вкладці виконує команду з [agent-commands.js](../files/js/v2/agent-commands.js). Для правки міст перевіряє `revision`, створює один крок скасування і зберігає зміни. Якщо виконання команди завершується помилкою, міст відновлює креслення. Він також пам’ятає, які ревізії залишили агенти: `history` скасовує лише їхні кроки, а крок користувача — тільки з `users_step`.
+3. [agent-bridge.js](../files/js/v2/agent-bridge.js) у вкладці виконує команду з [agent-commands.js](../files/js/v2/agent-commands.js). Для правки міст перевіряє `revision`, створює один крок скасування і зберігає зміни. Якщо виконання команди завершується помилкою, міст відновлює креслення. Він також пам’ятає, які кроки історії зробили агенти: `history` скасовує лише їхні кроки, а крок користувача — тільки з `users_step`.
 
 ## Як додати дію редактора
 

@@ -163,6 +163,7 @@ const agentCommands = (() => {
 
     // A height set by an agent must not end up above the ceiling: the cable would be counted up to it.
     function checkHeights(ids) {
+        if (!ids.length) return;
         mountingHeights.follow();
         const high = mountingHeights.aboveCeiling().find(({props}) => ids.includes(props.id));
         if (high) throw new Error(`"${high.props.id}" (${toolTitle(high.props.name)}) would be above the ceiling: ${mountingHeights.heightOf(high)} cm from the floor, and the room is ${params.total_height} cm high from slab to ceiling. Heights are in centimetres.`);
@@ -539,22 +540,24 @@ const agentCommands = (() => {
         },
         required: ['direction', 'revision'],
         async run({direction, revision, users_step}, bridge) {
-            const now = bridge.assertCurrent(revision);
-            if (!users_step && !bridge.steps[direction].has(now)) {
+            bridge.assertCurrent(revision);
+            // Opening a sheet is a step of its own. Find the one that changed the drawing before anything moves.
+            const delta = direction === 'undo' ? -1 : 1, stateOf = number => JSON.parse(storage[number] || '{}');
+            let target = copy_counter, from, to = stateOf(target);
+            do {
+                target += delta;
+                [from, to] = [to, stateOf(target)];
+                if (!to.walls || target > copy_counter_max_value) throw new Error(`Nothing to ${direction}.`);
+            } while (from.plan !== to.plan && drawn(from) === drawn(to));
+            if (!users_step && !bridge.isAgentStep(direction === 'undo' ? target + 1 : target)) {
                 throw new Error(`Nothing was changed: the step to ${direction} was not made by an agent in this tab, so it may be the work of the user. Ask the user, then pass "users_step": true.`);
             }
-            const delta = direction === 'undo' ? -1 : 1;
-            let from, to;
-            do {
-                from = JSON.parse(storage[copy_counter] || '{}');
-                to = JSON.parse(storage[copy_counter + delta] || '{}');
+            while (copy_counter !== target) {
                 const button = document.querySelector('.footer_bar_tool.' + direction + '.available');
-                if (!button || !to.walls) throw new Error(`Nothing to ${direction}.`);
+                if (!button) throw new Error(`Nothing to ${direction}.`);
                 button.click();
                 await bridge.settled();
-                // Opening a sheet is a step of its own. Go on to the one that changed the drawing.
-            } while (from.plan !== to.plan && drawn(from) === drawn(to));
-            bridge.steps[direction === 'undo' ? 'redo' : 'undo'].add(bridge.revisionOf(bridge.copy()));
+            }
             return {direction, sheet: bridge.activeSheet()};
         }
     });
@@ -831,6 +834,8 @@ const agentCommands = (() => {
                 if (collection === 'items') checkItem(set);
                 const value = document[collection][id] = merge(before, set);
                 if (collection === 'items') {
+                    // Furniture whose saved centre is not where it stands is "repaired" by the core: it slides off by the difference.
+                    delete value.center3d;
                     if (set.name && set.name !== before.name && (kindOf(set.name) !== 'item' || [set.name, before.name].includes('socket_group'))) throw new Error(`"${before.name}" cannot become "${set.name}". Delete the object and add another one.`);
                     const isMoved = value.pc.x !== before.pc.x || value.pc.y !== before.pc.y;
                     if (isMoved && global_tools[value.name]?.anchor === 'wall') moveAlongWalls(value, before);

@@ -64,10 +64,10 @@ test('a height is an object with centimetres below the ceiling', async () => {
   const { notices, above_ceiling } = await call('set_ceiling_height', { height: 90 });
   assert(above_ceiling.some(({ id }) => id === socket) && /Выше потолка/.test(notices));
   await set(socket, { pc: at(330, 212) });
-  const added = await call('add_items', { items: [{ name: 'electric_shield', ...at(215, 600) }] });
-  assert.match(String(added.notices), /Выше потолка/);
-  await call('delete_objects', { collection: 'items', ids: added.ids });
   await call('set_ceiling_height', { height: 270 });
+  const { self_height } = await record(shield);
+  assert.match(String((await set(shield, { self_height: 260 })).notices), /Выше потолка/, 'a taller board ends above the ceiling');
+  await set(shield, { self_height });
 });
 
 test('fields that the editor does not know are refused', async () => {
@@ -75,6 +75,8 @@ test('fields that the editor does not know are refused', async () => {
   await refused(() => set(socket, { mounting_height: 90 }), /no field "mounting_height".*over_floor/);
   await refused(() => place('socket', 600, 215, { props: { heigth: 1 } }), /no field "heigth"/);
   await refused(() => set(walls[0], { thickness: 20 }, 'walls'), /no field "thickness"/);
+  await refused(() => set(walls[0], { p1: 300 }, 'walls'), /"p1" is an object, not a plain value\. Now it is {"x"/);
+  await refused(() => set(walls[0], { p1: { x: [300] } }, 'walls'), /"p1\.x" is a plain value, not a list/);
   await refused(() => set(socket, { name: 'no_such_thing' }), /cannot become/);
   await refused(() => set(socket, { socket_group: [{ id: 'a', name: 'no_such_thing' }] }), /cannot be placed in a frame/);
   const [cable] = (await call('list_objects', { collection: 'cables_socket' })).objects;
@@ -112,6 +114,17 @@ test('a device on a wall stays on a wall when it is moved', async () => {
   assert(Math.abs((before.pc.x - 205) - (695 - after.pc.x)) < 0.01, `${before.pc.x} ${after.pc.x}`);
 });
 
+test('furniture goes where it is told', async () => {
+  const placed = { sofa: at(450, 450), steel_bath: at(450, 400), porch: at(400, 215), negatoscope: at(600, 215) };
+  for (const [name, { x, y }] of Object.entries(placed)) {
+    const id = await place(name, x, y), { pc } = await record(id);
+    await set(id, { pc: { x: pc.x + 20 } });
+    await set(id, { angle: (await record(id)).angle, width: 60 });
+    assert.deepEqual((await record(id)).pc, { x: pc.x + 20, y: pc.y }, name);
+    await call('delete_objects', { collection: 'items', ids: [id] });
+  }
+});
+
 test('an agent undoes its own steps, not those of the user', async () => {
   const names = async () => (await call('get_overview')).rooms[0].name, undo = more => call('history', { direction: 'undo', ...more }), redo = more => call('history', { direction: 'redo', ...more });
   await call('set_room', { room, name: 'Агент' });
@@ -127,8 +140,36 @@ test('an agent undoes its own steps, not those of the user', async () => {
   assert.equal(await names(), 'Власник');
   await undo({ users_step: true });
   assert.equal(await names(), 'Агент');
+  await assert.rejects(redo(), /Nothing was changed.*Ask the user/);
+  // The user makes another step and takes it back by hand. The plan is as the agent left it, but the last step is not the agent's.
+  for (const name of ['Власник', 'Агент']) await page.evaluate(name => { Object.values(ROOMS2)[0].zones[0].name = name; project.localSave(); }, name);
+  await call('get_overview');
+  await assert.rejects(undo(), /Nothing was changed.*Ask the user/);
+  for (let i = 0; i < 2; i++) await undo({ users_step: true });
   await undo();
   assert.equal(await names(), 'Кухня');
+  // A new step of the user takes the number of the step that the agent has just undone.
+  await page.evaluate(() => { Object.values(ROOMS2)[0].zones[0].name = 'Власник'; project.localSave(); });
+  await call('get_overview');
+  await assert.rejects(undo(), /Nothing was changed.*Ask the user/);
+  await undo({ users_step: true });
+  assert.equal(await names(), 'Кухня');
+});
+
+test('a device follows a wall at an angle and keeps its depth', async () => {
+  const corners = [at(1000, 200), at(1400, 200), at(1000, 600)];
+  await call('add_walls', { walls: corners.map((p1, i) => ({ p1, p2: corners[(i + 1) % 3] })) });
+  const distance = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  for (const name of ['socket', 'electric_box_wall']) {
+    const id = await place(name, 1185, 385), before = await record(id);
+    await set(id, { pc: at(1245, 335) });
+    const after = await record(id);
+    assert.equal(after.angle, before.angle);
+    assert(Math.abs(distance(after.pc, after.projection) - distance(before.pc, before.projection)) < 0.01, name);
+    // Both places are on one line at 45 degrees, and the device is about where it was sent.
+    assert(Math.abs(after.pc.x + after.pc.y - before.pc.x - before.pc.y) < 0.01 && distance(after.pc, at(1245, 335)) < 25, JSON.stringify([before.pc, after.pc]));
+    assert.equal(after.id_room, before.id_room);
+  }
 });
 
 test('elevations carry the names of the rooms', async () => {
@@ -180,11 +221,12 @@ test('the catalogue is searched in both languages and page by page', async () =>
   }
   assert(all.length > 20 && new Set(all).size === all.length);
   const { next_offset, total } = await call('list_objects', { collection: 'walls', limit: 3 });
-  assert.deepEqual([next_offset, total], [3, 4]);
+  assert.deepEqual([next_offset, total], [3, 7]);
 });
 
 test('reading the plan again leaves its revision as it was', async () => {
   await place('socket', 640, 215); // a new device has flags that the core rewrites when it reads the plan
+  await place('socket', 1150, 420); // and points at an angle that it rounds again
   const was = await revision();
   await saved(page);
   await page.reload();

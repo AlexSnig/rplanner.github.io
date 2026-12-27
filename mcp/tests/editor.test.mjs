@@ -54,7 +54,7 @@ test('places items, snaps them to walls and rolls back bad ones', async () => {
   const count = objects.length;
   await assert.rejects(call('add_items', { items: [{ name: 'socket', ...at(300, 225) }, { name: 'socket', ...at(400, 350) }] }), /No room wall/);
   assert.equal((await call('list_objects', { collection: 'items' })).total, count);
-  await assert.rejects(call('update_objects', { collection: 'items', changes: [{ id: lamps[0], set: { pc: null } }] }), /rejected|failed/);
+  await assert.rejects(call('update_objects', { collection: 'items', changes: [{ id: lamps[0], set: { plan: null } }] }), /rejected|failed/);
   assert.equal((await call('list_objects', { collection: 'items' })).total, count);
 });
 
