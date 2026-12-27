@@ -1,0 +1,84 @@
+// Heights of devices and the height of the room. The plan keeps the height of a device from the finished floor, and
+// params.total_height from the slab to the ceiling: the core draws a screed inside the room, so the elevations do too.
+const mountingHeights = (() => {
+    const BOX_BELOW_CEILING = 30; // cm, the owner's choice of 27.12.2026
+    let above = new Set(); // devices higher than the ceiling that the user knows about
+
+    // The core copies this to every new box. A box that is on a plan already keeps its height.
+    global_tools.electric_box_wall.over_floor.from_ceiling = {distance: BOX_BELOW_CEILING};
+
+    const heightOf = ({props}) => parseFloat(props.over_floor?.value) || 0;
+    const screedUnder = ({props}) => Math.max(0, ...(ROOMS2[props.id_room]?.caps || []).map(({exist, height}) => exist && Number(height) || 0));
+    // From the finished floor under a device to the ceiling.
+    const clearHeight = item => Number(params.total_height) - screedUnder(item);
+
+    // Centimetres of one vertical run: from the cable under the ceiling down to the device, or from the cable on the slab, under the
+    // screed, up to it. A device above the ceiling is a mistake on the plan and must not make the cable shorter.
+    const rise = (item, alongCeiling) => alongCeiling ? Math.max(clearHeight(item) - heightOf(item), 0) : heightOf(item) + screedUnder(item);
+
+    // over_floor.from_ceiling = {distance, height}: the device hangs at a distance from the ceiling and moves with it. "height" is the height
+    // it got from that. When the height is another one now, somebody has set it by hand, and then it stays where it is.
+    // Runs before every save, so it does not matter what has changed: the ceiling, the screed or the room of the device.
+    function follow() {
+        for (const item of Object.values(ITEMS)) {
+            const place = item.props?.over_floor, mark = place?.from_ceiling;
+            if (!mark) continue;
+            if (mark.height !== undefined && mark.height !== Number(place.value)) {
+                delete place.from_ceiling;
+                continue;
+            }
+            const height = Math.max(Math.round((clearHeight(item) - mark.distance) * 10) / 10, 0);
+            if (height === mark.height) continue;
+            place.value = mark.height = height;
+            item.drawLegendOverFloor();
+            item.paint();
+        }
+        warn();
+        if ($('#cm-furniture').is(':visible') && selected.item?.props) fillMenu(selected.item);
+    }
+
+    // The core cuts plain windows and doors when the ceiling comes down, but leaves french windows, high sills and the threshold of a balcony door above it.
+    function fitOpenings({holes}) {
+        for (const hole of Object.values(holes || {})) {
+            const sill = Number(hole.floor_height) || 0, limit = params.total_height - sill;
+            if (hole.type === 'windoor') {
+                hole.door_height = Math.min(hole.door_height, limit);
+                hole.window_height = Math.min(hole.window_height, hole.door_height);
+            } else if (hole.type !== 'ventHole' && hole.height > limit) {
+                hole.height = Math.min(hole.height, Math.max(limit, 30)); // 30 cm is the lowest window of the core
+                if (sill) hole.floor_height = Math.max(params.total_height - hole.height, 0);
+            }
+        }
+    }
+
+    const aboveCeiling = () => Object.values(ITEMS).filter(item => item.props?.over_floor && heightOf(item) > clearHeight(item));
+
+    // Says it once for each device.
+    function warn() {
+        const found = aboveCeiling(), fresh = found.filter(({props}) => !above.has(props.id));
+        above = new Set(found.map(({props}) => props.id));
+        if (!fresh.length || !window.project_loaded) return;
+        const titles = [...new Set(fresh.map(({props}) => global_tools[props.name]?.title || props.name))];
+        warning.show('yellow', `Выше потолка: ${titles.slice(0, 4).join(', ')}${titles.length > 4 ? '…' : ''}. Проверьте высоту этих элементов.`, 8000);
+    }
+
+    // ---- "Высота от потолка" in the menu of a device ----
+
+    const isShown = ({props}) => global_tools[props.name]?.anchor === 'wall' && Boolean(props.over_floor);
+
+    // The core calls this when it opens the menu.
+    function fillMenu(item) {
+        $('#cm-furniture--ceiling-height--wrap').toggle(isShown(item));
+        $('#cm-furniture--floor-height').attr('placeholder', LIB.lengthForContextmenu(heightOf(item)));
+        $('#cm-furniture--ceiling-height').val('').attr('placeholder', LIB.lengthForContextmenu(Math.max(clearHeight(item) - heightOf(item), 0)));
+    }
+
+    $(() => $('#cm-furniture--ceiling-height').on('change', function() {
+        const item = ITEMS[$(this).closest('.contextmenu').attr('data-item_id')] || selected.item, typed = LIB.inputValue(this.value);
+        if (!item || !this.value.trim() || !(typed >= 0)) return;
+        item.props.over_floor.from_ceiling = {distance: Math.min(LIB.lengthInSystemUnits(typed), clearHeight(item))};
+        project.localSave();
+    }));
+
+    return {follow, rise, heightOf, clearHeight, aboveCeiling, fillMenu, fitOpenings};
+})();

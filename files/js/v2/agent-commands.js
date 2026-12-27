@@ -1056,11 +1056,14 @@ const agentCommands = (() => {
 
     define('set_ceiling_height', {
         kind: 'edit',
-        description: 'Set the ceiling height of the whole plan.',
+        description: 'Set the ceiling height of the whole plan, from the slab to the ceiling. Devices with over_floor.from_ceiling, such as wall junction boxes, move with the ceiling, others keep their height from the floor. "above_ceiling" lists devices that are higher than the ceiling now.',
         input: {height: number('Centimetres', {minimum: 50, maximum: 999})},
         required: ['height'],
         run({height}) {
             project.setHeigth(height);
+            mountingHeights.follow();
+            const above = mountingHeights.aboveCeiling().map(({props}) => ({id: props.id, name: props.name, title: toolTitle(props.name), over_floor: mountingHeights.heightOf({props})}));
+            return above.length ? {above_ceiling: above} : {};
         }
     });
 

@@ -14,7 +14,6 @@ const placed = {
   east: await add('socket', 885, 300), south: await add('socket', 500, 690), west: await add('electric_shield', 215, 500),
   north: await add('light_switch', 300, 215), lamp: await add('bra', 600, 215), box: await add('electric_box_wall', 885, 640),
 };
-await call('update_objects', { collection: 'items', changes: [{ id: placed.box, set: { over_floor: { value: 240 } } }] });
 
 const survey = async () => {
   const { rooms: [{ walls }] } = await call('get_wall_elevations');
@@ -117,8 +116,8 @@ test('a box belongs to the face it is fixed to, and panels without a front view 
   const { rooms } = await call('get_wall_elevations');
   const seen = id => rooms.flatMap(({ walls }) => walls).flatMap(({ length, devices }) => devices.filter(device => device.id === id).map(({ from_left, height }) => [length, from_left, height]));
   assert.deepEqual([box, corner, bonding, alarm, leakage].map(seen), [
-    [[690, 395, 30]], //  895 - 500: the upper room faces the partition to the south
-    [[492, 5, 30]], //    1497 - 1492: in the corner the editor fixed it to the west wall, so the partition does not show it
+    [[690, 395, 240]], // 895 - 500: the upper room faces the partition to the south
+    [[492, 5, 240]], //   1497 - 1492: in the corner the editor fixed it to the west wall, so the partition does not show it
     [[690, 395, 120]], // 600 - 205: the lower room faces it to the north
     [[690, 295, 150]], // 500 - 205
     [[690, 95, 80]], //   300 - 205

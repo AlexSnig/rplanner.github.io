@@ -165,6 +165,7 @@ const agentBridge = (() => {
         try {
             outcome = await watch(notices => command.run(args, agentBridge, notices));
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
+            mountingHeights.follow();
             drawWithRooms();
             after = copy();
         } catch (error) {

@@ -21,8 +21,8 @@ const wiringLayers = (() => {
                 const props = ITEMS[id.split('|s|')[0]]?.props;
                 if (!props || cables < 2) continue;
                 const onFloor = ['floor_socket', 'floor_wire'].includes(props.name);
-                const height = onFloor ? 0 : global_tools[props.name]?.anchor === 'wall' && parseFloat(props.over_floor?.value);
-                if (Number.isFinite(height)) extra += (cables - 1) * (alongCeiling ? params.total_height - height : height);
+                const hasHeight = global_tools[props.name]?.anchor === 'wall' && Number.isFinite(parseFloat(props.over_floor?.value));
+                if (onFloor || hasHeight) extra += (cables - 1) * mountingHeights.rise(ITEMS[props.id], alongCeiling);
             }
             return extra;
         },
@@ -35,7 +35,6 @@ const wiringLayers = (() => {
                 const {type, point} = vertexes.get(id);
                 return ITEMS[type === 'node' ? boards.placeOf(id, type, point) : id.split('|s|')[0]];
             };
-            const vertical = item => alongCeiling ? params.total_height - heightOf(item) : heightOf(item);
             let saved = 0;
             for (const start of vertexes.keys()) {
                 const first = deviceAt(start);
@@ -51,7 +50,7 @@ const wiringLayers = (() => {
                     }
                     const last = deviceAt(next);
                     if (!last || !(start < next) || !bends.length || !isOneWall(first, last) || !bends.every(isInWall) || layers.isBlocked(first, last)) continue;
-                    saved += vertical(first) + vertical(last) - Math.abs(heightOf(first) - heightOf(last));
+                    saved += mountingHeights.rise(first, alongCeiling) + mountingHeights.rise(last, alongCeiling) - Math.abs(heightOf(first) - heightOf(last));
                 }
             }
             return saved;
@@ -89,7 +88,7 @@ const wiringLayers = (() => {
             if (!frame && plan === 'cables') frame = requestAnimationFrame(render);
         }
     };
-    const heightOf = ({props}) => parseFloat(props.over_floor?.value) || 0;
+    const {heightOf} = mountingHeights;
     const facesOf = ({l1, l2, r1, r2}) => [LIB.l(l1, l2), LIB.l(r1, r2)];
     const isInWall = point => Object.values(WALLS).some(wall => LIB.isPointOverPolygon(point, [wall.l1, wall.l2, wall.r2, wall.r1]) || facesOf(wall).some(face => LIB.isPointOnLine(point, face)));
 
