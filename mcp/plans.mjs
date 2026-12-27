@@ -1,4 +1,4 @@
-// Reads and writes .plan files in one directory. Names never contain a path.
+// Reads and writes .plan files in one directory, and puts the documents for people there. Names never contain a path.
 import { constants } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, link } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -7,12 +7,27 @@ import { join } from 'node:path';
 const MAX_BYTES = 32 * 1024 * 1024;
 
 export function planFiles(directory) {
-  function target(name) {
-    if (!/^[^./\\:\p{Cc}][^/\\:\p{Cc}]*\.plan$/iu.test(name) || Buffer.byteLength(name) > 200) {
-      throw new Error('Expected a file name that ends in .plan, without directories.');
+  function target(name, ending = '.plan') {
+    if (!/^[^./\\:\p{Cc}][^/\\:\p{Cc}]*$/u.test(name) || !name.toLowerCase().endsWith(ending) || Buffer.byteLength(name) > 200) {
+      throw new Error(`Expected a file name that ends in ${ending}, without directories.`);
     }
     return join(directory, name);
   }
+
+  async function save(name, path, content, overwrite) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const temporary = join(directory, `.${randomUUID()}.tmp`);
+    const file = await open(temporary, 'wx', 0o600);
+    try {
+      try { await file.writeFile(content); await file.sync(); } finally { await file.close(); }
+      if (overwrite) await rename(temporary, path);
+      else await link(temporary, path).catch(error => {
+        throw error.code === 'EEXIST' ? new Error(`"${name}" already exists. Choose another name or pass overwrite: true.`) : error;
+      });
+    } finally { await rm(temporary, { force: true }); }
+    return path;
+  }
+
   return {
     directory,
     async list() {
@@ -31,19 +46,9 @@ export function planFiles(directory) {
         return JSON.parse(await file.readFile('utf8'));
       } finally { await file.close(); }
     },
-    async write(name, document, overwrite) {
-      const path = target(name);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const temporary = join(directory, `.${randomUUID()}.tmp`);
-      const file = await open(temporary, 'wx', 0o600);
-      try {
-        try { await file.writeFile(JSON.stringify(document)); await file.sync(); } finally { await file.close(); }
-        if (overwrite) await rename(temporary, path);
-        else await link(temporary, path).catch(error => {
-          throw error.code === 'EEXIST' ? new Error(`"${name}" already exists. Choose another name or pass overwrite: true.`) : error;
-        });
-      } finally { await rm(temporary, { force: true }); }
-      return path;
-    },
+    write: async (name, document, overwrite) => save(name, target(name), JSON.stringify(document), overwrite),
+    // "ending" keeps a document from taking the place of a plan.
+    writeDocument: async (name, ending, bytes, overwrite) => save(name, target(name, ending), bytes, overwrite),
+    checkName: (name, ending) => { target(name, ending); },
   };
 }

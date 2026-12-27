@@ -151,5 +151,5 @@ const mountingHeights = (() => {
         project.localSave();
     }));
 
-    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, clearHeight, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, highest, excess, fitOpenings, typeRoomHeight, fillMenu};
+    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, clearHeight, hangsOnCeiling, isBoxUnderCeiling, isShown, aboveCeiling, highest, excess, fitOpenings, typeRoomHeight, fillMenu};
 })();

@@ -93,6 +93,9 @@ const agentCommands = (() => {
         return names.join(', ') || (room.name !== 'none' ? room.name : '');
     }
 
+    // A line is a graph: "matrix" tells which of its points are joined. Pairs of indexes.
+    const segmentsOf = ({matrix}) => matrix.flatMap((row, from) => row.flatMap((link, to) => link && from < to ? [[from, to]] : []));
+
     function describe(name, value) {
         const base = {id: value.id};
         if (name === 'walls') return {...base, sheet: rename_plan(value.plan), p1: position(value.p1), p2: position(value.p2),
@@ -103,7 +106,8 @@ const agentCommands = (() => {
             room: value.id_room || undefined, sheets: [...new Set(Object.keys(value.plan || {}).map(sheetName))],
             posts: value.socket_group?.map(post => ({id: value.id + '|s|' + post.id, name: post.name, title: toolTitle(post.name)}))};
         if (LINES.includes(name)) return {...base, type: value.type, length_m: value.length, group: value.control_number,
-            points: value.vertexes.map(vertex => ({id: vertex.id, type: vertex.type, point: position(vertex.point)}))};
+            points: value.vertexes.map(vertex => ({id: vertex.id, type: vertex.type, point: position(vertex.point)})),
+            segments: segmentsOf(value).map(([from, to]) => [value.vertexes[from].id, value.vertexes[to].id])};
         if (name === 'comments') return {...base, text: value.text, sheet: rename_plan(value.plan) || value.plan, point: position(value.p)};
         if (name === 'rulers') return {...base, sheet: rename_plan(value.plan) || value.plan, p1: position(value.p1), p2: position(value.p2)};
         return {...base, type: value.type || value.role, point: position(value.pc), width: value.width, height: value.height};
@@ -1124,20 +1128,34 @@ const agentCommands = (() => {
         return {target, id: end.id};
     }
 
+    // Two lines from the same box that meet at another point too would become one line with this box in it twice.
+    // The core refuses that only for a cable that starts in the middle of a line.
+    function refuseLoops(lining, work) {
+        const loops = () => Object.values(lining.get_trees_from_storage()).flatMap(({id, vertexes}) =>
+            vertexes.filter((vertex, i) => vertexes.findIndex(other => other.id === vertex.id) !== i).map(vertex => ({line: id, point: vertex.id})));
+        const known = loops().map(({line}) => line), result = work(), made = loops().find(({line}) => !known.includes(line));
+        if (made) throw new Error(`This would make a loop: the line would go to "${made.point}" twice. Lead it to a device that is not fed from there yet.`);
+        return result;
+    }
+
+    function checkVisible(type, {target}) {
+        if (type.startsWith('wire_') && target?.props && wiringLayers.hidden(target.props)) {
+            throw new Error('The user has hidden lamps or sockets on the wiring sheet, and hidden objects take no cables. Ask the user to tick "Освещение" and "Розетки" there.');
+        }
+    }
+
     function drawLine(name, path, notices) {
         const lining = lineTools().find(tool => tool.name === name)?.lining;
         if (!lining) throw new Error(`Unknown line type "${name}".` + suggest(name, other => kindOf(other) === 'line'));
         const ends = path.map(end => resolveEnd(lining, end));
         if (name === 'cable' && ends.some(end => end.point)) throw new Error('A light group connects switches and lamps directly. Remove the free points from path.');
         if (name === 'freeline_arrow' && path.length > 2) throw new Error('An arrow is one straight segment. Pass two points.');
-        for (const {target} of ends) if (name.startsWith('wire_') && target?.props && wiringLayers.hidden(target.props)) {
-            throw new Error('The user has hidden lamps or sockets on the wiring sheet, and hidden objects take no cables. Ask the user to tick "Освещение" and "Розетки" there.');
-        }
+        for (const end of ends) checkVisible(name, end);
         window.tool = name;
         const explain = (index, why) => {
             throw new Error(`Cannot draw "${name}" at path[${index}]: ${notices.at(-1) || why}`);
         };
-        const isBoard = end => end.target && lining.items_any_connections[lining.get_name_item(end.target)];
+        const isBoard = end => takesOutline(lining, end);
         const pointOf = end => end.point || (end.node ? end.target.nodes[end.node].pc : lining.get_point('', end.target, end.id));
         const start = (end, index) => {
             // The core reads the cursor: a new line joins an existing one under it, and boards and boxes
@@ -1165,6 +1183,9 @@ const agentCommands = (() => {
             if (i < ends.length - 1) start(end.point ? resolveEnd(lining, {id: lining.last_node_id}) : end, i);
         }
     }
+
+    // Boards and boxes take cables at any point of their outline.
+    const takesOutline = (lining, {target}) => target && lining.items_any_connections[lining.get_name_item(target)];
 
     function outlineAnchor(lining, end, from) {
         const outline = lining.get_polygon(end.target);
@@ -1327,17 +1348,39 @@ const agentCommands = (() => {
         }
     });
 
+    function countItems(items) {
+        const found = {};
+        for (const {props} of items) {
+            for (const name of props.socket_group?.map(post => post.name) || [props.name]) {
+                (found[name] ||= {name, title: toolTitle(name), count: 0}).count++;
+            }
+        }
+        return Object.values(found);
+    }
+
+    // "equipment" is the list on the screen: it counts the zones of a divided room apart, under "room:zone".
+    function countRooms(equipment) {
+        const places = new Map();
+        for (const item of Object.values(ITEMS)) {
+            const {id_room, id_room_zone} = item.props, key = id_room ? id_room + ':' + (id_room_zone || id_room) : '__no_room';
+            if (!places.has(key)) places.set(key, []);
+            places.get(key).push(item);
+        }
+        return [...places].map(([key, items]) => {
+            const {id_room, id_room_zone} = items[0].props, room = ROOMS2[id_room], zone = room?.zones?.find(({id}) => id === id_room_zone);
+            const {sockets = {}, switches = {}, frames = {}} = equipment[key] || {};
+            const name = zone?.name && zone.name !== 'none' ? zone.name : room && roomName(room);
+            return {room: id_room || null, ...(id_room_zone && {zone: id_room_zone}), name: name || '', items: countItems(items), sockets, switches, frames};
+        });
+    }
+
     define('get_quantities', {
         kind: 'read',
         description: 'Quantity take-off: items by type, sockets, switches and frames, lengths of every cable and pipe type in metres, and finishes of rooms (areas of floors and ceilings, running metres along walls). For power cables, and for warm floor cables up to the thermostat, length_with_lifting_m is the calculated length and length_with_reserve_m adds the reserve of the project.',
-        run() {
+        input: {by_room: {type: 'boolean', description: 'Also count the items, sockets, switches and frames of each room. Lines run through several rooms and are counted for the whole plan only.'}},
+        run({by_room}) {
             manager_lining.project_update_length();
-            const items = {};
-            for (const {props} of Object.values(ITEMS)) {
-                for (const name of props.socket_group?.map(post => post.name) || [props.name]) {
-                    (items[name] ||= {name, title: toolTitle(name), count: 0}).count++;
-                }
-            }
+            const items = countItems(Object.values(ITEMS));
             const lines = {};
             for (const name of LINES) {
                 if (name === 'cables' || name === 'freelines') continue;
@@ -1352,9 +1395,9 @@ const agentCommands = (() => {
             for (const row of Object.values(lines)) {
                 if (row.length_with_lifting_m !== undefined) row.length_with_reserve_m = round(wiringLayers.withReserve(row.length_with_lifting_m));
             }
-            const {sockets, switches, frames} = window.getEquipmentSummary();
+            const {sockets, switches, frames, rooms} = window.getEquipmentSummary();
             const finishes = Object.values(ROOMS2).map(room => ({room: room.id, name: roomName(room), ...finishesOf(room)})).filter(room => Object.keys(room).length > 2);
-            return {items: Object.values(items), lines: Object.values(lines), cable_reserve_percent: wiringLayers.reserve, equipment: {sockets, switches, frames}, finishes};
+            return {items, lines: Object.values(lines), cable_reserve_percent: wiringLayers.reserve, equipment: {sockets, switches, frames}, finishes, ...(by_room && {rooms: countRooms(rooms)})};
         }
     });
 
@@ -1760,7 +1803,7 @@ const agentCommands = (() => {
 
     define('connect', {
         kind: 'edit',
-        description: 'Draw a cable, pipe, duct or light strip through a path. A path entry is an existing object ({id}), or a free point ({x, y}) where the line bends. Use type "cable" to assign a lamp to a switch: path = [switch post, lamp]. A power cable from a board to a socket: type "wire_3_25", path = [board, bends…, socket post].',
+        description: 'Draw a cable, pipe, duct or light strip through a path. A path entry is an existing object ({id}), or a free point ({x, y}) where the line bends. Use type "cable" to assign a lamp to a switch: path = [switch post, lamp]. A power cable from a board to a socket: type "wire_3_25", path = [board, bends…, socket post]. To change a cable or pipe that is drawn already, use edit_line.',
         input: {
             type: text('Line type from search_catalog, kind "line".'),
             path: list({anyOf: [
@@ -1775,7 +1818,7 @@ const agentCommands = (() => {
             return lining.plan ? rename_plan(lining.plan) || lining.plan : bridge.activeSheet();
         },
         run({type, path}, bridge, notices) {
-            drawLine(type, path, notices);
+            refuseLoops(lineTools().find(tool => tool.name === type).lining, () => drawLine(type, path, notices));
         }
     });
 
@@ -1815,7 +1858,7 @@ const agentCommands = (() => {
             const isBuilding = ({id}) => ['walls', 'pillars', 'rigels'].includes(collection) && storages()[collection][id]?.plan !== 'c' && Object.values(ITEMS).some(({props}) => global_tools[props?.name]?.anchor === 'wall' && props.plan?.a);
             return changes.some(change => isOriginal(change) || isBuilding(change)) ? sheetName('a') : bridge.activeSheet();
         },
-        description: 'Change fields of existing objects with a JSON merge patch: given fields replace. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away, and slides along its own wall when the point is as far from it as now. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
+        description: 'Change fields of existing objects with a JSON merge patch: given fields replace. For heights, places on a wall, models and colours of electrical devices use set_devices, for routes of cables and pipes edit_line. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away, and slides along its own wall when the point is as far from it as now. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
         input: {
             collection,
             changes: list(object({id: text('Object ID'), set: {type: 'object', description: 'Only the fields to change. Values as they are now do no harm.'}}, ['id', 'set']), 'Changes, applied together')
@@ -1941,6 +1984,192 @@ const agentCommands = (() => {
         const lost = [...collections.filter(name => name !== 'rooms2').map(name => [name, before[name], now[name]]), ['openings', openings(before), openings(now)], ['demolished sections', sections(before), sections(now)]]
             .flatMap(([name, was, is]) => Object.keys(was || {}).filter(id => !is?.[id]).map(id => `${name}/${id}`));
         if (lost.length) throw new Error(`The editor rejected the new values: it would delete ${lost.slice(0, 5).join(', ')}.`);
+    }
+
+    const DIRECTIONS = {floor: '1', ceiling: '2'};
+
+    define('set_devices', {
+        kind: 'edit',
+        description: 'Change electrical devices that are on the plan already: mounting height, place along the wall, model, colour and shutters of sockets and switches, wiring of a board along the floor or the ceiling. One entry may name several devices. A frame is one device: use its ID without "|s|". Cables stay connected. Check the result with get_wall_elevations.',
+        input: {
+            changes: list(object({
+                ids: list(text('Object ID'), 'Devices that get these settings'),
+                height: number('Centimetres from the finished floor to the middle of a socket, switch or box, or to the lower edge of a board or lamp.', {minimum: 0, maximum: 999}),
+                below_ceiling: number('Instead of "height": centimetres from the ceiling down to the same place of the device. It then follows the ceiling when the height of the room changes.', {minimum: 0, maximum: 999}),
+                from_left: number('Move along the same wall: centimetres from the left corner of the wall to the middle of the device, seen from inside the room, as in get_wall_elevations. For one device.', {minimum: 0}),
+                model: {enum: ['main', 'technical', 'premium'], description: 'Series of sockets and switches. The user may have given them names of their own.'},
+                color: {enum: ['default', 'white_glossy', 'white_matte', 'cashmere', 'silk', 'steel', 'titanium', 'graphite', 'black_matte', 'denim', 'cotton', 'cappuccino', 'gray'], description: 'default = the colour the user has chosen for the model.'},
+                shutters: {type: 'boolean', description: 'Sockets with protective shutters'},
+                wiring: {enum: Object.keys(DIRECTIONS), description: 'Only for a board: whether its cables run along the floor or the ceiling. Changes their lengths.'}
+            }, ['ids']), 'Changes, applied together', {maxItems: 50})
+        },
+        required: ['changes'],
+        run({changes}, bridge) {
+            const document = bridge.copy(), raised = [];
+            for (const {ids, ...settings} of changes) {
+                if (!Object.keys(settings).length) throw new Error(`Nothing to change for ${ids.join(', ')}. Pass "height", "from_left", "color" or another setting.`);
+                if ('height' in settings && 'below_ceiling' in settings) throw new Error('Pass either "height" or "below_ceiling".');
+                if ('from_left' in settings && ids.length > 1) throw new Error('"from_left" is the place of one device. Use an entry for each.');
+                for (const id of ids) {
+                    if (id.includes('|s|')) throw new Error(`"${id}" is a post. These settings belong to the whole frame: use "${id.split('|s|')[0]}".`);
+                    setDevice(record('items', id), document.items[id], settings);
+                    if ('height' in settings || 'below_ceiling' in settings) raised.push(id);
+                }
+            }
+            const excess = excessOf(raised);
+            bridge.restore(document);
+            checkHeights(raised, excess);
+            window.refreshEquipment?.();
+        }
+    });
+
+    function setDevice(item, props, {height, below_ceiling, from_left, model, color, shutters, wiring}) {
+        const what = `"${props.id}" (${toolTitle(props.name)})`, setOption = (field, options, value) => {
+            const {title} = options.find(option => option.value === value);
+            props[field] = {value, title};
+        };
+        if (height !== undefined || below_ceiling !== undefined) {
+            if (!props.over_floor) throw new Error(`${what} has no mounting height.`);
+            props.over_floor = {...props.over_floor};
+            delete props.over_floor.from_ceiling;
+            if (height !== undefined) {
+                const sill = mountingHeights.heightOf(item) - (parseFloat(item.props.over_floor.value) || 0); // on the reveal of a window the core counts from there
+                if (height < sill) throw new Error(`${what} is on the reveal of a window, and its sill is ${round(sill)} cm above the floor.`);
+                props.over_floor.value = round(height - sill);
+            } else {
+                if (!mountingHeights.isShown(item)) throw new Error(`${what} does not hang on a wall, so its height is not counted from the ceiling. Use "height".`);
+                if (below_ceiling > mountingHeights.clearHeight(item)) throw new Error(`${what} would be under the floor: the ceiling is ${mountingHeights.clearHeight(item)} cm above it.`);
+                props.over_floor.from_ceiling = {distance: below_ceiling};
+            }
+        }
+        if (model !== undefined || color !== undefined || shutters !== undefined) {
+            if (!fixture_options.ensureItem(props)) throw new Error(`${what} has no model or colour. Only sockets and switches have them.`);
+            if (shutters !== undefined && !fixture_options.isSocketItem(props)) throw new Error(`${what} has no shutters. Only sockets have them.`);
+            if (model) setOption('fixture_class', fixture_options.getClassOptions(), model);
+            if (color) setOption('fixture_color', fixture_options.colorOptions, color);
+            if (shutters !== undefined) setOption('fixture_shutters', fixture_options.shutters, shutters ? 'with_shutters' : 'without_shutters');
+        }
+        if (wiring) {
+            const direction = global_tools[props.name].custom_options?.electric_direction;
+            if (!direction) throw new Error(`${what} is not a board. The cables of other devices are laid as the sheet of wiring says.`);
+            setOption('electric_direction', Object.values(direction.options), DIRECTIONS[wiring]);
+        }
+        if (from_left !== undefined) slide(item, props, from_left, what);
+    }
+
+    // Along the same wall, so near a corner the device does not jump to the next one.
+    function slide(item, props, from_left, what) {
+        const walls = ROOMS2[props.id_room] ? wallElevations.survey(ROOMS2[props.id_room]) : [];
+        const wall = walls.find(({devices}) => devices.some(device => device.item === item));
+        if (!wall) throw new Error(`${what} is not on the elevations of a room, so it has no left corner. Use update_objects with "pc" to move it.`);
+        const {length, line} = wall, half = Math.min(props.width / 2, length / 2);
+        if (from_left < half - 0.01 || from_left > length - half + 0.01) throw new Error(`${what} is ${round(props.width)} cm wide and its wall ${round(length)} cm long: "from_left" may be from ${round(half)} to ${round(length - half)}.`);
+        const step = from_left - wall.devices.find(device => device.item === item).at;
+        if (props.plan?.a) throw new Error(`${what} belongs to the original plan, where the walls can be others. Use update_objects with "pc" to move it.`);
+        props.pc = {...props.pc, x: props.pc.x + (line.p2.x - line.p1.x) * step / length, y: props.pc.y + (line.p2.y - line.p1.y) * step / length};
+        keepAtWall(props, item.props); // another wall can stand in its way
+        delete props.center3d; // as in update_objects
+    }
+
+    // Light groups join switches and lamps without a route, light strips and warm floors are shapes of their own.
+    const ROUTES = ['cables_socket', 'cables_conditioner', 'cables_warm_floor', 'pipes', 'pipes_conditioner', 'pipes_heat', 'pipes_ventilation', 'pipes_warm_floor'];
+
+    define('edit_line', {
+        kind: 'edit',
+        destructive: true,
+        description: 'Change the route of an existing cable or pipe instead of drawing it again. list_objects gives its "points" and "segments". '
+            + '"reconnect" lets go of the second point of "segment" and leads that segment to "to", an object or a free point; the rest of the line stays. "remove_segment" takes one segment out: the line falls into two, and both stay in their line of the board. '
+            + '"add_bend" puts a free point "to" into "segment", "move_bend" moves the free point "bend" to "to", "remove_bend" straightens the line there. A part of a divided line gets a new ID: the reply has the lines as they are now.',
+        input: {
+            collection: {enum: ROUTES}, id: text('ID of the line'),
+            action: {enum: ['reconnect', 'remove_segment', 'add_bend', 'move_bend', 'remove_bend']},
+            segment: list(text('ID of a point of the line'), 'Two neighbouring points, as in "segments". For "reconnect" the first one stays and the second one is let go.', {minItems: 2, maxItems: 2}),
+            bend: text('ID of a point of type "node"'),
+            to: {anyOf: [object({id: text('Object ID. For sockets and switches the post ID ("item|s|post").')}, ['id']), point('Free point')], description: 'New end or place'}
+        },
+        required: ['collection', 'id', 'action'],
+        sheet({collection, id}, bridge) {
+            const {plan: sheet} = record(collection, id).getLining();
+            return sheet ? rename_plan(sheet) || sheet : bridge.activeSheet();
+        },
+        run({collection, id, action, segment, bend, to}, bridge, notices) {
+            const line = record(collection, id), lining = line.getLining(), known = new Set(Object.keys(storages()[collection]));
+            const needs = {reconnect: ['segment', 'to'], remove_segment: ['segment'], add_bend: ['segment', 'to'], move_bend: ['bend', 'to'], remove_bend: ['bend']}[action];
+            const given = {segment, bend, to}, missing = needs.filter(name => !given[name]), extra = Object.keys(given).filter(name => given[name] && !needs.includes(name));
+            if (missing.length || extra.length) throw new Error(`"${action}" takes ${needs.map(name => `"${name}"`).join(' and ')}${extra.length ? `, not "${extra[0]}"` : ''}.`);
+            const segments = segmentsOf(line).map(pair => pair.map(index => line.vertexes[index].id));
+            if (segment && !segments.some(pair => pair.includes(segment[0]) && pair.includes(segment[1]) && segment[0] !== segment[1])) {
+                throw new Error(`"${id}" has no segment ${JSON.stringify(segment)}. Its segments: ${JSON.stringify(segments.slice(0, 40))}.`);
+            }
+            if (bend && line.items[bend] !== 'node') {
+                const bends = line.vertexes.filter(({type}) => type === 'node').map(vertex => vertex.id);
+                throw new Error(`"${bend}" is not a bend of this line. ${bends.length ? 'Its bends: ' + bends.join(', ') : 'It has none'}.`);
+            }
+            if (action !== 'reconnect' && to && !('x' in to)) throw new Error(`"${action}" takes a free point as "to": {"x": number, "y": number}.`);
+            if (action === 'remove_segment') line.deleteByLine(segment.join(':'));
+            else if (action === 'add_bend') checkApart(to, beside(line, addBend(line, segment, to)));
+            else if (action === 'move_bend') {
+                checkApart(to, beside(line, bend));
+                moveBend(line, bend, to);
+            } else if (action === 'remove_bend') {
+                const count = segments.filter(pair => pair.includes(bend)).length;
+                if (count !== 2) throw new Error(count === 1 ? `"${bend}" is a loose end. Use "remove_segment" to shorten the line or "reconnect" to join it.` : `${count} segments meet at "${bend}", so it cannot be straightened.`);
+                line.unionLine(bend);
+                line.draw();
+            } else refuseLoops(lining, () => reconnect(line, segment, to, notices));
+            const now = Object.values(storages()[collection]).filter(one => one.id === id || !known.has(one.id) || (action === 'reconnect' && joined(one, segment[0], to.id)));
+            return {lines: now.map(one => describe(collection, one)), ...(!now.length && {lines_note: 'It was the only segment, so the line is gone.'})};
+        }
+    });
+
+    const APART = 10; // centimetres between points of a line, as in the core
+    function checkApart(p, points) {
+        if (points.some(other => LIB.distance(p, other) < APART)) throw new Error(`Points of a line must be at least ${APART} cm apart.`);
+    }
+
+    // Where the points beside this one are.
+    const beside = (line, id) => segmentsOf(line).map(pair => pair.map(index => line.vertexes[index])).filter(pair => pair.some(vertex => vertex.id === id))
+        .map(([from, to]) => (from.id === id ? to : from).point);
+
+    function moveBend(line, id, to) {
+        const node = line.getItem(id);
+        node.setPoint(to);
+        node.searchRoomId();
+        line.draw();
+    }
+
+    // The core divides a segment at the cursor.
+    function addBend(line, [from, to], point) {
+        const ends = [from, to].map(id => line.vertexes.find(vertex => vertex.id === id).point), before = new Set(Object.keys(line.items));
+        mouse.end = LIB.center(...ends);
+        line.splitLine(from + ':' + to, mouse.end);
+        const id = Object.keys(line.items).find(key => !before.has(key));
+        if (!id) throw new Error('The editor did not divide this segment.');
+        moveBend(line, id, point);
+        return id;
+    }
+
+    const joined = (line, from, to) => segmentsOf(line).some(pair => pair.some(index => line.vertexes[index].id === from) && pair.some(index => line.vertexes[index].id === to));
+
+    // The mouse moves only free ends. So a new bend divides the segment, the piece behind it goes, and what is left is a free end at
+    // the new place. It is dropped on the object there as by the mouse, and the core joins the two lines when the object has one.
+    function reconnect(line, [stays, leaves], to, notices) {
+        const lining = line.getLining(), lines = () => Object.values(lining.get_trees_from_storage());
+        const end = resolveEnd(lining, to), place = end.id;
+        if (place === stays || place === leaves) throw new Error(`The segment ends at "${place}" already.`);
+        checkVisible(line.type, end);
+        const from = line.vertexes.find(({id}) => id === stays).point;
+        const goal = end.point || (takesOutline(lining, end) ? outlineAnchor(lining, end, from).point : lining.get_point(line.type, end.target, place));
+        checkApart(goal, [from]);
+        const free = addBend(line, [stays, leaves], goal);
+        line.deleteByLine(free + ':' + leaves);
+        if (end.point) return;
+        const rest = lines().find(one => joined(one, stays, free)), node = rest.getItem(free);
+        lining.set_source_node(node);
+        lining.target_connect = takesOutline(lining, end) ? outlineAnchor(lining, end, from).anchor : null;
+        lining.union_node(end.target, place, end.node || null);
+        lining.unselect_source_item();
+        if (!lines().some(one => joined(one, stays, place))) throw new Error(`Cannot lead this line to "${place}": ${notices.at(-1) || 'the editor does not join them. They may be connected already'}.`);
     }
 
     // Stored end points of an opening have to agree with its distance and width.
@@ -2512,6 +2741,24 @@ const agentCommands = (() => {
         run(args, bridge) {
             const plan = bridge.copy();
             return {revision: bridge.revisionOf(plan), document: {plan, visual: ''}};
+        }
+    });
+
+    define('make_document', {
+        kind: 'view', internal: true, description: 'A file for people, as base64.',
+        input: {document: text('Kind of the document'), board: text('ID of the board')},
+        required: ['document'],
+        async run({document, board}) {
+            const set = {board_pdf: 'diagram', board_parts_pdf: 'parts', board_labels_pdf: 'labels', board_protocol_pdf: 'protocol', board_csv: 'csv'}[document];
+            if (set && !board) throw new Error(`"${document}" needs "board", an ID from get_boards.`);
+            if (!set && board) throw new Error(`"${document}" is about the whole plan. Leave out "board".`);
+            manager_lining.project_update_length();
+            const {file, name} = set ? await boardsUi.file(boardModel.get(board), set) : document === 'plan_pdf' ? await planPrint.file() : window.equipmentCsv();
+            const data = await new Promise((resolve, reject) => {
+                const reader = Object.assign(new FileReader(), {onload: () => resolve(reader.result), onerror: () => reject(reader.error)});
+                reader.readAsDataURL(file);
+            });
+            return {name, data: data.slice(data.indexOf(',') + 1)};
         }
     });
 

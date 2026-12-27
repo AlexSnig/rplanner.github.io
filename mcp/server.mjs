@@ -49,6 +49,7 @@ async function request(path, body) {
 
 const call = async (command, { tab, ...args }) => (await request('agent/call', { tab, command, args })).result;
 
+const DOCUMENTS = ['plan_pdf', 'board_pdf', 'board_parts_pdf', 'board_labels_pdf', 'board_protocol_pdf', 'board_csv', 'equipment_csv'];
 const planName = { type: 'string', minLength: 6, description: 'File name ending in .plan' };
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 
@@ -100,6 +101,23 @@ const local = [
     async run({ name, overwrite = false, tab }) {
       const { document, revision } = await call('read_document', { tab });
       return { path: await files.write(name, document, overwrite), revision };
+    },
+  },
+  {
+    name: 'export_document', kind: 'view', destructive: true,
+    inputSchema: schema({
+      document: { enum: DOCUMENTS, description: 'plan_pdf = all sheets of the plan. For a board: board_pdf = diagram and rail, board_parts_pdf = what to buy, board_labels_pdf = stickers, board_protocol_pdf = form for measurements, board_csv = table of lines. equipment_csv = sockets, switches and frames.' },
+      board: { type: 'string', description: 'ID from get_boards, for the documents of a board.' },
+      name: { type: 'string', description: 'File name with the extension, without directories. By default the name that the editor gives it.' },
+      overwrite: { type: 'boolean', description: 'Replace a file of this name. Default false: an existing file is left alone.' },
+    }, ['document']),
+    description: 'Save a finished document for people, the same file as the buttons of the editor give, into the directory of the .plan files. Returns its path. The PDF of a plan takes up to a minute, and the editor is busy meanwhile.',
+    async run({ document, board, name, overwrite = false, tab }) {
+      const ending = document.endsWith('_csv') ? '.csv' : '.pdf';
+      if (name !== undefined) files.checkName(name, ending); // before the long work
+      const made = await call('make_document', { document, board, tab });
+      const bytes = Buffer.from(made.data, 'base64');
+      return { path: await files.writeDocument(name ?? made.name.replace(/[/\\:\p{Cc}]/gu, '-').replace(/^\.+/, ''), ending, bytes, overwrite), bytes: bytes.length, revision: made.revision };
     },
   },
   {
