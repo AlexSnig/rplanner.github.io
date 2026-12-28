@@ -605,9 +605,10 @@ const agentCommands = (() => {
     }
 
     // The space of a device in front of its wall: how far from the face, and how far to either side. Half a centimetre is allowed everywhere.
-    function spaceLimits({away, half, deep}) {
-        const side = Math.max(half - 0.5, 0.01);
-        return [[1, Math.max(away + deep / 2 - 0.5, 1.01)], [-side, side]];
+    // "slack" makes it smaller still.
+    function spaceLimits({away, half, deep, slack = 0}) {
+        const side = Math.max(half - 0.5, 0.02) - slack;
+        return [[1 + slack, Math.max(away + deep / 2 - 0.5, 1.03) - slack], [-side, side]];
     }
 
     // Whether a device at this place would go through a wall: a face of a room passes through its outline, which is taken from 1 cm in front of its own
@@ -703,20 +704,27 @@ const agentCommands = (() => {
     }
 
     // Where on a wall a device hangs: on one of its two sides, on a free end, or nowhere. "pieces" are what stands of the wall as the core has drawn it:
-    // a demolished section gives it more ends, and in a corner a face can be longer than the wall. "end" is an end of the whole wall, and "gap" is the
-    // distance of the device from this face.
+    // a demolished section gives it more ends, in a corner a face can be longer than the wall, and a box can draw a corner of an end to itself. "end" is an
+    // end of the whole wall. "gap" is the distance of the device from the face that is drawn, or from the place of a face that is not, as another object has the
+    // same one ("isHidden").
     function placeOn(item, wall, pieces = [wall]) {
         const {length, u, n} = axesOf(wall), seen = p => dot({x: p.x - wall.p1.x, y: p.y - wall.p1.y}, u), out = into(item.angle);
         const along = seen(item.projection), across = dot({x: item.projection.x - wall.p1.x, y: item.projection.y - wall.p1.y}, n), side = Math.sign(across);
         const isAtSide = Math.abs(Math.abs(across) - wall.depth / 2) <= 1 && dot(out, n) * side >= 0.9, isAtEnd = Math.abs(across) <= wall.depth / 2 + 1;
-        const places = pieces.flatMap(({p1, p2, faces = []}) => {
+        const nearest = (lines, hidden) => {
+            const gaps = (lines || []).map(line => gapTo(item.projection, line)).filter(gap => gap !== undefined);
+            return gaps.length ? {gap: Math.min(...gaps)} : hidden === undefined ? undefined : {gap: hidden, isHidden: Boolean(lines)};
+        };
+        const places = pieces.flatMap(({p1, p2, faces, ends}) => {
             const [from, to] = [seen(p1), seen(p2)].sort((a, b) => a - b), behind = Math.max(0, from - along, along - to);
-            const gaps = isAtSide ? [behind <= 1 ? Math.hypot(Math.abs(across) - wall.depth / 2, behind) : undefined, ...faces.map(face => gapTo(item.projection, face))].filter(gap => gap !== undefined) : [];
-            if (gaps.length) return [{along, across: side * wall.depth / 2, side, gap: Math.min(...gaps)}];
+            const found = isAtSide ? nearest(faces, behind <= 1 ? Math.hypot(Math.abs(across) - wall.depth / 2, behind) : undefined) : undefined;
+            if (found) return [{along, across: side * wall.depth / 2, side, ...found}];
             const at = !isAtEnd ? undefined : dot(out, u) <= -0.9 && Math.abs(along - from) <= 1 ? from : dot(out, u) >= 0.9 && Math.abs(along - to) <= 1 ? to : undefined;
-            return at === undefined ? [] : [{along, across, end: Math.abs(at) < 0.01 ? 'p1' : Math.abs(at - length) < 0.01 ? 'p2' : undefined, gap: Math.hypot(along - at, Math.max(0, Math.abs(across) - wall.depth / 2))}];
+            if (at === undefined) return [];
+            const own = ends?.filter(({p1, p2}) => Math.abs((seen(p1) + seen(p2)) / 2 - at) <= 2);
+            return [{along, across, end: Math.abs(at) < 0.01 ? 'p1' : Math.abs(at - length) < 0.01 ? 'p2' : undefined, ...nearest(own, Math.hypot(along - at, Math.max(0, Math.abs(across) - wall.depth / 2)))}];
         });
-        return places.sort((a, b) => a.gap - b.gap)[0];
+        return places.sort((a, b) => Boolean(a.isHidden) - Boolean(b.isHidden) || a.gap - b.gap)[0];
     }
 
     // The walls of the original plan and what the core has drawn on the later sheets. Take it before an edit: it does not need the rooms to be closed.
@@ -757,11 +765,11 @@ const agentCommands = (() => {
     }
     // How many square centimetres of the space of each of them are inside of walls and columns. The core leaves a face as it is when a wall only lies over it, and in a room
     // that is not closed nothing else tells.
-    function coveredNow(bridge) {
+    function coveredNow(bridge, slack) {
         const columns = bridge.columns(), corners = ({sides}) => sides.map(({p1}) => p1), outlines = walls => walls.map(({outline}) => outline);
         const bodies = {a: [...outlines(bridge.originals()), ...columns.filter(({role}) => role === 'pillar').map(corners)], c: [...outlines(bridge.standing()), ...columns.map(corners)]};
         return new Map(hangingItems().map(({id, drawing}) => {
-            const [place, size] = spaceOf(ITEMS[id]);
+            const [place, size] = spaceOf(ITEMS[id], slack);
             return [`${drawing} ${id}`, areaOf(bodies[drawing].map(body => cutTo(body, place, size)).filter(shape => shape.length > 2))];
         }));
     }
@@ -900,15 +908,17 @@ const agentCommands = (() => {
         });
     }
 
-    // Where a device is and how much room it takes, for isBlocked.
-    function spaceOf(item) {
+    // Where a device is and how much room it takes, for isBlocked and coveredNow. Every edit cuts all coordinates to 0.001 cm, so whatever was there before can
+    // come a little nearer. After an edit the space is a tenth of a millimetre smaller, which the revision does not take for an edit either.
+    const SLACK = 0.01;
+    function spaceOf(item, slack = 0) {
         const {projection: from, angle, pc} = item.props, out = into(angle), {width, depth} = sizeOf(item.props, item);
-        return [{angle, at: away => ({x: from.x + away * out.x, y: from.y + away * out.y})}, {away: dot({x: pc.x - from.x, y: pc.y - from.y}, out), half: width / 2, deep: depth}];
+        return [{angle, at: away => ({x: from.x + away * out.x, y: from.y + away * out.y})}, {away: dot({x: pc.x - from.x, y: pc.y - from.y}, out), half: width / 2, deep: depth, slack}];
     }
 
     // Those of them that a wall goes through.
-    const inWalls = () => onWalls().filter(({id, rooms}) => {
-        const [place, size] = spaceOf(ITEMS[id]);
+    const inWalls = slack => onWalls().filter(({id, rooms}) => {
+        const [place, size] = spaceOf(ITEMS[id], slack);
         return isBlocked(place, rooms, size);
     });
 
@@ -917,8 +927,9 @@ const agentCommands = (() => {
         const hanging = onWalls(), held = heldNow(bridge), covered = coveredNow(bridge), cramped = new Set(inWalls().map(({key}) => key));
         return () => {
             const still = new Map(onWalls().map(({key, isFacing}) => [key, isFacing]));
-            const buried = [...coveredNow(bridge)].filter(([key, area]) => area > (covered.get(key) ? covered.get(key) + 0.02 : 1e-4)).map(([key]) => ({id: key.slice(2)}));
-            return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls().filter(({key}) => !cramped.has(key)), ...buried].map(({id}) => id))];
+            // One that was free stays free. Two walls that cover a device together can come nearer by a different thousandth of a centimetre each.
+            const buried = [...coveredNow(bridge, SLACK)].filter(([key, area]) => area > (covered.get(key) > 1e-4 ? covered.get(key) + 0.02 : 1e-4)).map(([key]) => ({id: key.slice(2)}));
+            return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls(SLACK).filter(({key}) => !cramped.has(key)), ...buried].map(({id}) => id))];
         };
     }
 
@@ -1945,10 +1956,13 @@ const agentCommands = (() => {
             if (isColumn) bridge.drawWithRooms();
             const drawn = drawnNow(bridge), held = isColumn || collection === 'walls' ? heldNow(bridge) : [];
             // The core deletes the devices of a wall or a column by its ID in them. That is the first one within half a centimetre, also a demolished one, and it looks for it
-            // anew while it deletes. A device belongs to the nearest wall or column, and among equal ones to one that stays.
+            // anew while it deletes. A device belongs to the nearest wall or column, and among equal ones to one that stays. One whose face is
+            // hidden does not take a device from another one, but keeps it when its face is in the same place.
             const owners = isColumn || collection === 'walls' ? Object.values(ITEMS).map(({props}) => props).filter(props => global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)).map(props => {
-                const all = [...columnsOf(props, drawn).map(({id, gap}) => ({key: 'id_pillar', id, gap})), ...wallsOf(props, before, drawn).map(({wall, place}) => ({key: 'id_wall', id: wall.id, gap: place.gap}))];
-                const least = Math.min(...all.map(({gap}) => gap)), near = all.filter(({gap}) => gap <= least + 0.01), owner = near.find(({id}) => !ids.includes(id)) || near[0];
+                const asPillar = isHidden => ({id, gap}) => ({key: 'id_pillar', id, gap, isHidden});
+                const all = [...columnsOf(props, drawn).map(asPillar(false)), ...columnsOf(props, drawn, false).map(asPillar(true)), ...wallsOf(props, before, drawn).map(({wall, place}) => ({key: 'id_wall', id: wall.id, gap: place.gap, isHidden: place.isHidden}))];
+                const inSight = all.filter(({isHidden}) => !isHidden), least = Math.min(...(inSight.length ? inSight : all).map(({gap}) => gap));
+                const near = all.filter(({gap, isHidden}) => gap <= least + 0.01 && (!isHidden || gap >= least - 0.01)), owner = near.find(({id}) => !ids.includes(id)) || near[0];
                 return {props, id_wall: undefined, id_pillar: undefined, ...owner && {[owner.key]: owner.id}};
             }) : [];
             withoutPointer(() => withOwners(owners, () => ids.forEach(id => remove(collection, id))));

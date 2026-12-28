@@ -255,6 +255,21 @@ test('a socket stays on the box that holds it when the box beside it is deleted'
   await call('get_overview');
   assert.deepEqual((await drop(ahead)).deleted.items, [on]);
   await erase(behind);
+  // A corner of this box draws the end of the wall to itself, and the socket is on the slanting end.
+  const [slanting] = await add('new', [[550, 440], [550, 650], 60]), corner = await box(599, 459.7), { ids: [tilted] } = await call('add_items', { items: [{ name: 'socket', ...at(578.8, 432.7) }] });
+  assert.equal(Math.round((await record(tilted)).angle * 100) / 100, 359.71);
+  assert.deepEqual((await drop(corner)).deleted, { pillars: [corner] });
+  await call('history', { direction: 'undo' });
+  await call('get_overview');
+  assert.deepEqual((await erase(slanting)).deleted.items, [tilted]);
+  await drop(corner);
+  // A box with its side in the face of the wall: whichever stays holds the socket. The editor draws only one face for both.
+  const [long] = await add('new', [[300, 450], [700, 450], 20]), shared = await socketAt(500), inside = await box(500);
+  assert.deepEqual((await drop(inside)).deleted, { pillars: [inside] });
+  await call('history', { direction: 'undo' });
+  await call('get_overview');
+  assert.deepEqual((await erase(long)).deleted, { walls: [long] });
+  assert.deepEqual((await drop(inside)).deleted.items, [shared]);
   // A box that moves over its socket holds it no longer, although its other side is there then.
   const only = await box(600), front = await socketAt(600), over = () => refused(() => change(only, { pc: at(600, 420) }, 'pillars'), new RegExp(`"${front}" .*would not be on a wall of a room any more`));
   await over();
@@ -279,7 +294,7 @@ test('a device does not stay in a corner where the face ends before it', async (
   await undo();
   await erase(flat, thick);
   // A free end is covered when another wall comes there.
-  const [stub, moving] = await add('new', [[300, 450], [600, 450], 20], [[700, 350], [700, 550], 20]), { ids: [last] } = await call('add_items', { items: [{ name: 'socket', ...at(607, 450) }] });
+  const [stub, moving] = await add('new', [[300, 450], [600, 450], 20], [[700, 350], [700, 550], 20]), { ids: [last, facing] } = await call('add_items', { items: [607, 293].map(x => ({ name: 'socket', ...at(x, 450) })) });
   await erase(walls[1]);
   await refused(() => change(moving, { p1: at(608, 350), p2: at(608, 550) }), lost(last));
   await change(moving, { p1: at(650, 350), p2: at(650, 550) });
@@ -307,6 +322,12 @@ test('a device does not stay in a corner where the face ends before it', async (
   const { id: far } = await call('add_pillar', { type: 'gypsum_box', point: at(640, 476), width: 40, height: 40 });
   await refused(() => change(far, { pc: at(633, 476) }, 'pillars'), lost(last));
   await undo();
+  // One millimetre more than is allowed is refused, whether the box has touched the space of the socket before or not.
+  for (const x of [266.5, 266.4]) {
+    const { id: touching } = await call('add_pillar', { type: 'gypsum_box', point: at(x, 423.6), width: 40, height: 40 });
+    await refused(() => change(touching, { pc: at(266.6, 423.6) }, 'pillars'), lost(facing));
+    await undo();
+  }
   // One that covers a half of the socket may stay, but not bury it. It is the same from either side.
   for (const y of [430, 470]) {
     const { id: half } = await call('add_pillar', { type: 'gypsum_box', point: at(622, y), width: 40, height: 40 });
@@ -377,6 +398,20 @@ test('a device does not stay in a corner where the face ends before it', async (
     if (sheet === 'init') await undo();
   }
   await erase(joined);
+});
+
+test('an edit far away does not touch a device that is covered in part', async () => {
+  // The editor cuts all coordinates to 0.001 cm with every edit, and on a slanting wall that moves the device a little.
+  const [slope] = await add('new', [[300, 650], [700, 250], 20]), { ids: [shield] } = await call('add_items', { items: [{ name: 'electric_shield', ...at(489.0005, 438.9995) }] });
+  const far = (await call('add_pillar', { type: 'gypsum_box', point: at(750, 450), width: 40, height: 40 })).id;
+  for (const [x, y] of [[475, 425], [463.2, 412.9]]) {
+    const { id: over } = await call('add_pillar', { type: 'gypsum_box', point: at(x, y), width: 40, height: 40, angle: -45 });
+    for (const to of [800, 750]) await change(far, { pc: at(to, 450) }, 'pillars');
+    await call('delete_objects', { collection: 'pillars', ids: [over] });
+  }
+  await call('delete_objects', { collection: 'items', ids: [shield] });
+  await call('delete_objects', { collection: 'pillars', ids: [far] });
+  await erase(slope);
 });
 
 test('a device on an end that a demolished section has left goes along with the wall', async () => {

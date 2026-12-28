@@ -167,7 +167,7 @@ const agentBridge = (() => {
             project.draw({for3d: 1, rooms: 1});
             // Only here the core has the pieces that stay of the walls that are demolished in part.
             const point = ({x, y}) => ({x, y}), linesOf = edges => (edges || []).map(({p1, p2}) => ({p1: point(p1), p2: point(p2)}));
-            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges, polygon}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []]), outline: (polygon || []).map(point)}));
+            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges, polygon}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []]), ends: linesOf([...edges?.s || [], ...edges?.e || []]), outline: (polygon || []).map(point)}));
             columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({id, role, pc, edges, eds}) => ({id, role, pc: point(pc), faces: linesOf(Object.values(edges || {}).flat()), sides: linesOf(Object.values(eds || {}))}));
         } finally {
             [plan, plans] = sheet;
@@ -190,7 +190,7 @@ const agentBridge = (() => {
         } finally {
             [window.WALLS, window.PILLARS, plan, plans] = [kept.WALLS, kept.PILLARS, kept.plan, kept.plans];
         }
-        return walls.map(({id, l1, l2, r1, r2}, i) => ({id, p1: records[i].p1, p2: records[i].p2, faces: [{p1: point(l1), p2: point(l2)}, {p1: point(r1), p2: point(r2)}], outline: [l1, l2, r2, r1].map(point)}));
+        return walls.map(({id, l1, l2, r1, r2}, i) => ({id, p1: records[i].p1, p2: records[i].p2, faces: [{p1: point(l1), p2: point(l2)}, {p1: point(r1), p2: point(r2)}], ends: [{p1: point(l1), p2: point(r1)}, {p1: point(l2), p2: point(r2)}], outline: [l1, l2, r2, r1].map(point)}));
     }
 
     // The elevations that the user has hidden. The core keeps them by their number in the room, and counts them only on their own sheet. When a room
