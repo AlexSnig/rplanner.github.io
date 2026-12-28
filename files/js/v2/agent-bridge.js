@@ -128,7 +128,6 @@ const agentBridge = (() => {
             if (typeof dimensions?.display === 'boolean' && props.dimensions) put(props.dimensions, 'display', Number(dimensions.display));
             if (name in cameras_sensors) for (const key of ['field_view', 'field_view_obstacle']) put(props, key, item[key]);
         }
-        const isHidden = sign => sign?.disabled;
         for (const {id, pr_signs} of Object.values(document.rooms2 || {})) {
             const signs = Object.values(pr_signs || {});
             if (!signs.some(isHidden) || !ROOMS2[id] || Object.values(ROOMS2[id].pr_signs || {}).some(isHidden)) continue;
@@ -167,6 +166,44 @@ const agentBridge = (() => {
             [plan, plans] = sheet;
         }
         project.draw({rooms: 1});
+    }
+
+    // The elevations that the user has hidden. The core keeps them by their number in the room, and counts them only on their own sheet. When a room
+    // gets another corner or another elevation, it shows all of them again. Returns the signs of these rooms and where each elevation is.
+    const isHidden = sign => sign?.disabled;
+    function facesOf(room) {
+        const {prs, SIGNS} = room;
+        Object.assign(room, {SIGNS: {clear() {}}, prs_draw_signs() {}});
+        try {
+            room.prs_get({force: 1});
+            return room.prs.map(({p1, p2}) => ({p1: {...p1}, p2: {...p2}}));
+        } finally {
+            Object.assign(room, {prs, SIGNS});
+            delete room.prs_draw_signs;
+        }
+    }
+    function hiddenElevations() {
+        return Object.values(ROOMS2).filter(({pr_signs}) => Object.values(pr_signs || {}).some(isHidden))
+            .map(room => ({id: room.id, signs: Object.values(room.pr_signs).map(sign => ({...sign})), faces: facesOf(room)}));
+    }
+    // Hides them again after a change: the same places, or the same numbers while the elevations of a room keep their order. Returns how many are lost.
+    function hideAgain(before) {
+        if (!before.length) return 0;
+        const rooms = Object.values(ROOMS2).map(room => ({room, faces: facesOf(room), signs: {}})), turn = (a, b) => Math.abs((LIB.lineAngle(a) - LIB.lineAngle(b) + 540) % 360 - 180);
+        let lost = 0;
+        for (const {id, signs, faces} of before) {
+            if (signs.length !== faces.length) continue; // out of date: the core only has not looked yet
+            const hidden = signs.flatMap((sign, i) => isHidden(sign) ? [i] : []), same = rooms.find(({room}) => room.id === id);
+            let places = hidden.map(i => rooms.map(now => [now, now.faces.findIndex(face => ['p1', 'p2'].every(end => LIB.arePointsEqual(face[end], faces[i][end])))]).find(([, index]) => index >= 0));
+            if (!places.every(Boolean) && same?.faces.length === faces.length && faces.every((face, i) => turn(face, same.faces[i]) < 45)) places = hidden.map(i => [same, i]);
+            places.forEach((place, i) => { if (place) place[0].signs[place[1]] = signs[hidden[i]]; else lost++; });
+        }
+        for (const {room, faces, signs} of rooms) {
+            if (Object.keys(signs).length) room.pr_signs = faces.map((face, i) => signs[i] || {disable: 0});
+            else if (Object.values(room.pr_signs || {}).some(isHidden)) room.pr_signs = [];
+        }
+        if (plan === 'projections') project.draw({rooms: 1});
+        return lost;
     }
 
     function assertIdle() {
@@ -306,7 +343,7 @@ const agentBridge = (() => {
             if (await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet)) throw new Error(CHANGED);
             assertIdle();
         }
-        const before = copy(), known = new Set(graphics()), was = revisionOf(before);
+        const before = copy(), known = new Set(graphics()), was = revisionOf(before), hidden = command.isOtherPlan ? [] : hiddenElevations();
         let outcome, after, changed;
         try {
             window.no_local_save = true;
@@ -314,6 +351,9 @@ const agentBridge = (() => {
                 const result = await command.run(args, agentBridge, notices);
                 mountingHeights.follow(); // it warns about devices above the ceiling, and the agent has to hear that too
                 drawWithRooms();
+                const lost = hideAgain(hidden);
+                if (lost && command.keepsElevations) throw new Error(`The editor would show ${lost} of the elevations again that the user has hidden, because it would not know them any more. Change one wall at a time, together with the ends of the walls that are joined to it. If that is refused too, the user can do it in the editor.`);
+                if (lost) notices.push(`${lost} of the elevations that the user has hidden are gone or shown again: their walls are not the same any more. Tell the user to check the sheet "projections".`);
                 return result;
             });
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));

@@ -65,7 +65,7 @@ test('a copy is on the sheets of its original and keeps its settings', async () 
   await refused(() => copy('duct_indoor_block', { conditioners: 12 }, 'conditioners'), /"duct_indoor_block" .*cannot be left off "ventilation"/);
   // A board of the original plan is one only while its sheet is open.
   for (const sheets of [{ a: 1 }, { a: 1, sockets: 9, cables: 31 }]) {
-    await refused(() => copy('electric_shield_old', sheets, 'sockets'), /cannot be on "init".*Pass "sheet": "init"/);
+    await refused(() => copy('electric_shield_old', sheets, 'sockets'), /not available on "sockets". They belong to: electric_shield_old – init/);
     await call('show_sheet', { sheet: 'sockets' });
     const { sheet, ids: [old] } = await copy('electric_shield_old', sheets);
     assert.deepEqual([sheet, (await record(old)).plan], ['init', sheets]);
@@ -73,7 +73,13 @@ test('a copy is on the sheets of its original and keeps its settings', async () 
   }
   // A new device in the same call must not become one of the original plan without a word.
   await call('show_sheet', { sheet: 'sockets' });
-  await refused(() => call('add_items', { items: [{ name: 'electric_shield_old', ...at(400, 215), props: { id: 'copy', plan: { a: 1 } } }, { name: 'electric_shield_old', ...at(500, 215) }] }), /Pass "sheet": "init"/);
+  await refused(() => call('add_items', { items: [{ name: 'electric_shield_old', ...at(400, 215), props: { id: 'copy', plan: { a: 1 } } }, { name: 'electric_shield_old', ...at(500, 215) }] }), /Only a part of these objects belongs to the original plan.*"sheet": "init"/);
+  // A copy of a board that the original plan does not show goes to a wall that stays after the renovation.
+  await call('show_sheet', { sheet: 'furniture' });
+  const { sheet, ids: [kept] } = await copy('electric_shield_old', { sockets: 9, cables: 31 });
+  assert.deepEqual([sheet !== 'init', (await record(kept)).plan], [true, { sockets: 9, cables: 31 }]);
+  await erase(kept);
+  await refused(() => copy('electric_shield_old', { sockets: 9, cables: 31 }, 'init'), /not available on "init"/);
   // A frame is on the sheets of its devices, whatever the record says.
   const { ids: [socket] } = await call('add_items', { items: [{ name: 'socket', ...at(630, 215), props: { item_id: 20, plan: {} } }] });
   assert.ok(Object.keys((await record(socket)).plan).includes('sockets'));
