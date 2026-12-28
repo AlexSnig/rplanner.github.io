@@ -224,7 +224,18 @@ test('three rooms in a row', async () => {
     await refused(() => set({ plan: { a: 1 }, ...more }), /not there on the other sheets|No room wall within 60 cm/);
   }
   assert.equal((await record(board)).plan.a, undefined);
-  await erase('items', board);
+  // The same goes for one of the original plan that moves, also along one axis, or grows. The core tells where on the sheet of the original plan only.
+  await call('show_sheet', { sheet: 'init' });
+  const { ids: [first_board] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(1111, 250) }] });
+  for (const fields of [{ pc: { x: at(1444, 0).x } }, { pc: at(1444, 250) }]) {
+    await call('show_sheet', { sheet: 'sockets' });
+    await refused(() => call('update_objects', { collection: 'items', changes: [{ id: first_board, set: fields }] }), /No room wall within 60 cm/);
+  }
+  assert.equal(Math.round((await record(first_board)).projection.x), 1105);
+  await call('show_sheet', { sheet: 'sockets' });
+  const { width } = await record(first_board);
+  assert.equal((await call('update_objects', { collection: 'items', changes: [{ id: first_board, set: { width: width + 5 } }] })).sheet, 'init');
+  await erase('items', board, first_board);
   await erase('walls', later);
   await erase('walls', ...ids);
 });
@@ -423,7 +434,42 @@ test('a new wall leaves the older ones and their openings where they are', async
   await call('demolish', { openings: [door] });
   const { ids: [closing] } = await add([[410, 450], [490, 450]]);
   await refused(() => add([[380, 450], [490, 450]]), /would lie on each other/);
-  await erase('walls', closing, doored);
+  // Then neither can the door or the wall come back there, nor can the hole go elsewhere.
+  const onIt = new RegExp(`"${closing}" for 80 cm`);
+  await refused(() => call('demolish', { openings: [door], undo: true }), onIt);
+  await refused(() => call('demolish', { walls: [doored], undo: true }), onIt);
+  await refused(() => erase('openings', door), onIt);
+  await refused(() => change({ [doored]: { holes: { [door]: { p1d: 240 } } } }), onIt);
+  await erase('walls', closing);
+  // Marks that lie on each other: the core keeps the piece between the middles of the two.
+  await call('demolish', { section: { wall: doored, from: 70, to: 140 } });
+  await refused(() => add([[370, 450], [490, 450]]), new RegExp(`wall "${doored}" would lie on each other for 30 cm`));
+  await erase('walls', doored);
+  // An end that is demolished is not inside a new wall any more.
+  const { ids: [short] } = await add([[300, 450], [600, 450]], 10, 'existing');
+  await call('demolish', { section: { wall: short, from: 0, to: 100 } });
+  const { ids: [instead] } = await add([[300, 350], [300, 550]]);
+  assert.deepEqual([await ends(short), await ends(instead)], [[[300, 450], [600, 450]], [[300, 350], [300, 550]]]);
+  await erase('walls', instead, short);
+  // Nothing is cut where the face of the new wall ends before.
+  const { ids: [slanting] } = await add([[300, 450], [600, 550]]);
+  await refused(() => add([[250, 450], [325, 450]], 40), /too near its end to be joined/);
+  assert.deepEqual(await ends(slanting), [[300, 450], [600, 550]]);
+  await erase('walls', slanting);
+  // A thicker wall reaches the one beside it. Walls that cross a little may stay so, but not come nearer.
+  const { ids: [one, two] } = await call('add_walls', { stage: 'new', walls: [450, 465].map(y => ({ p1: at(300, y), p2: at(600, y) })) });
+  await refused(() => change({ [one]: { depth: 40 } }), new RegExp(`"${one}" would lie on wall "${two}" for 300 cm`));
+  await erase('walls', one, two);
+});
+
+test('a new wall tells which devices it covers', async () => {
+  const socket = await place('socket', 400, 212), far = await place('socket', 600, 212);
+  for (const [x, isCovered] of [[409, true], [400, true], [420, false]]) {
+    const { notices = [] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(x, 200), p2: at(x, 695) }] });
+    assert.deepEqual(notices.filter(text => text.includes('covers these devices')).map(text => [text.includes(socket), text.includes(far)]), isCovered ? [[true, false]] : [], `${x}: ${notices}`);
+    await back(); // the room is whole again and keeps its name
+  }
+  await erase('items', socket, far);
 });
 
 test('a column does not cut a wall of a room', async () => {
