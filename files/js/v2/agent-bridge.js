@@ -160,37 +160,44 @@ const agentBridge = (() => {
     // Rooms and their heights are worked out on the sheet of new walls. The core does this on every save, about
     // a second after an edit. Do it at once, or the revision given to the agent would go stale by itself.
     let standing = [], columns = [];
+    // The faces of a wall ("faces" and "ends") and of a column as the core draws them, and their whole sides. Where two objects have the same face, it draws neither.
+    const point = ({x, y}) => ({x, y}), linesOf = (...edges) => edges.flatMap(edge => edge || []).map(({p1, p2}) => ({p1: point(p1), p2: point(p2)}));
+    const wallOf = ({id, depth, p1, p2, edges, eds}) => ({id, depth, p1: point(p1), p2: point(p2), faces: linesOf(edges?.l, edges?.r), ends: linesOf(edges?.s, edges?.e), sides: linesOf(eds?.l, eds?.r), tips: linesOf(eds?.s, eds?.e)});
+    const columnOf = ({id, role, pc, edges, eds}) => ({id, role, pc: point(pc), faces: linesOf(...Object.values(edges || {})), sides: linesOf(...Object.values(eds || {}))});
     function drawWithRooms() {
         const sheet = [plan, plans];
         try {
             [plan, plans] = ['c', 'cd'];
             project.draw({for3d: 1, rooms: 1});
             // Only here the core has the pieces that stay of the walls that are demolished in part.
-            const point = ({x, y}) => ({x, y}), linesOf = edges => (edges || []).map(({p1, p2}) => ({p1: point(p1), p2: point(p2)}));
-            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges, polygon}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []]), ends: linesOf([...edges?.s || [], ...edges?.e || []]), outline: (polygon || []).map(point)}));
-            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({id, role, pc, edges, eds}) => ({id, role, pc: point(pc), faces: linesOf(Object.values(edges || {}).flat()), sides: linesOf(Object.values(eds || {}))}));
+            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(wall => ({...wallOf(wall), id: wall.child || wall.id, outline: (wall.polygon || []).map(point)}));
+            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(columnOf);
         } finally {
             [plan, plans] = sheet;
         }
         project.draw({rooms: 1});
     }
 
-    // The walls of the original plan with the faces that the core gives them on their own sheet. On the other sheets it works out only what stands after the
-    // renovation, and an end that it has moved because a neighbour is demolished keeps its place in "bak". Its own steps run here on copies that are never drawn, so
-    // nothing in the open plan changes.
+    // The walls and the columns of the original plan with the faces that the core gives them on their own sheet. On the other sheets it works out only what stands
+    // after the renovation, and an end that it has moved because a neighbour is demolished keeps its place in "bak". Its own steps run here on copies that are never
+    // drawn, so nothing in the open plan changes.
     function originals() {
-        const kept = {WALLS, PILLARS, plan, plans}, point = ({x, y}) => ({x, y});
+        const kept = {WALLS, PILLARS, plan, plans};
         const records = Object.values(copy().walls).filter(({plan, child}) => plan === 'a' && !child).map(wall => ({...wall, p1: point(wall.p1.bak || wall.p1), p2: point(wall.p2.bak || wall.p2)}));
         const walls = records.map(({id, plan, role, depth, p1, p2}) => Object.assign(Object.create(Wall.prototype), {id, plan, role, depth, p1: new Point(p1), p2: new Point(p2), demount: 0, archive: 0, sectors: {}, holes: {}, sts: {}, eds: {}, neighbors: {}}));
+        const pillars = Object.values(PILLARS).map(pillar => Object.create(pillar, {neighbors: {value: {}}})), corners = ({l1, l2, r1, r2}) => [l1, l2, r2, r1].map(point);
         try {
             [plan, plans] = ['a', 'ab'];
             window.WALLS = Object.fromEntries(walls.map(wall => [wall.id, wall]));
-            window.PILLARS = Object.fromEntries(Object.values(kept.PILLARS).map(pillar => [pillar.id, Object.create(pillar, {neighbors: {value: {}}})]));
+            window.PILLARS = Object.fromEntries(pillars.map(pillar => [pillar.id, pillar]));
             for (const step of ['calc_1', 'link_zones_to_nodes', 'calc_2', 'link_zones_to_edges', 'calc_3']) for (const wall of walls) wall[step]();
+            for (const wall of walls) Object.assign(wall, {polygon: corners(wall), length: LIB.distance(wall.p1, wall.p2)});
+            for (const step of ['build_pts', 'build_edges']) for (const wall of walls) wall[step]();
+            for (const pillar of pillars) if (pillar.role === 'pillar') pillar.build_edges();
         } finally {
             [window.WALLS, window.PILLARS, plan, plans] = [kept.WALLS, kept.PILLARS, kept.plan, kept.plans];
         }
-        return walls.map(({id, l1, l2, r1, r2}, i) => ({id, p1: records[i].p1, p2: records[i].p2, faces: [{p1: point(l1), p2: point(l2)}, {p1: point(r1), p2: point(r2)}], ends: [{p1: point(l1), p2: point(r1)}, {p1: point(l2), p2: point(r2)}], outline: [l1, l2, r2, r1].map(point)}));
+        return {walls: walls.map((wall, i) => ({...wallOf(wall), p1: records[i].p1, p2: records[i].p2, outline: corners(wall)})), columns: pillars.filter(({role}) => role === 'pillar').map(columnOf)};
     }
 
     // The elevations that the user has hidden. The core keeps them by their number in the room, and counts them only on their own sheet. When a room
