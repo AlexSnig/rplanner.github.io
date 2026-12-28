@@ -209,7 +209,10 @@ test('three rooms in a row', async () => {
   const set = fields => call('update_objects', { collection: 'items', changes: [{ id: board, set: fields }] }), { plan } = await record(board);
   assert.ok(plan.a && plan.sockets, JSON.stringify(plan));
   await refused(() => set({ plan: { a: null }, pc: at(1289, 310) }), /No room wall within 60 cm/);
-  await refused(() => set({ plan: { a: null } }), /hangs on a wall that is not there on the other sheets/);
+  for (const sheet of ['init', 'sockets']) { // the core knows the rooms before the renovation only on the first one
+    await call('show_sheet', { sheet });
+    await refused(() => set({ plan: { a: null } }), /hangs on a wall that is not there on the other sheets/);
+  }
   await set({ plan: { a: null }, pc: at(1111, 300) });
   assert.deepEqual([Math.round((await record(board)).projection.x), (await record(board)).plan.a], [1105, undefined]);
   await erase('items', board);
@@ -339,6 +342,23 @@ test('there is one wall in one place', async () => {
   const { ids: [short] } = await add('new', [[250, 560], [350, 560]]);
   await refused(() => add('new', [[250, 560], [580, 562]]), new RegExp(`Wall "${short}" is already in this place`));
   await erase('walls', short);
+  // It does not matter which of the two comes first, also at the very limit.
+  for (const [one, two] of [[[[250, 560], [350, 560]], [[250, 560], [750, 565]]], [[[250, 560], [350, 560]], [[250, 560], [750, 564.9]]]]) for (const [wall, other] of [[one, two], [two, one]]) {
+    const { ids: [there] } = await add('new', wall);
+    await refused(() => add('new', other), new RegExp(`Wall "${there}" is already in this place`));
+    await erase('walls', there);
+  }
+  // Nor does a nearly parallel wall cut off a part of the one that is there.
+  const { ids: [whole] } = await add('new', [[300, 560], [580, 560]]);
+  await refused(() => add('new', [[290, 560], [350, 560.9]]), new RegExp(`Wall "${whole}" is already in this place`));
+  const { ids: [slanting] } = await add('new', [[290, 562], [308, 562.9]]);
+  assert.deepEqual((({ p1, p2 }) => [p1.x, p2.x])(await record(whole, 'walls')), [300, 580]);
+  await erase('walls', slanting);
+  // A wall cannot be moved onto another one either.
+  const { ids: [aside] } = await add('new', [[300, 600], [500, 600]]);
+  await refused(() => change({ [aside]: { p1: at(300, 560), p2: at(500, 560) } }), new RegExp(`Wall "${aside}" would lie on wall "${whole}" for 200 cm`));
+  await change({ [aside]: { p1: at(300, 580), p2: at(500, 580) } });
+  await erase('walls', whole, aside);
   // Beside it, or where it ends, there is room.
   const { ids: more } = await add('new', [[800, 450], [870, 450]], [[650, 460], [750, 460]]);
   await erase('walls', ...more, ...ids);

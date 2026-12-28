@@ -613,7 +613,7 @@ const agentCommands = (() => {
             for (const [i, [low, high]] of limits.entries()) {
                 const step = b[i] - a[i];
                 if (Math.abs(step) < 1e-9) {
-                    if (a[i] <= low || a[i] >= high) return false;
+                    if (a[i] <= low + 1e-6 || a[i] >= high - 1e-6) return false;
                     continue;
                 }
                 const ends = [(low - a[i]) / step, (high - a[i]) / step];
@@ -645,6 +645,8 @@ const agentCommands = (() => {
 
     // How wide and deep a device is drawn. The core stores another size for a frame when it has two rows or only the upper one.
     function sizeOf({name, width, height, socket_group: posts}, item) {
+        const {group, ...drawn} = global_tools[name];
+        if (group === 'lights') ({width, height} = drawn); // their picture is never resized
         if (name !== 'socket_group') return {width: width * (item.width_k || 1), depth: height * (item.height_k || 1)};
         const image = socketsGroup.get_image(posts), {w, h} = image.bbox(svg);
         image.remove();
@@ -662,7 +664,7 @@ const agentCommands = (() => {
         if (!isMoved) {
             if (Math.abs(deeper) > 0.01) item.pc = {x: item.pc.x + deeper * was.x, y: item.pc.y + deeper * was.y};
             if (!from || before.slope_side) return;
-            if (rooms !== roomsOf(before) && !facesFrom(before.pc, rooms).some(({projection, angle}) => turn(angle, before.angle) < 1 && LIB.distance(projection, from) < 1)) {
+            if (Boolean(item.plan?.a) !== Boolean(before.plan?.a) && !facesFrom(before.pc, rooms).some(({projection, angle}) => turn(angle, before.angle) < 1 && LIB.distance(projection, from) < 1)) {
                 throw new Error(`"${item.id}" hangs on a wall that is not there on the other sheets. Pass the "pc" of its new place as well.`);
             }
             // It gets bigger where it is. One that the user has put into a corner may stay there.
@@ -1237,29 +1239,35 @@ const agentCommands = (() => {
                 document.walls[id] = {id, plan, ...kind, depth, height, p1, p2, holes: {}};
                 return id;
             });
-            for (const id of ids) {
-                for (const other of Object.values(document.walls)) {
-                    if (other.id === id) continue;
-                    stopAtFace(document.walls[id], other);
-                    stopAtFace(other, document.walls[id]);
-                }
+            const pairs = ids.flatMap(id => Object.values(document.walls).filter(other => other.id !== id).map(other => [document.walls[id], other]));
+            const checkPlaces = () => { for (const [wall, other] of pairs) checkOverlap(wall, other, ids); };
+            checkPlaces();
+            for (const [wall, other] of pairs) {
+                stopAtFace(wall, other);
+                stopAtFace(other, wall);
             }
-            // Only now the ends are where they will be.
-            for (const id of ids) for (const other of Object.values(document.walls)) if (other.id !== id) checkOverlap(document.walls[id], other, ids);
+            checkPlaces(); // the ends are in other places now
             bridge.restore(document);
             return {ids};
         }
     });
 
-    // Where two walls lie on one line, the core finds no face of them, so no device can be put there. A demolished wall may be built again.
+    // For how many centimetres two walls lie on each other. There the core finds no face of them, so no device can be put on them. A demolished wall
+    // may be built again. Measured from either wall, or the answer could depend on which of them comes first.
+    function overlapOf(wall, other) {
+        if ([wall, other].some(({demount, sectors}) => demount || Object.keys(sectors || {}).length)) return 0;
+        const common = Math.max(...[[wall, other], [other, wall]].map(([one, base]) => {
+            const {u, length} = axesOf(base), [a, b] = [one.p1, one.p2].map(p => ({x: p.x - base.p1.x, y: p.y - base.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
+            const from = Math.max(Math.min(a.along, b.along), 0), to = Math.min(Math.max(a.along, b.along), length);
+            // How far apart they are where they are side by side, not at the far ends.
+            const besideAt = along => Math.abs(a.beside + (b.beside - a.beside) * (along - a.along) / (b.along - a.along));
+            return to > from && besideAt(from) < 1 && besideAt(to) < 1 ? to - from : 0;
+        }));
+        return common > Math.max(wall.depth, other.depth) ? common : 0;
+    }
     function checkOverlap(wall, other, ids) {
-        const {u, length} = axesOf(other), [a, b] = [wall.p1, wall.p2].map(p => ({x: p.x - other.p1.x, y: p.y - other.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
-        const from = Math.max(Math.min(a.along, b.along), 0), to = Math.min(Math.max(a.along, b.along), length), common = to - from;
-        if (other.demount || Object.keys(other.sectors || {}).length || common <= Math.max(wall.depth, other.depth)) return;
-        // How far apart they are where they are side by side, not at the far ends.
-        const besideAt = along => a.beside + (b.beside - a.beside) * (along - a.along) / (b.along - a.along);
-        if (Math.abs(besideAt(from)) >= 1 || Math.abs(besideAt(to)) >= 1) return;
-        throw new Error(ids.includes(other.id) ? `Two of these walls lie on each other for ${round(common)} cm. Pass one wall for this place.`
+        const common = overlapOf(wall, other);
+        if (common) throw new Error(ids.includes(other.id) ? `Two of these walls lie on each other for ${round(common)} cm. Pass one wall for this place.`
             : `Wall "${other.id}" is already in this place: they would lie on each other for ${round(common)} cm. Change it with update_objects, or end the new wall where that one begins.`);
     }
 
@@ -1273,7 +1281,8 @@ const agentCommands = (() => {
             const along = (p.x - host.p1.x) * ux + (p.y - host.p1.y) * uy;
             const from = side(p), slope = side(q) - from;
             if (Math.abs(from) >= host.depth / 2 || along <= host.depth / 2 || along >= length - host.depth / 2 || Math.abs(side(q)) <= host.depth / 2) continue;
-            const t = (Math.sign(side(q)) * host.depth / 2 - from) / slope;
+            const t = (Math.sign(side(q)) * host.depth / 2 - from) / slope, landing = along + t * ((q.x - p.x) * ux + (q.y - p.y) * uy);
+            if (landing < 0 || landing > length) continue; // nearly parallel: they meet beyond the end of the host
             wall[end] = {x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y)};
         }
     }
@@ -1537,7 +1546,13 @@ const agentCommands = (() => {
             const now = bridge.copy();
             checkNothingLost(document, now);
             for (const {id, before, changed, value} of edits) {
-                if (collection === 'walls') checkPairs(before, now.walls[id]);
+                if (collection === 'walls') {
+                    checkPairs(before, now.walls[id]);
+                    if (changed.p1 || changed.p2) for (const other of Object.values(now.walls)) {
+                        const was = document.walls[other.id], common = other.id === id ? 0 : overlapOf(now.walls[id], other);
+                        if (common && !(was && overlapOf(before, edits.find(edit => edit.id === other.id)?.before || was))) throw new Error(`Wall "${id}" would lie on wall "${other.id}" for ${round(common)} cm, and no device could be put there.`);
+                    }
+                }
                 const kept = Object.fromEntries(Object.keys(changed).map(key => [key, value[key]]));
                 checkKept(collection, id, changed.type ? {...kept, type: changed.type} : kept, before, now[collection][id]);
                 // A sheet that goes together with another one.

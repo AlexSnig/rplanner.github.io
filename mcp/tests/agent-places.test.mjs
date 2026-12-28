@@ -223,6 +223,15 @@ test('a deep device does not go through a slanting wall with its corner', async 
   await erase('walls', ...ids);
 });
 
+test('a device fits where its outline only touches a wall, and a lamp is as wide as it is drawn', async () => {
+  const id = await place('socket', 212, 450), lamp = await place('bra', 215, 350), move = (id, y, more) => call('update_objects', { collection: 'items', changes: [{ id, set: { pc: at(id === lamp ? 215 : 212, y), ...more } }] });
+  for (const y of [211.5, 688.5]) await move(id, y);
+  for (const y of [211.4, 688.6]) await refused(() => move(id, y), /would go through another wall/);
+  // The core does not resize the picture of a lamp.
+  for (const more of [{}, { width: 14 }]) await refused(() => move(lamp, 215, more), /the object, 30 cm wide, would go through another wall/);
+  await erase('items', id, lamp);
+});
+
 test('a device does not go through a partition in the middle of a room or a step of its wall', async () => {
   const slider = async (name, x, y) => { const id = await place(name, x, y), { pc } = await record(id); return y => call('update_objects', { collection: 'items', changes: [{ id, set: { pc: { x: pc.x, y } } }] }); };
   // This partition does not touch any wall, so it is no part of the outline of the room.
