@@ -604,10 +604,16 @@ const agentCommands = (() => {
         }));
     }
 
+    // The space of a device in front of its wall: how far from the face, and how far to either side. Half a centimetre is allowed everywhere.
+    function spaceLimits({away, half, deep}) {
+        const side = Math.max(half - 0.5, 0.01);
+        return [[1, Math.max(away + deep / 2 - 0.5, 1.01)], [-side, side]];
+    }
+
     // Whether a device at this place would go through a wall: a face of a room passes through its outline, which is taken from 1 cm in front of its own
     // wall and half a centimetre smaller.
-    function isBlocked(place, rooms, {away, half, deep}) {
-        const out = into(place.angle), along = into(place.angle + 90), start = place.at(0), side = Math.max(half - 0.5, 0.01), limits = [[1, Math.max(away + deep / 2 - 0.5, 1.01)], [-side, side]].map(([low, high]) => [low + 1e-6, high - 1e-6]);
+    function isBlocked(place, rooms, size) {
+        const out = into(place.angle), along = into(place.angle + 90), start = place.at(0), limits = spaceLimits(size).map(([low, high]) => [low + 1e-6, high - 1e-6]);
         const seen = p => [out, along].map(axis => dot({x: p.x - start.x, y: p.y - start.y}, axis));
         return Object.values(rooms).some(({edges}) => (edges || []).some(({p1, p2}) => {
             const a = seen(p1), b = seen(p2);
@@ -750,18 +756,28 @@ const agentCommands = (() => {
         const {walls} = bridge.copy(), drawn = drawnNow(bridge);
         return hangingItems().filter(({props, drawing}) => columnsOf(props, drawn, drawing === 'c').length || (drawing === 'a' ? drawn.originals.some(({id, ...wall}) => placeOn(props, walls[id], [wall])) : standingFor(props, walls, drawn).length));
     }
-    // How much of the place of each of them is inside of a wall or a column, which is 0 for one that is free. The core leaves a face as it is when a wall only lies
-    // over it, and in a room that is not closed nothing else tells.
+    // How much of the space of each of them is inside of walls and columns, from 0 for one that is free. The core leaves a face as it is when a wall only lies over it, and
+    // in a room that is not closed nothing else tells.
     function coveredNow(bridge) {
         const columns = bridge.columns(), corners = ({sides}) => sides.map(({p1}) => p1), outlines = walls => walls.map(({outline}) => outline);
         const bodies = {a: [...outlines(bridge.originals()), ...columns.filter(({role}) => role === 'pillar').map(corners)], c: [...outlines(bridge.standing()), ...columns.map(corners)]};
-        const edges = Object.fromEntries(Object.entries(bodies).map(([drawing, some]) => [drawing, {all: {edges: some.flatMap(body => body.map((p, i) => ({p1: p, p2: body[(i + 1) % body.length]})))}}]));
-        return new Map(hangingItems().map(({id, props, drawing}) => {
-            const [place, size] = spaceOf(ITEMS[id]), across = into(props.angle + 90), side = Math.max(size.half - 0.5, 0.01), near = [-0.01, 0.01]; // a point on an outline is not inside
-            const isInside = ({x, y}) => bodies[drawing].some(body => near.every(dx => near.every(dy => LIB.isPointOverPolygon({x: x + dx, y: y + dy}, body, 0))));
-            const points = [1.1, Math.max(size.away + size.deep / 2 - 0.6, 1.1)].flatMap(away => [-0.9, -0.3, 0.3, 0.9].map(part => ({x: place.at(away).x + part * side * across.x, y: place.at(away).y + part * side * across.y})));
-            return [`${drawing} ${id}`, points.filter(isInside).length + (isBlocked(place, edges[drawing], size) ? 0.5 : 0)];
-        }));
+        return new Map(hangingItems().map(({id, drawing}) => [`${drawing} ${id}`, bodies[drawing].reduce((sum, body) => sum + shareIn(body, ...spaceOf(ITEMS[id])), 0)]));
+    }
+    // The part of the space of a device that lies inside of an outline, from 0 to 1.
+    function shareIn(outline, place, size) {
+        const axes = [into(place.angle), into(place.angle + 90)], start = place.at(0), limits = spaceLimits(size), areaOf = shape => Math.abs(shape.reduce((sum, p, i) => {
+            const q = shape[(i + 1) % shape.length];
+            return sum + p[0] * q[1] - q[0] * p[1];
+        }, 0)) / 2;
+        let shape = outline.map(p => axes.map(axis => dot({x: p.x - start.x, y: p.y - start.y}, axis)));
+        // Cut off what is outside of each of the four sides.
+        for (const [axis, [low, high]] of limits.entries()) for (const beyond of [p => low - p[axis], p => p[axis] - high]) {
+            shape = shape.flatMap((p, i) => {
+                const q = shape[(i + 1) % shape.length], [a, b] = [p, q].map(beyond), cut = a * b < 0 ? [p.map((value, k) => value + (q[k] - value) * a / (a - b))] : [];
+                return a <= 0 ? [p, ...cut] : cut;
+            });
+        }
+        return areaOf(shape) / limits.reduce((area, [low, high]) => area * (high - low), 1);
     }
     // The devices that were held and are still there, but that nothing holds any more.
     function looseSince(held, bridge) {
@@ -880,7 +896,7 @@ const agentCommands = (() => {
         const hanging = onWalls(), held = heldNow(bridge), covered = coveredNow(bridge), cramped = new Set(inWalls().map(({key}) => key));
         return () => {
             const still = new Map(onWalls().map(({key, isFacing}) => [key, isFacing]));
-            const buried = [...coveredNow(bridge)].filter(([key, much]) => much > (covered.get(key) || 0)).map(([key]) => ({id: key.slice(2)}));
+            const buried = [...coveredNow(bridge)].filter(([key, share]) => share > (covered.get(key) || 0) + 0.002).map(([key]) => ({id: key.slice(2)}));
             return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls().filter(({key}) => !cramped.has(key)), ...buried].map(({id}) => id))];
         };
     }
@@ -1881,6 +1897,17 @@ const agentCommands = (() => {
         for (const key of ['pcBak', 'p1d_']) delete hole[key]; // the place before the last dragging: the core would take the opening back to it
     }
 
+    // Keeps the wall and the column of every device as they are given, whatever the core writes there meanwhile.
+    function withOwners(owners, work) {
+        const each = give => owners.forEach(({props, ...keys}) => Object.entries(keys).forEach(([key, id]) => Object.defineProperty(props, key, {...give(id), enumerable: true, configurable: true})));
+        each(id => ({get: () => id, set() {}}));
+        try {
+            return work();
+        } finally {
+            each(id => ({value: id, writable: true}));
+        }
+    }
+
     define('delete_objects', {
         kind: 'edit',
         destructive: true,
@@ -1896,22 +1923,14 @@ const agentCommands = (() => {
             const checkMarks = (filled.length || collection === 'walls') && watchWalls(bridge), isColumn = collection === 'pillars';
             if (isColumn) bridge.drawWithRooms();
             const drawn = drawnNow(bridge), held = isColumn || collection === 'walls' ? heldNow(bridge) : [];
-            // The core deletes the devices of a wall or a column by its ID in them, and that is the first one within half a centimetre, also a demolished one. A device
-            // belongs to the nearest one, and among equal ones to one that stays. What a column holds stays whatever happens to the walls beside it, and the other way round.
-            const owners = isColumn || collection === 'walls' ? Object.values(ITEMS).map(({props}) => props).filter(props => global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)).flatMap(props => {
-                const ownerOf = some => {
-                    const least = Math.min(...some.map(({gap}) => gap)), near = some.filter(({gap}) => gap <= least + 0.01).map(({id}) => id);
-                    return near.find(id => !ids.includes(id)) || near[0];
-                };
-                const columns = columnsOf(props, drawn), walls = wallsOf(props, before, drawn).map(({wall, place}) => ({id: wall.id, gap: place.gap}));
-                if (isColumn) return [[props, 'id_pillar', walls.length ? undefined : ownerOf(columns) || props.id_pillar]];
-                const isElsewhere = props.plan?.a ? before[props.id_wall]?.plan !== 'a' : drawn.inRooms.has(props.id);
-                return columns.length || walls.length || isElsewhere ? [[props, 'id_wall', columns.length ? undefined : ownerOf(walls)]] : [];
+            // The core deletes the devices of a wall or a column by its ID in them. That is the first one within half a centimetre, also a demolished one, and it looks for it
+            // anew while it deletes. A device belongs to the nearest wall or column, and among equal ones to one that stays.
+            const owners = isColumn || collection === 'walls' ? Object.values(ITEMS).map(({props}) => props).filter(props => global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)).map(props => {
+                const all = [...columnsOf(props, drawn).map(({id, gap}) => ({key: 'id_pillar', id, gap})), ...wallsOf(props, before, drawn).map(({wall, place}) => ({key: 'id_wall', id: wall.id, gap: place.gap}))];
+                const least = Math.min(...all.map(({gap}) => gap)), near = all.filter(({gap}) => gap <= least + 0.01), owner = near.find(({id}) => !ids.includes(id)) || near[0];
+                return {props, id_wall: undefined, id_pillar: undefined, ...owner && {[owner.key]: owner.id}};
             }) : [];
-            withoutPointer(() => ids.forEach(id => {
-                for (const [props, key, owner] of owners) props[key] = owner; // again before each one, because the core looks for them anew
-                remove(collection, id);
-            }));
+            withoutPointer(() => withOwners(owners, () => ids.forEach(id => remove(collection, id))));
             if (!checkMarks && !isColumn) return;
             for (const {id} of filled) checkOverlaps(before, bridge.copy().walls, id);
             if (checkMarks) checkMarks(); else bridge.drawWithRooms();

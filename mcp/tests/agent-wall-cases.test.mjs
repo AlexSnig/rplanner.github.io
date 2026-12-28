@@ -240,6 +240,13 @@ test('a socket stays on the box that holds it when the box beside it is deleted'
   const beside = await box(560);
   assert.deepEqual((await drop(beside)).deleted, { pillars: [beside] });
   assert.deepEqual((await erase(old)).deleted.items, [board]);
+  // The same between a wall and a box: the socket goes with the wall and stays without the box.
+  const [ending] = await add('new', [[300, 450], [580, 450], 20]), next = await box(600), end = await socketAt(579.6);
+  assert.deepEqual((await drop(next)).deleted, { pillars: [next] });
+  await call('history', { direction: 'undo' });
+  await call('get_overview');
+  assert.deepEqual((await erase(ending)).deleted.items, [end]);
+  await drop(next);
   // A box that moves over its socket holds it no longer, although its other side is there then.
   const only = await box(600), front = await socketAt(600), over = () => refused(() => change(only, { pc: at(600, 420) }, 'pillars'), new RegExp(`"${front}" .*would not be on a wall of a room any more`));
   await over();
@@ -283,10 +290,18 @@ test('a device does not stay in a corner where the face ends before it', async (
   // One that covers a half of the socket may stay, but not bury it. It is the same from either side.
   for (const y of [430, 470]) {
     const { id: half } = await call('add_pillar', { type: 'gypsum_box', point: at(622, y), width: 40, height: 40 });
-    await refused(() => change(half, { pc: at(622, 450) }, 'pillars'), lost(last));
+    for (const more of [1.8, 6, 20]) await refused(() => change(half, { pc: at(622, y < 450 ? y + more : y - more) }, 'pillars'), lost(last));
     await change(half, { pc: at(622, y < 450 ? 425 : 475) }, 'pillars');
     await undo();
-    if (y < 450) await undo();
+    // From one centimetre that is free to none, and back.
+    await undo();
+    const { id: nearly } = await call('add_pillar', { type: 'gypsum_box', point: at(622, y < 450 ? 436 : 464), width: 40, height: 40 });
+    await refused(() => change(nearly, { pc: at(622, 450) }, 'pillars'), lost(last));
+    await undo();
+    const { id: whole } = await call('add_pillar', { type: 'gypsum_box', point: at(622, 450), width: 40, height: 40 });
+    await change(whole, { pc: at(622, y < 450 ? 436 : 464) }, 'pillars');
+    await undo();
+    await undo();
   }
   await undo();
   await undo();
@@ -326,6 +341,22 @@ test('a device does not stay in a corner where the face ends before it', async (
   assert.equal((await erase(beside)).deleted.items, undefined);
   assert.deepEqual((await erase(upper)).deleted.items, [between]);
   await erase(...Object.keys((await page.evaluate(() => agentBridge.copy())).walls).filter(id => !walls.includes(id)));
+  // The editor makes a wall longer when its neighbour is demolished. On the original plan it still ends where it did.
+  const [stays, goes] = await add('existing', [[300, 450], [550, 450], 40], [[550, 450], [550, 650], 60]), { ids: [aside] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(587, 449.6) }] });
+  await call('demolish', { walls: [goes], items: [aside] });
+  await call('show_sheet', { sheet: 'sockets' });
+  assert.equal((await record(stays, 'walls')).p2.x, at(580, 450).x);
+  assert.equal((await erase(stays)).deleted.items, undefined);
+  assert.deepEqual((await erase(goes)).deleted.items, [aside]);
+  // While the editor deletes a wall, it draws the neighbours and looks anew for the wall of every device. The answer is the same on every sheet.
+  const [holds, joined] = await add('existing', [[300, 450], [550, 450], 20], [[550, 450], [550, 650], 40]), { ids: boards } = await call('add_items', { sheet: 'init', items: [545, 565].map(x => ({ name: 'electric_shield_old', ...at(x, 433) })) });
+  await call('demolish', { walls: [holds], items: boards });
+  for (const sheet of ['init', 'sockets']) {
+    await call('show_sheet', { sheet });
+    assert.deepEqual((await erase(holds)).deleted.items.sort(), [...boards].sort(), sheet);
+    if (sheet === 'init') await undo();
+  }
+  await erase(joined);
 });
 
 test('a device on an end that a demolished section has left goes along with the wall', async () => {

@@ -176,10 +176,12 @@ const agentBridge = (() => {
     }
 
     // The walls of the original plan with the faces that the core gives them on their own sheet. On the other sheets it works out only what stands after the
-    // renovation. Its own steps run here on copies that are never drawn, so nothing in the open plan changes.
+    // renovation, and an end that it has moved because a neighbour is demolished keeps its place in "bak". Its own steps run here on copies that are never drawn, so
+    // nothing in the open plan changes.
     function originals() {
-        const kept = {WALLS, PILLARS, plan, plans}, point = ({x, y}) => ({x, y}), records = Object.values(copy().walls).filter(({plan, child}) => plan === 'a' && !child);
-        const walls = records.map(({id, plan, role, depth, p1, p2}) => Object.assign(Object.create(Wall.prototype), {id, plan, role, depth, p1: new Point(point(p1)), p2: new Point(point(p2)), demount: 0, archive: 0, sectors: {}, holes: {}, sts: {}, eds: {}, neighbors: {}}));
+        const kept = {WALLS, PILLARS, plan, plans}, point = ({x, y}) => ({x, y});
+        const records = Object.values(copy().walls).filter(({plan, child}) => plan === 'a' && !child).map(wall => ({...wall, p1: point(wall.p1.bak || wall.p1), p2: point(wall.p2.bak || wall.p2)}));
+        const walls = records.map(({id, plan, role, depth, p1, p2}) => Object.assign(Object.create(Wall.prototype), {id, plan, role, depth, p1: new Point(p1), p2: new Point(p2), demount: 0, archive: 0, sectors: {}, holes: {}, sts: {}, eds: {}, neighbors: {}}));
         try {
             [plan, plans] = ['a', 'ab'];
             window.WALLS = Object.fromEntries(walls.map(wall => [wall.id, wall]));
