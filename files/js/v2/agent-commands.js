@@ -227,8 +227,9 @@ const agentCommands = (() => {
     }
 
     // Fields that only some models have. The core keeps them in any record.
+    const CAMERA_SWITCHES = ['field_view', 'field_view_obstacle'];
     const MODELS = [
-        [['angle_view', 'radius_view', 'field_view', 'field_view_obstacle'], name => name in cameras_sensors, 'cameras and sensors'],
+        [['angle_view', 'radius_view', ...CAMERA_SWITCHES], name => name in cameras_sensors, 'cameras and sensors'],
         [['waterspots_change_sequence'], name => piping.water_drainage_items.includes(name), 'water outlets']
     ];
     function checkModel(name, keys) {
@@ -337,11 +338,11 @@ const agentCommands = (() => {
         return sheets;
     }
 
-    function showDimensions(given) {
+    function showDimensions(given, {dimensions: now}) {
         if (formOf(given) !== 'an object' || Object.keys(given).some(key => key !== 'display') || !LOOSE['dimensions.display'](given.display)) {
             throw new Error('"dimensions" is {"display": true} or {"display": false}: whether the plan shows the distances to the walls.');
         }
-        return {display: Number(given.display)}; // the core keeps it so
+        return now && Number(now.display) === Number(given.display) ? now : {display: Number(given.display)}; // the core keeps it so
     }
 
     // Fields of an item with rules of their own. "before" is its record.
@@ -371,7 +372,7 @@ const agentCommands = (() => {
                 if (['window_sideworks', 'windowsill'].includes(key)) hole[key] = chooseOption(key, value, own.type === 'windoor' ? 'window_balcony' : own.type, own);
                 else {
                     checkValue(path(key), now);
-                    const letters = {opening: own.opening?.includes('-') ? /^[lr]-[lr]$/ : /^[lr]$/, position: /^[lrc]$/, door_position: /^[lr]$/}[key];
+                    const letters = {opening: (directionOf(own.type) || own.opening)?.includes('-') ? /^[lr]-[lr]$/ : /^[lr]$/, position: /^[lrc]$/, door_position: /^[lr]$/}[key];
                     if (letters && !(own[key] && own[key] !== 'n' && letters.test(now))) throw new Error(`"${path(key)}" cannot be ${JSON.stringify(now)}. Now it is ${JSON.stringify(own[key])}.`);
                     if (own[key] === undefined || key === 'casing' && own.group !== 'doors' || key === 'casements' && own.group !== 'windows') throw new Error(`An opening of type "${own.type}" has no "${key}".`);
                     hole[key] = now;
@@ -381,9 +382,19 @@ const agentCommands = (() => {
         }
         // Several openings may change places, so they are compared when all of them are where they go.
         for (const id of Object.keys(edited)) edited[id] = completeOpening(wall.holes[id], edited[id]);
-        for (const id of Object.keys(edited)) fitOpening(wall, wall.holes[id], edited[id]);
+        for (const id of Object.keys(edited)) {
+            const hole = wall.holes[id], twin = twinOf(wall, hole);
+            if (twin && ['p1d', 'width'].some(key => !same(hole[key], twin[key]))) {
+                throw new Error(`"${id}" and "${twin.id}" are the old and the new door of one opening, so they keep the same place and width. To make another opening, delete the new door and use add_opening.`);
+            }
+            fitOpening(wall, hole, edited[id]);
+        }
         return edited;
     }
+
+    // A new door in the place of an old one: the editor does not draw the old one after the renovation while the two know about each other.
+    const twinOf = ({holes}, hole) => Object.values(holes || {}).find(other => (hole.replacement && other.hasReplacement || hole.hasReplacement && other.replacement)
+        && ['p1', 'p2'].every(end => same(position(other[end]), position(hole[end]))));
 
     // The sizes that the menus of the core allow.
     const limitsOf = ({type, group}) => type === 'ventHole' ? {width: [defs.vent_hole.widthMin, defs.vent_hole.widthMax]} : type === 'windoor' ? {
@@ -392,10 +403,17 @@ const agentCommands = (() => {
     } : group === 'doors' ? {width: [defs.door.widthMin, defs.door.widthMax], height: [defs.door.heightMin, 1e3]}
         : {width: [defs.window.widthMin, defs.window.widthMax], height: [defs.window.heightMin, 1e3]};
 
-    // How far an opening can stand from the middle of its wall. Sliding doors run in two or three layers.
-    function playOf(wall, {type, depth}) {
-        const layers = Number(type.match(/^door_system.*_x(\d)$/)?.[1]) || 1, count = layers === 4 ? 2 : layers;
-        return Math.max(wall.depth / 2 - depth / 2 * count - (count - 1), 0);
+    // Sliding doors run in two or three layers.
+    function layersOf({type, depth}) {
+        const leaves = Number(type.match(/^door_system.*_x(\d)$/)?.[1]) || 1, count = leaves === 4 ? 2 : leaves;
+        return {count, thickness: depth * count + 2 * (count - 1)};
+    }
+    // How far an opening can stand from the middle of its wall.
+    const playOf = (wall, hole) => Math.max((wall.depth - layersOf(hole).thickness) / 2, 0);
+    // The editor draws a sliding system in any wall, so this is no mistake, but somebody has to know.
+    function warnOfLayers(wall, hole, notices) {
+        const {count, thickness} = layersOf(hole);
+        if (count > 1 && thickness > wall.depth) notices.push(`Opening "${hole.id}" sticks out of its wall: ${count} layers of doors need ${round(thickness)} cm, and the wall is ${round(wall.depth)} cm thick.`);
     }
 
     // Fields that belong together, and the limits. "edited" are the fields to look at: older plans have openings of other sizes.
@@ -423,7 +441,7 @@ const agentCommands = (() => {
         const top = (hole.type === 'windoor' ? hole.door_height : hole.height) + (Number(hole.floor_height) || 0);
         if (['height', 'floor_height', 'door_height'].some(has) && hole.type !== 'ventHole' && top > params.total_height) throw new Error(`${what} would end ${round(top)} cm above the floor, and the room is ${params.total_height} cm high.`);
         if (hole.type === 'windoor' && hole.window_height > hole.door_height) throw new Error(`${what}: the window cannot be higher than the door.`);
-        if (has('depth') && hole.depth > wall.depth) throw new Error(`${what} cannot be thicker than its ${wall.depth} cm wall.`);
+        if (has('depth') && hole.depth > wall.depth) throw new Error(`${what} would be ${round(hole.depth)} cm thick. It cannot be thicker than its ${round(wall.depth)} cm wall. Pass a smaller "depth" for the opening.`);
         if (has('position') || has('offset')) {
             const play = playOf(wall, hole), side = Math.sign(hole.offset);
             if (!has('offset')) hole.offset = {l: -play, r: play, c: 0}[hole.position];
@@ -431,7 +449,7 @@ const agentCommands = (() => {
             else if (hole.position !== (side < 0 ? 'l' : side ? 'r' : 'c')) throw new Error(`${what}: "offset" is negative for the position "l", positive for "r" and 0 for "c".`);
             if (Math.abs(hole.offset) > play + 0.01) throw new Error(`${what} can stand at most ${round(play)} cm from the middle of its ${wall.depth} cm wall.`);
         }
-        const overlap = ['p1d', 'width', 'window_width', 'door_width'].some(has) && Object.values(wall.holes).find(other => other.id !== hole.id && Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2 - 0.01);
+        const overlap = ['p1d', 'width', 'window_width', 'door_width'].some(has) && Object.values(wall.holes).find(other => ![hole, twinOf(wall, hole)].includes(other) && Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2 - 0.01);
         if (overlap) throw new Error(`${what} would overlap "${overlap.id}".`);
     }
 
@@ -579,7 +597,12 @@ const agentCommands = (() => {
         }
         const isOwn = ({angle}) => own && turn(angle, own.angle) < 1, near = found.filter(({distance}) => distance <= 60).sort((a, b) => a.distance - b.distance);
         if (!near.length) throw new Error(`No room wall within 60 cm of (${p.x}, ${p.y}). This object has to be placed at a wall of a closed room.`);
-        const alike = near.filter(({distance}) => distance - near[0].distance < 0.01), best = near.find(place => isOwn(place) && place.far < 0.5) || alike.find(isOwn);
+        const alike = near.filter(({distance}) => distance - near[0].distance < 0.01), slide = near.find(place => isOwn(place) && place.far < 0.5), best = slide || alike.find(isOwn);
+        // In a corner the point can mean both walls: the device slides along its own one, or goes to the other, which is nearer.
+        const other = slide && near.find(({distance, angle}) => distance < slide.distance && distance < own.half - 0.5 && turn(angle, own.angle) > 1 && turn(angle, own.angle) < 179);
+        if (other) {
+            throw new Error(`(${round(p.x)}, ${round(p.y)}) is ${round(other.distance)} cm from another wall, and the object is ${round(own.half * 2)} cm wide, so it does not fit into this corner. Pass a point farther along the wall where it belongs.`);
+        }
         if (!best && alike.some(({angle}) => turn(angle, near[0].angle) > 179)) {
             throw new Error(`(${round(p.x)}, ${round(p.y)}) is in the middle of a wall, so the object could be on either side of it. Pass a point nearer to the room where it belongs.`);
         }
@@ -599,7 +622,7 @@ const agentCommands = (() => {
         // The core looks for the wall of a device of the original plan among the rooms before the renovation.
         const rooms = before.plan?.a && Object.keys(ROOMS1).length ? ROOMS1 : ROOMS2;
         const away = from ? (before.pc.x - from.x) * was.x + (before.pc.y - from.y) * was.y + deeper : item.height * scale / 2 - (global_tools[item.name].offset || 0);
-        const {projection, angle, id_room, at} = snapToWall(item.pc, rooms, {angle: before.angle, away});
+        const {projection, angle, id_room, at} = snapToWall(item.pc, rooms, {angle: before.angle, away, half: item.width / 2});
         Object.assign(item, {projection, angle, id_room, pc: at(away)});
         checkPlace(item.pc, 'pc');
     }
@@ -658,13 +681,27 @@ const agentCommands = (() => {
 
     function moveOnReveal(item, before, after) {
         const was = before.holes?.[item.id_hole], now = after.holes?.[item.id_hole], end = 'p' + item.slope_side.at(-1);
-        if (!was || !now || same(position(was[end]), position(now[end])) && before.depth === after.depth && ['depth', 'position', 'offset', 'slopes'].every(key => same(was[key], now[key]))) return false;
-        if (before.depth !== after.depth || dot(axesOf(before).u, axesOf(after).u) < 0.9999 || ['depth', 'position', 'offset', 'slopes'].some(key => !same(was[key], now[key]))) {
+        if (!was || !now) return false;
+        const isChanged = before.depth !== after.depth || dot(axesOf(before).u, axesOf(after).u) < 0.9999 || ['depth', 'position', 'offset', 'slopes'].some(key => !same(was[key], now[key]));
+        if (!isChanged && same(position(was[end]), position(now[end]))) return false;
+        if (isChanged) {
             throw new Error(`"${item.id}" (${toolTitle(item.name)}) is on the reveal of opening "${was.id}", which would change. Delete the device first and place it again after that.`);
         }
         const move = p => ({...p, x: p.x + now[end].x - was[end].x, y: p.y + now[end].y - was[end].y});
         Object.assign(item, {pc: move(item.pc), projection: move(item.projection)});
         return true;
+    }
+
+    // The comment of a device points at it. Like in the editor, its text goes along with a device that is moved, and stays where it is when a wall
+    // takes the device along. "places" are the centres before the change, by ID.
+    function moveComments(places, isTextMoved) {
+        for (const comment of Object.values(COMMENTS)) {
+            const was = places[comment.id_item], now = ITEMS[comment.id_item]?.props.pc;
+            if (!isPoint(was) || !isPoint(now) || same(position(was), position(now))) continue;
+            comment.p = position(now);
+            if (isTextMoved) comment.pc = {x: comment.pc.x + now.x - was.x, y: comment.pc.y + now.y - was.y};
+            comment.draw();
+        }
     }
 
     // The devices whose place is on the face of a wall. The rooms before the renovation are up to date only on their own sheet.
@@ -680,19 +717,28 @@ const agentCommands = (() => {
         }).map(({props}) => props.id);
     }
 
-    // What the user has given a room: its names, zones and finishes.
+    // What the user has given a room: its names, zones, finishes and the elevations that are switched off.
     function contentOf(room) {
         const names = [room.name, ...(room.zones || []).map(({name}) => name)].filter(name => name && name !== 'none');
         const count = value => value && typeof value === 'object' ? Object.entries(value).reduce((sum, [key, inner]) => sum + count(inner) + (key === 'parts' ? Object.keys(inner || {}).length : 0), value.exist ? 1 : 0) : 0;
-        return {names, finishes: count({...room, edges: 0, points: 0, polygon: 0}), parts: ['delimiters', 'rigels'].reduce((sum, key) => sum + Object.keys(room[key] || {}).length, 0)};
+        return {names, finishes: count({...room, edges: 0, points: 0, polygon: 0}), hidden: Object.values(room.pr_signs || {}).filter(sign => sign?.disabled).length, parts: ['delimiters', 'rigels'].reduce((sum, key) => sum + Object.keys(room[key] || {}).length, 0)};
+    }
+
+    // With any other corner of a room, the core forgets which of its elevations are hidden. While the walls keep their order, the signs belong to the same ones.
+    function keepSigns(before) {
+        for (const {id, pr_signs, edges = []} of Object.values(before)) {
+            const room = ROOMS2[id], signs = Object.values(pr_signs || {}).map(sign => ({...sign}));
+            if (!room || !signs.some(({disabled}) => disabled) || room.edges.length !== edges.length) continue;
+            if (edges.every((edge, i) => turn(LIB.lineAngle(edge), LIB.lineAngle(room.edges[i])) < 45)) room.pr_signs = signs;
+        }
     }
 
     // The core knows a room again by its corners. When it does not, it makes a new one, without the name and the finishes.
     function checkRoomsKept(before, now) {
         for (const room of Object.values(before)) {
-            const was = contentOf(room), is = now[room.id] ? contentOf(now[room.id]) : {names: [], finishes: 0, parts: 0};
-            if (was.names.every(name => is.names.includes(name)) && is.finishes >= was.finishes && is.parts >= was.parts) continue;
-            throw new Error(`Room "${room.id}"${was.names[0] ? ` (${was.names[0]})` : ''} would lose its name, zones or finishes, because the editor would not know it again. Change one wall at a time, together with the ends of the walls that are joined to it. If that is refused too, the user can change the wall in the editor and name the room again.`);
+            const was = contentOf(room), is = now[room.id] ? contentOf(now[room.id]) : {names: [], finishes: 0, parts: 0, hidden: 0};
+            if (was.names.every(name => is.names.includes(name)) && ['finishes', 'parts', 'hidden'].every(key => is[key] >= was[key])) continue;
+            throw new Error(`Room "${room.id}"${was.names[0] ? ` (${was.names[0]})` : ''} would lose its name, zones, finishes or hidden elevations, because the editor would not know it again. Change one wall at a time, together with the ends of the walls that are joined to it. If that is refused too, the user can change the wall in the editor and name the room again.`);
         }
     }
 
@@ -737,13 +783,15 @@ const agentCommands = (() => {
         if (wrong) throw new Error(`"${wrong}" of a new object cannot be set. ${['pc', 'angle'].includes(wrong) ? 'Pass x, y and angle beside "name".' : `Fields for "props": ${open.join(', ')}.`}`);
         checkModel(name, Object.keys(props));
         checkPlace({x, y}, 'x, y');
-        const own = !isCopy ? props : isFrame ? {} : {width: props.width || undefined, height: props.height || undefined}, asked = {width: width ?? own.width, height: height ?? own.height};
+        // Some records have no size of their own, and neither does their catalogue.
+        const own = !isCopy ? props : isFrame ? {} : {width: props.width || settings.width && props.width, height: props.height || settings.height && props.height}, asked = {width: width ?? own.width, height: height ?? own.height};
         const size = {width: asked.width ?? settings.width, height: asked.height ?? settings.height};
         for (const [key, value] of Object.entries(asked)) if (value !== undefined) checkValue(key, value);
         const {over_floor: mount, ...rest} = withoutOwn(props, OWN_FIELDS), given = {};
         if (posts.length) rest.socket_group = [...(rest.socket_group || [{name}]), ...posts.map(name => ({name}))];
         if (rest.socket_group) checkPosts(rest.socket_group);
         const model = {name: isFrame ? 'socket_group' : name, socket_group: rest.socket_group || [{name}]};
+        if (isCopy && isFrame) delete rest.plan; // it follows from the devices
         if (rest.plan && !isFrame) {
             const known = keysOf(settings.plan);
             rest.plan = sheetsFor(Object.fromEntries(Object.entries(keysOf(rest.plan)).filter(([sheet]) => sheet in known)), {name});
@@ -762,6 +810,9 @@ const agentCommands = (() => {
         if (given.scale_x) rest.scale_y ??= 1;
         const item = new Item({...rest, ...given, name: rest.socket_group ? 'socket_group' : name, ...size, ...pose});
         ITEMS[item.props.id] = item;
+        // A new object gets the usual sheets and settings of its kind, but a copy is like its original.
+        if (isCopy && rest.plan && !isFrame) for (const sheet of Object.keys(item.props.plan)) if (!(sheet in rest.plan)) delete item.props.plan[sheet];
+        if (isCopy && 'name' in props && name in cameras_sensors) for (const key of CAMERA_SWITCHES) if (!(key in props)) delete item.props[key];
         if (Object.entries(asked).some(([key, value]) => value !== undefined && !same(value, item.props[key]))) {
             throw new Error(isFrame ? 'The size of a frame follows from its devices. Leave out "width" and "height".' : `The editor did not keep the size of "${name}": it is ${item.props.width} × ${item.props.height} cm.`);
         }
@@ -865,7 +916,14 @@ const agentCommands = (() => {
         if (name === 'openings') {
             const owners = Object.values(WALLS).filter(wall => wall.holes?.[id]);
             if (!owners.length) throw new Error(`No opening "${id}".`);
-            for (const wall of owners) delete wall.holes[id];
+            // Like in the editor, what is on the reveal goes with the opening, and so do the lines of a ventilation hole.
+            for (const item of Object.values(ITEMS)) if (item.props.slope_side && item.props.id_hole === id) item.delete();
+            for (const wall of owners) {
+                const hole = wall.holes[id], twin = twinOf(wall, hole);
+                if (hole.type === 'ventHole') manager_lining.item_delete(hole); else delete_rooms_slopes(wall, hole);
+                if (twin) for (const mark of ['replacement', 'hasReplacement']) delete twin[mark];
+                delete wall.holes[id];
+            }
             return;
         }
         if (name === 'room_dividers') {
@@ -1091,7 +1149,6 @@ const agentCommands = (() => {
                 if (!button) throw new Error(`Nothing to ${direction}.`);
                 button.click();
                 await bridge.settled();
-                bridge.repairStep();
             }
             return {direction, sheet: bridge.activeSheet()};
         }
@@ -1163,13 +1220,16 @@ const agentCommands = (() => {
         window: ['window', 'r'], window_balcony: ['windoor', 'r-l'], french_window: ['french_window', 'r'],
         french_window_coupe: ['french_window_coupe', 'r-l'], french_window_double: ['french_window_double', 'r'], ventilation_hole: ['ventHole']
     };
+    const directionOf = type => Object.entries(OPENINGS).find(([name, [native]]) => native === type || name === type)?.[1][1];
     // Sliding systems set their own place across the wall.
     const CENTRED = /^(doorway|door_penal|door_system)/;
 
-    function newHole(name, wall, {distance, width, height, floor_height, opening}) {
-        const [type, direction] = OPENINGS[name];
-        const size = defs[type] || defs[name] || defs.door;
-        if (type === 'windoor' && opening && !opening.includes('-')) throw new Error('A balcony block opens one of: l-l, l-r, r-l, r-r.');
+    function newHole(name, wall, {distance, width, height, floor_height, opening, depth}) {
+        const [type, direction = 'n'] = OPENINGS[name];
+        const size = defs[type] || defs[name] || defs.door, thickness = depth ?? Math.min(name.startsWith('door') ? defs.door.depth : size.depth, wall.depth);
+        if (opening && direction === 'n') throw new Error(`"${name}" has no leaf that opens. Leave out "opening".`);
+        if (opening && opening.includes('-') !== direction.includes('-')) throw new Error(`"${name}" opens one of: ${direction.includes('-') ? 'l-l, l-r, r-l, r-r' : 'l, r'}.`);
+        if (depth !== undefined && type === 'ventHole') throw new Error('A ventilation hole goes through the whole wall. Leave out "depth".');
         const hole = {id: LIB.id(), plan, type, p1d: distance};
         if (type === 'ventHole') return {...hole, width: width || size.width, height: height || size.height};
         hole.opening = opening || direction;
@@ -1178,12 +1238,12 @@ const agentCommands = (() => {
             const total = width || size.window_width + door;
             if (total < door + size.window.width_min) throw new Error(`A balcony block has to be at least ${door + size.window.width_min} cm wide.`);
             return {...hole, group: 'windows', width: total, window_width: total - door, window_height: size.window_height, door_width: door,
-                door_height: height || size.door_height, floor_height: floor_height ?? size.floor_height, door_position: hole.opening.at(-1), depth: size.depth, slopes: size.slopes};
+                door_height: height || size.door_height, floor_height: floor_height ?? size.floor_height, door_position: hole.opening.at(-1), depth: thickness, slopes: size.slopes};
         }
-        if (/window/.test(type)) return {...hole, group: 'windows', width: width || size.width, height: height || size.height, depth: size.depth,
+        if (/window/.test(type)) return {...hole, group: 'windows', width: width || size.width, height: height || size.height, depth: thickness,
             floor_height: floor_height ?? size.floor_height, slopes: size.slopes};
-        return {...hole, group: 'doors', width: width || size.width || defs.door.width, height: height || (type === 'door_garage' && size.height) || defs.door.height, depth: defs.door.depth,
-            ...(!CENTRED.test(type) && {position: 'r', offset: wall.depth / 2 - defs.door.depth / 2})};
+        return {...hole, group: 'doors', width: width || size.width || defs.door.width, height: height || (type === 'door_garage' && size.height) || defs.door.height, depth: thickness,
+            ...(!CENTRED.test(type) && {position: 'r', offset: (wall.depth - thickness) / 2})};
     }
 
     define('add_opening', {
@@ -1195,18 +1255,22 @@ const agentCommands = (() => {
             width: number('Defaults to the size the editor uses for this type.', {minimum: 10, maximum: 1000}),
             height: number('Opening height.', {minimum: 10, maximum: 1000}),
             floor_height: number('Window sill height.', {minimum: 0, maximum: 1000}),
+            depth: number('Thickness of the frame or of one leaf, not more than the wall. Defaults to the type, or to a thinner wall.', {minimum: 1, maximum: 100}),
             opening: {enum: ['l', 'r', 'l-l', 'l-r', 'r-l', 'r-r'], description: 'Which way it opens. Single doors take two letters, double doors one.'}
         },
         required: ['wall', 'type', 'distance'],
         sheet: ({wall}) => record('walls', wall).plan === 'c' ? 'create_walls' : 'init',
-        run({wall: wallId, type, ...options}, bridge) {
+        run({wall: wallId, type, ...options}, bridge, notices) {
             const wall = record('walls', wallId);
             const hole = newHole(type, wall, options), document = bridge.copy();
             const overlap = Object.values(wall.holes || {}).find(other => Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2);
             if (overlap) throw new Error(`The opening overlaps "${overlap.id}".`);
             placeHole(wall, hole);
             mountingHeights.fitOpenings({holes: [hole]});
-            fitOpening(wall, hole, ['width', 'height', 'window_width', 'window_height', 'door_height', 'floor_height']);
+            fitOpening(wall, hole, ['width', 'height', 'window_width', 'window_height', 'door_height', 'floor_height', 'depth']);
+            warnOfLayers(wall, hole, notices);
+            const usual = defs[hole.type]?.depth;
+            if (options.depth === undefined && hole.depth < usual) notices.push(`Opening "${hole.id}" is ${round(hole.depth)} cm thick, like its wall. The usual thickness of "${type}" is ${usual} cm.`);
             (document.walls[wallId].holes ||= {})[hole.id] = hole;
             bridge.restore(document);
             if (!WALLS[wallId].holes[hole.id]) throw new Error('The editor rejected this opening.');
@@ -1348,7 +1412,7 @@ const agentCommands = (() => {
         },
         required: ['collection', 'changes'],
         run({collection, changes}, bridge, notices) {
-            const document = bridge.copy(), edits = [], types = [];
+            const document = bridge.copy(), edits = [], types = [], places = Object.fromEntries(Object.values(document.items).map(({id, pc}) => [id, pc]));
             for (const {id, set} of changes) {
                 record(collection, id);
                 if ('id' in set && set.id !== id) throw new Error('IDs cannot be changed.');
@@ -1382,6 +1446,7 @@ const agentCommands = (() => {
             if (collection === 'walls') rebuildWalls(document, edits, bridge);
             else bridge.restore(document);
             if (isBuilding && collection !== 'walls') bridge.drawWithRooms();
+            if (isBuilding) keepSigns(document.rooms2);
             for (const [id, type] of types) retype(id, type);
             if (types.length) bridge.restore(bridge.copy());
             const now = bridge.copy();
@@ -1389,6 +1454,9 @@ const agentCommands = (() => {
             for (const {id, before, changed, value} of edits) {
                 const kept = Object.fromEntries(Object.keys(changed).map(key => [key, value[key]]));
                 checkKept(collection, id, changed.type ? {...kept, type: changed.type} : kept, before, now[collection][id]);
+                // A sheet that goes together with another one.
+                const returned = collection === 'items' && changed.plan && Object.keys(now.items[id].plan).find(sheet => !(sheet in value.plan));
+                if (returned) throw new Error(`"${id}" (${toolTitle(value.name)}) cannot be taken off "${sheetName(returned)}" while it is on ${Object.keys(value.plan).map(sheet => `"${sheetName(sheet)}"`).join(', ')}: the editor puts it back there.`);
                 if (collection === 'walls') for (const hole of Object.values(value.holes || {})) checkKept('walls', hole.id, Object.fromEntries(OPENING_FIELDS.map(key => [key, hole[key]])), before.holes[hole.id], now.walls[id].holes[hole.id]);
             }
             if (isBuilding) {
@@ -1396,6 +1464,7 @@ const agentCommands = (() => {
                 const still = new Set(onWalls()), lost = hanging.find(id => !still.has(id));
                 if (lost) throw new Error(`"${lost}" (${toolTitle(ITEMS[lost].props.name)}) would not be on a wall of a room any more, or another wall would stand in its place. Move or delete the device first.`);
             }
+            moveComments(places, !isBuilding);
             checkHeights(raised, excess, hung);
             for (const {id, set} of changes) {
                 const before = edits.find(edit => edit.id === id).before;
@@ -1420,6 +1489,10 @@ const agentCommands = (() => {
         const edited = changeOpenings(value, before, openings);
         // Like the editor: what would stick out of its wall goes to the middle of it.
         for (const hole of Object.values(value.holes)) {
+            if (changed.depth < before.depth && hole.depth > changed.depth) {
+                throw new Error(`Opening "${hole.id}" is ${round(hole.depth)} cm thick and would stick out of a ${round(changed.depth)} cm wall. Change both at once: {"depth": ${changed.depth}, "holes": {"${hole.id}": {"depth": ${changed.depth}}}}.`);
+            }
+            if (changed.depth || edited[hole.id]?.includes('depth')) warnOfLayers(value, hole, notices);
             const isAsked = ['position', 'offset'].some(key => edited[hole.id]?.includes(key));
             if (isAsked || !changed.depth && !edited[hole.id]?.includes('depth') || !(Math.abs(hole.offset) > playOf(value, hole) + 0.01)) continue;
             value.holes[hole.id] = {...hole, position: 'c', offset: 0};
@@ -1433,6 +1506,7 @@ const agentCommands = (() => {
             value.holes[hole.id] = {...hole};
             placeHole(value, value.holes[hole.id]);
         }
+        if (!before.holes) delete value.holes;
     }
 
     // The core deletes records that it cannot read, and says so only to its log.
@@ -1455,7 +1529,7 @@ const agentCommands = (() => {
     define('delete_objects', {
         kind: 'edit',
         destructive: true,
-        description: 'Delete objects. Lines attached to a deleted item and items mounted on a deleted wall go with it. The reply lists everything removed.',
+        description: 'Delete objects. Lines attached to a deleted item, items mounted on a deleted wall and those on the reveal of a deleted opening go with it. The reply lists everything removed.',
         input: {
             collection: {enum: ['openings', 'room_dividers', 'ceiling_beams', ...collections.filter(name => name !== 'rooms2')], description: 'openings = doors and windows, room_dividers = lines of divide_room, ceiling_beams = ceiling_rigel of add_beam.'},
             ids: list(text('Object ID'), 'IDs to delete')

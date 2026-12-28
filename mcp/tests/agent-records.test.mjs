@@ -46,6 +46,28 @@ test('any device can be copied with its whole record', async () => {
   await erase(...ids);
 });
 
+test('a copy is on the sheets of its original and keeps its settings', async () => {
+  const copyOf = async (id, x, y) => { const whole = await record(id); return record((await call('add_items', { items: [{ name: whole.name, ...at(x, y), props: whole }] })).ids[0]); };
+  const { ids: [board, collector, camera, duct] } = { ids: [await place('electric_shield', 300, 215), await place('radiator_collector', 215, 400), await place('dome_camera', 500, 215), await place('duct_indoor_block', 500, 400)] };
+  for (const [id, sheet, x, y] of [[board, 'cables', 400, 215], [collector, 'radiators', 215, 500]]) {
+    await call('update_objects', { collection: 'items', changes: [{ id, set: { plan: { [sheet]: null } } }] });
+    const { id: copy, plan } = await copyOf(id, x, y);
+    assert.deepEqual(plan, (await record(id)).plan, sheet);
+    await erase(copy);
+  }
+  await editor.page.evaluate(id => { delete ITEMS[id].props.field_view_obstacle; project.localSave(); }, camera);
+  await call('get_overview');
+  const { id: other, field_view_obstacle } = await copyOf(camera, 560, 215);
+  assert.equal(field_view_obstacle, undefined, 'the user has switched the obstacles off');
+  // The editor would put it back without a word.
+  await refused(() => call('update_objects', { collection: 'items', changes: [{ id: duct, set: { plan: { ventilation: null }, width: 100 } }] }), /cannot be taken off "ventilation" while it is on "conditioners"/);
+  // A frame is on the sheets of its devices, whatever the record says.
+  const { ids: [socket] } = await call('add_items', { items: [{ name: 'socket', ...at(630, 215), props: { item_id: 20, plan: {} } }] });
+  assert.ok(Object.keys((await record(socket)).plan).includes('sockets'));
+  await refused(() => call('add_items', { items: [{ name: 'sofa', ...at(500, 500), props: { id: 'copy', width: 0 } }] }), /"width" is a number from 0.1/);
+  await erase(board, collector, camera, other, duct, socket);
+});
+
 test('the devices of a frame are a list of known ones', async () => {
   const sofa = await place('sofa', 450, 450);
   await refused(() => set(sofa, { socket_group: {} }), /is not a frame/);
@@ -199,11 +221,20 @@ test('a light group can be edited with its own type', async () => {
 });
 
 test('a whole record can be written back', async () => {
+  const sofa = await place('sofa', 512.0403, 500), x = () => page.evaluate(id => [ITEMS[id].props.pc.x, agentBridge.copy().items[id].pc.x], sofa);
   for (const collection of ['walls', 'rooms2', 'items', 'cables', 'cables_socket']) {
     const ids = (await call('list_objects', { collection })).objects.map(({ id }) => id), { objects, revision } = await call('get_objects', { collection, ids });
     const reply = await call('update_objects', { collection, changes: objects.map(({ id, ...fields }) => ({ id, set: fields })) });
     assert.equal(reply.revision, revision, collection);
+    assert.match(String(reply.notices), /Nothing has changed/, collection);
   }
+  // Nothing was read again: that would cut 512.0403 to 512.04, and that to 512.039. When it does happen, it is no edit.
+  assert.deepEqual(await x(), [512.0403, 512.04]);
+  const { revision } = editor;
+  for (let i = 0; i < 3; i++) await page.evaluate(() => agentBridge.restore(agentBridge.copy()));
+  assert.deepEqual(await x(), [512.039, 512.039]);
+  assert.equal((await call('get_overview')).revision, revision);
+  await erase(sofa);
 });
 
 test('a frame goes to any sheet of its devices', async () => {

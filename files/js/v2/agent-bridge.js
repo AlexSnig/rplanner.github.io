@@ -21,15 +21,38 @@ const agentBridge = (() => {
     // the same number, even with the same drawing, so every save forgets the steps that it replaces.
     const steps = new Set();
     const isAgentStep = number => steps.has(number);
-    let watchedSave, isMissed = false; // the user has changed something while saving was off
+    let watchedSave, watchedLoad, isOpening = false, isUsersSave = false, readAs = {};
     function watchSteps() {
+        if (project.load !== watchedLoad) {
+            const load = project.load;
+            // The native undo and redo read a step with the core, which changes some values on the way. They are put right at once, and what else
+            // the drawing looks like then is remembered, so that it is not taken for work of the user.
+            project.load = watchedLoad = function(source, done, ...rest) {
+                return load.call(this, source, source !== 'local' ? done : () => {
+                    try {
+                        if (repair(JSON.parse(storage[copy_counter]))) project.draw({rooms: 1});
+                        readAs = {number: copy_counter, revision: revisionNow()};
+                    } catch (error) {
+                        console.error(error);
+                    }
+                    done?.();
+                }, ...rest);
+            };
+        }
         if (project.localSave === watchedSave) return;
         const save = project.localSave;
         project.localSave = watchedSave = function(options) {
-            if (window.no_local_save && !options?.is_change_group) isMissed = true;
-            const last = copy_counter, result = save.apply(this, arguments);
-            if (copy_counter !== last) for (const number of steps) if (number >= copy_counter) steps.delete(number);
-            return result;
+            // The core makes a step of the history out of an opened sheet, and a step after an undo takes "redo" away from the user.
+            // Sheets open on timers. What the user changes meanwhile is saved as ever.
+            const isSheet = isOpening && options?.is_change_group, saving = window.no_local_save, last = copy_counter;
+            if (isOpening && !isSheet) isUsersSave = true;
+            if (isSheet) window.no_local_save = true;
+            try {
+                return save.apply(this, arguments);
+            } finally {
+                if (isSheet) window.no_local_save = saving;
+                if (copy_counter !== last) for (const number of steps) if (number >= copy_counter) steps.delete(number);
+            }
         };
     }
     // Some menus of the core only mark the drawing as changed, and the next click on it saves. An agent does not click, so what the user
@@ -40,7 +63,8 @@ const agentBridge = (() => {
         const last = JSON.parse(storage[copy_counter] || '{}'), hidden = rooms => JSON.stringify(Object.values(rooms || {}).map(({id, pr_signs}) =>
             [id, Object.entries(pr_signs || {}).filter(([, sign]) => sign?.disabled).map(([index]) => index)]).filter(([, signs]) => signs.length));
         if (!project.need_saving && hidden(last.rooms2) === hidden(project.copy().rooms2)) return;
-        if (revisionOfRecord(JSON.stringify(project.localCopy())) !== revisionOfStep(copy_counter)) {
+        const now = revisionNow();
+        if (now !== revisionOfStep(copy_counter) && !(readAs.number === copy_counter && readAs.revision === now)) {
             watchSteps();
             project.localSave();
         }
@@ -69,11 +93,11 @@ const agentBridge = (() => {
 
     // The revision depends on content only, so it survives a page reload. Walls that are not square to the axes
     // move by about 1e-11 cm every time they are drawn, and the core writes dimensions.display as true at first and as 1
-    // later. None of this is an edit. Other flags are not alike: the core shows a height only when over_floor.display is true, and demolishes an item only when demount is 1.
+    // later. Coordinates are cut to 0.001 cm, and 256.08 becomes 256.079 with the next reading. None of this is an edit. Other flags are not alike: the core shows a height only when over_floor.display is true, and demolishes an item only when demount is 1.
     function revisionOf(document) {
         const text = JSON.stringify(drawingOf(document), (key, value) => isDerived(key, value) ? undefined :
             key === 'dimensions' && typeof value?.display === 'boolean' ? {...value, display: Number(value.display)} :
-            typeof value === 'number' ? Math.round(value * 1e6) / 1e6 : value);
+            typeof value === 'number' ? Math.round(value * (['x', 'y'].includes(key) ? 100 : 1e6)) / 1e6 : value);
         let a = 0xdeadbeef, b = 0x41c6ce57;
         for (let i = 0; i < text.length; i++) {
             const code = text.charCodeAt(i);
@@ -104,11 +128,6 @@ const agentBridge = (() => {
             if (name in cameras_sensors) for (const key of ['field_view', 'field_view_obstacle']) put(props, key, item[key]);
         }
         return isRepaired;
-    }
-
-    // The native undo reads the plan too.
-    function repairStep() {
-        if (repair(JSON.parse(storage[copy_counter]))) project.draw({rooms: 1});
     }
 
     // The same steps as the native undo, without changing the sheet or the view.
@@ -148,6 +167,8 @@ const agentBridge = (() => {
         if (pointerDown || typing || window.drawing || manager_lining.get_all_lining().some(lining => lining.source_id)) {
             throw new Error('The user is in the middle of an edit in this tab. Retry in a few seconds.');
         }
+        // A tool of the core has switched saving off, and an edit now would be lost, or would switch it on too early.
+        if (window.no_local_save) throw new Error('The editor does not save at the moment. Retry in a few seconds. If that does not help, the user has to reload the page.');
     }
 
     async function settled(timeout = 10000) {
@@ -171,6 +192,7 @@ const agentBridge = (() => {
         const {number, viewbox, plan: sheet, plan_group: group, rooms, ...drawing} = JSON.parse(text);
         return revisionOf(drawing);
     }
+    const revisionNow = () => revisionOfRecord(JSON.stringify(project.localCopy()));
 
     // Tells whether the user has changed the drawing meanwhile.
     async function showSheet(sheet) {
@@ -185,22 +207,17 @@ const agentBridge = (() => {
         const isChanged = tabs.length > 1 && await showSheet('create_walls');
         const tab = tabs[tabs.length - 1];
         await settled();
-        // The core makes a step of the history out of this, and a step after an undo takes "redo" away from the user.
-        const saving = window.no_local_save;
         watchSteps();
-        isMissed = false;
-        window.no_local_save = true;
+        isUsersSave = false;
+        isOpening = true;
         try {
             tab.click();
             await settled();
         } finally {
-            window.no_local_save = saving;
-            // Sheets open on timers. What the user has changed meanwhile was not saved, so save it now.
-            if (!saving && isMissed) project.localSave();
+            isOpening = false;
         }
-        const isUser = isMissed;
         if (activeSheet() !== sheet) throw new Error(`The editor did not open the sheet "${sheet}".`);
-        return isChanged || isUser;
+        return isChanged || isUsersSave;
     }
 
     // The core reports problems through these functions and carries on, so collect them. The user sees the warnings of a command
@@ -277,14 +294,16 @@ const agentBridge = (() => {
             assertIdle();
         }
         const before = copy(), known = new Set(graphics()), was = revisionOf(before);
-        let outcome, heights, after, changed;
+        let outcome, after, changed;
         try {
             window.no_local_save = true;
-            outcome = await watch(notices => command.run(args, agentBridge, notices));
+            outcome = await watch(async notices => {
+                const result = await command.run(args, agentBridge, notices);
+                mountingHeights.follow(); // it warns about devices above the ceiling, and the agent has to hear that too
+                drawWithRooms();
+                return result;
+            });
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
-            // It warns about devices above the ceiling, and the agent has to hear that too.
-            heights = await watch(() => mountingHeights.follow());
-            drawWithRooms();
             after = copy();
             changed = revisionOf(after) !== was; // a record that cannot be read would stop every command after this one
             tool_deactivate();
@@ -299,13 +318,15 @@ const agentBridge = (() => {
                 tool_deactivate();
                 // Most mistakes are found before anything has changed. Reading the plan again would only cost time then.
                 if (!isUntouched(before, known)) {
-                    restore(before, known);
-                    drawWithRooms();
+                    const {failures} = await watch(() => {
+                        restore(before, known);
+                        drawWithRooms();
+                    });
+                    if (failures.length) throw new Error(failures.join('; '));
                 }
                 isSame = revisionOf(copy()) === was;
                 window.no_local_save = false; // the user may work while the sheet is opening
                 if (activeSheet() !== sheet && await showSheet(sheet)) isSame = false;
-                await watch(() => mountingHeights.follow()); // forgets the warnings about the refused edit
             } catch (failure) {
                 isSame = false;
                 console.error(failure);
@@ -313,19 +334,20 @@ const agentBridge = (() => {
             } finally {
                 window.no_local_save = false;
             }
+            // Forgets the warnings about the refused edit, whatever else has failed.
+            await watch(() => mountingHeights.follow()).catch(console.error);
             // Opening a sheet can tidy the same drawing up.
             if (isSame) rolledBack = {was: args.revision, now: revisionOf(copy())};
             throw error;
         }
         try {
             outcome.show();
-            heights.show();
         } catch (error) {
             console.error(error); // the edit is done
         }
         command.committed?.();
         const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
-        const notices = [...outcome.notices, ...heights.notices];
+        const {notices} = outcome;
         if (!changed) notices.push('Nothing has changed: the plan had these values already.');
         if (notices.length) reply.notices = [...new Set(notices)];
         return reply;
@@ -384,6 +406,8 @@ const agentBridge = (() => {
         label('Агент выключен', false);
     }
 
+    window.addEventListener('load', watchSteps); // the core is there
+
     $(() => {
         if (!['127.0.0.1', 'localhost'].includes(location.hostname)) return;
         button = document.getElementById('agent_access');
@@ -398,5 +422,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, repairStep, drawWithRooms, showSheet, activeSheet, settled};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, showSheet, activeSheet, settled};
 })();

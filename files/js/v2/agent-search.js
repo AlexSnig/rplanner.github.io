@@ -35,20 +35,34 @@ const agentSearch = (() => {
         return stem.length > 2 && word.includes(stem) ? 1 : 0;
     }
 
+    // Two numbers are the conductors and the section of a cable, whatever stands between them: 3 на 2,5. One number of a title does not answer both.
+    function pairUp(asked, known) {
+        const at = asked.flatMap((word, i) => /^\d[\d.]*$/.test(word) ? [i] : []);
+        if (at.length !== 2) return asked;
+        const [a, b] = at.map(i => asked[i]), pair = [a + 'x' + b, b + 'x' + a].find(text => known.has(text));
+        return pair ? asked.flatMap((word, i) => i === at[0] ? [pair] : i === at[1] || i > at[0] && i < at[1] && ['на', 'по'].includes(word) ? [] : [word]) : asked;
+    }
+
     // entries = [{name, titles}]. Returns them best first; "partial" = nothing fits every word of the query.
     function find(entries, query) {
-        const asked = wordsOf(query);
+        const asked = pairUp(wordsOf(query), new Set(entries.flatMap(({titles}) => titles.flatMap(wordsOf))));
         if (!asked.length) return {found: entries, partial: false};
         // The longest beginning decides: "стілець" is a chair, though it starts like "стіл".
-        const synonymOf = word => SYNONYMS[Object.keys(SYNONYMS).filter(start => word.startsWith(start)).sort((a, b) => b.length - a.length)[0]];
-        const variants = asked.map(word => [word, synonymOf(word) || ''].map(alike).filter(Boolean));
+        const keyOf = word => Object.keys(SYNONYMS).filter(start => word.startsWith(start)).sort((a, b) => b.length - a.length)[0];
+        const variants = asked.map(word => [word, SYNONYMS[keyOf(word)] || ''].map(alike).filter(Boolean));
+        // So "балка" is no beginning of "балкон".
+        const longer = asked.map(word => Object.keys(SYNONYMS).filter(start => start !== keyOf(word) && start.startsWith(keyOf(word))).map(alike));
         // A name from an earlier answer, or a part of it: light_switch_double, wire_3.
         const id = plain(query).trim(), named = /^[a-z\d]+(_[a-z\d]+)+$/.test(id) ? entries.filter(({name}) => plain(name).includes(id)) : [];
         if (named.length) return {found: named.sort((a, b) => (plain(b.name) === id) - (plain(a.name) === id)), partial: false};
         const rows = entries.map(entry => {
             // A cable is also found by its section alone: 2,5. The digits of its name are no sizes: wire_3_25 is 3 x 2.5.
             const words = [...wordsOf(entry.name).filter(word => !/^\d+$/.test(word)), ...entry.titles.flatMap(wordsOf)].flatMap(word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])]);
-            return {entry, marks: variants.map(forms => Math.max(0, ...forms.flatMap(form => words.map(word => likeness(form, word)))))};
+            return {entry, marks: variants.map((forms, i) => {
+                const others = words.filter(word => !longer[i].some(start => word.startsWith(start))), again = /^\d/.test(asked[i]) ? asked.slice(0, i).filter(word => word === asked[i]).length : 0;
+                if (again && words.filter(word => word === asked[i]).length <= again) return 0;
+                return Math.max(0, ...forms.flatMap(form => others.map(word => likeness(form, word))));
+            })};
         });
         // "бра" is a lamp, not a part of "мембрана": letters inside a word count only when no word begins so.
         variants.forEach((forms, i) => {

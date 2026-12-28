@@ -100,10 +100,12 @@ test('edits, deletes and annotates', async () => {
 });
 
 test('what the core rewrites by itself does not make a revision stale', async () => {
-  const [exact, noise, edited] = await page.evaluate(() => [402.3371, 402.33710000005805, 402.3381]
+  // The core cuts coordinates to 0.001 cm, and 512.04 becomes 512.039 with the next reading. The user moves things by 0.01 cm at least.
+  const [exact, noise, edited, whole, cut] = await page.evaluate(() => [402.3371, 402.33710000005805, 402.3471, 512.04, 512.039]
     .map(y => agentBridge.revisionOf({ borders_init: [{ y }] })));
   assert.equal(noise, exact);
   assert.notEqual(edited, exact);
+  assert.equal(cut, whole);
   const [first, reread, hidden] = await page.evaluate(() => [[{ a: '', b: '' }, true], [{ b: '' }, 1], [{ a: '', b: '' }, false]]
     .map(([neighbors, display]) => agentBridge.revisionOf({ walls: { w: { neighbors } }, items: { i: { dimensions: { display } } } })));
   assert.equal(reread, first, 'the core works out the neighbours again and writes this flag as a number after reading a plan');

@@ -71,6 +71,45 @@ test('devices go with their wall', async () => {
   await erase('walls', partition);
 });
 
+test('elevations that the user has hidden stay hidden', async () => {
+  const hidden = async () => (await call('get_objects', { collection: 'rooms2', ids: [(await call('get_overview')).rooms[0].id] })).objects.map(({ pr_signs }) => Object.values(pr_signs).flatMap(({ disabled }, i) => disabled ? [i] : []))[0];
+  await page.evaluate(id => { ROOMS2[id].pr_signs = [0, 1, 0, 0].map(disabled => ({ disable: 0, disabled })); }, room);
+  await call('get_overview');
+  for (const set of [{ 0: { depth: 20 } }, { 0: { p1: at(200, 150), p2: at(900, 150) }, 1: { p1: at(900, 150) }, 3: { p2: at(200, 150) } }]) {
+    await change(set);
+    assert.deepEqual(await hidden(), [1]);
+    await back();
+  }
+  // A room without a name and a floor can be made anew, unless one of its elevations is hidden.
+  const corners = [[250, 200], [950, 200], [950, 700], [250, 700]], whole = Object.fromEntries(corners.map((from, i) => [i, { p1: at(...from), p2: at(...corners[(i + 1) % 4]) }]));
+  const strip = signs => page.evaluate(([id, signs]) => {
+    const target = ROOMS2[id];
+    Object.assign(target, { name: 'none', floors: [], pr_signs: signs.map(disabled => ({ disable: 0, disabled })) });
+    for (const zone of target.zones) zone.name = 'none';
+    project.localSave();
+  }, [room, signs]);
+  await strip([0, 0, 0, 0]);
+  await call('get_overview');
+  await change(whole);
+  await back();
+  await strip([0, 1, 0, 0]);
+  await call('get_overview');
+  await refused(() => change(whole), /would lose its name, zones, finishes or hidden elevations/);
+  for (let i = 0; i < 3; i++) await call('history', { direction: 'undo', users_step: true });
+  assert.deepEqual([await rooms(), await hidden()], [[[room, 'Кухня']], []]);
+});
+
+test('the comment of a device points at it', async () => {
+  const id = devices[1], comment = () => page.evaluate(id => { const { p, pc } = Object.values(COMMENTS).find(({ id_item }) => id_item === id), { x, y } = ITEMS[id].props.pc; return { off: [p.x - x, p.y - y].map(Math.round), text: [pc.x, pc.y].map(Math.round) }; }, id);
+  const { text: [x, y] } = await comment();
+  await call('update_objects', { collection: 'items', changes: [{ id, set: { pc: at(630, 212) } }] });
+  assert.deepEqual(await comment(), { off: [0, 0], text: [x + 30, y] }, 'the text goes along');
+  await back();
+  await change({ 0: { p1: at(200, 150), p2: at(900, 150) }, 1: { p1: at(900, 150) }, 3: { p2: at(200, 150) } });
+  assert.deepEqual(await comment(), { off: [0, 0], text: [x, y] }, 'the text stays where the user has put it');
+  await back();
+});
+
 test('a wall does not leave its devices behind', async () => {
   const { ids: [partition] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(650, 205), p2: at(650, 695) }] }), socket = await place('socket', 660, 600);
   await refused(() => change({ [partition]: { p2: at(650, 500) } }), new RegExp(`would end before "${socket}"`));
@@ -97,7 +136,75 @@ test('devices on the reveal go with their window', async () => {
     await back();
   }
   await refused(() => change({ 0: { depth: 30 } }), new RegExp(`"${id}" .*is on the reveal of opening "${window}"`));
+  // Without its window the socket would be on no wall and at another height.
+  const { deleted } = await erase('openings', window);
+  assert.deepEqual(deleted.items, [id]);
+  await back();
+  assert.equal((await record(id)).id_hole, window);
   await erase('items', id);
+});
+
+test('a partition that turns round the end of a window does not leave the socket on its reveal behind', async () => {
+  const { ids: [wall] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(400, 500), p2: at(700, 500), depth: 30 }] }), { id: hole } = await call('add_opening', { wall, type: 'window', distance: 150, width: 120 });
+  const id = await place('socket', 500, 212);
+  await page.evaluate(([id, hole, wall]) => {
+    Object.assign(ITEMS[id].props, { slope_side: 'l1', hole_group: 'windows', id_hole: hole, id_wall: wall, pc: { x: 497, y: 491 }, projection: { x: 490, y: 491 } });
+    project.localSave();
+  }, [id, hole, wall]);
+  await call('get_overview');
+  // The end of the window at (490, 500) stays where it is.
+  await refused(() => change({ [wall]: { p1: at(490, 410), p2: at(490, 710) } }), new RegExp(`"${id}" .*is on the reveal of opening "${hole}"`));
+  await erase('walls', wall);
+});
+
+test('an old door and the new one in its place stay together', async () => {
+  const { id: old } = await call('add_opening', { wall: walls[2], type: 'door', distance: 200, width: 80 }), fresh = 'new_door';
+  // As the editor does it when the user puts a door of the new plan on the old one.
+  await page.evaluate(([wall, old, fresh]) => {
+    const { holes } = agentBridge.copy().walls[wall];
+    WALLS[wall].holes[fresh] = { ...holes[old], id: fresh, plan: 'c', replacement: 1 };
+    WALLS[wall].holes[old].hasReplacement = 1;
+    project.draw({ rooms: 1 });
+    project.localSave();
+  }, [walls[2], old, fresh]);
+  await call('get_overview');
+  const holes = async () => (await record(walls[2], 'walls')).holes, set = fields => change({ 2: { holes: fields } });
+  for (const fields of [{ [fresh]: { p1d: 400 } }, { [old]: { p1d: 400 } }, { [fresh]: { width: 90 } }]) await refused(() => set(fields), /are the old and the new door of one opening/);
+  await set({ [fresh]: { p1d: 400 }, [old]: { p1d: 400 } });
+  await set({ [fresh]: { height: 210 } });
+  assert.deepEqual([(await holes())[old].p1d, (await holes())[fresh].p1d, (await holes())[fresh].height], [400, 400, 210]);
+  await erase('openings', fresh);
+  assert.equal((await holes())[old].hasReplacement, undefined, 'the old door is seen again');
+  await back();
+  await erase('openings', old);
+  assert.equal((await holes())[fresh].replacement, undefined);
+  await erase('openings', fresh);
+});
+
+test('an opening is not thicker than its wall and has a way to open', async () => {
+  const add = options => call('add_opening', { wall: walls[1], distance: 150, ...options }), hole = async id => (await record(walls[1], 'walls')).holes[id];
+  await refused(() => add({ type: 'french_window_coupe', depth: 14 }), /would be 14 cm thick. It cannot be thicker than its 10 cm wall. Pass a smaller "depth"/);
+  for (const [type, opening, message] of [['door', 'r', /"door" opens one of: l-l/], ['door_double', 'r-l', /"door_double" opens one of: l, r/], ['window_balcony', 'l', /opens one of: l-l/], ['doorway', 'r', /no leaf/]]) await refused(() => add({ type, opening }), message);
+  const { id: thin } = await add({ type: 'french_window_coupe', depth: 8 }), { id: sliding, notices } = await add({ type: 'door_system_x3', distance: 380 });
+  assert.equal((await hole(thin)).depth, 8);
+  const usual = await call('add_opening', { wall: walls[2], type: 'french_window_coupe', distance: 300 });
+  assert.equal((await record(walls[2], 'walls')).holes[usual.id].depth, 10);
+  assert.match(String(usual.notices), /is 10 cm thick, like its wall. The usual thickness .* is 14 cm/);
+  await erase('openings', usual.id);
+  assert.match(String(notices), /3 layers of doors need 16 cm, and the wall is 10 cm thick/);
+  await refused(() => change({ 1: { depth: 7 } }), new RegExp(`"${thin}" is 8 cm thick and would stick out of a 7 cm wall. Change both at once`));
+  await change({ 1: { depth: 7, holes: { [thin]: { depth: 7 } } } });
+  assert.equal((await hole(thin)).depth, 7);
+  await back();
+  await erase('openings', thin, sliding);
+  // An older plan can have a door with one letter. It gets the right two.
+  const { id: door } = await add({ type: 'door' });
+  await page.evaluate(([wall, id]) => { WALLS[wall].holes[id].opening = 'r'; project.localSave(); }, [walls[1], door]);
+  await call('get_overview');
+  await refused(() => change({ 1: { holes: { [door]: { opening: 'l' } } } }), /cannot be "l"/);
+  await change({ 1: { holes: { [door]: { opening: 'l-r' } } } });
+  assert.equal((await hole(door)).opening, 'l-r');
+  await erase('openings', door);
 });
 
 test('openings keep the limits of the editor', async () => {
@@ -139,6 +246,8 @@ test('near a corner a device goes to the nearest wall, wherever it comes from', 
   await call('update_objects', { collection: 'items', changes: [{ id: moved, set: { pc: { x, y } } }] });
   const [one, two] = [await record(moved), await record(made)];
   assert.deepEqual([one.pc, one.angle], [two.pc, two.angle]);
+  // It could slide along its own wall to this point, but the other wall is nearer, and the corner has no room for it.
+  await refused(() => call('update_objects', { collection: 'items', changes: [{ id: moved, set: { pc: at(212, 206) } }] }), /1 cm from another wall, .*does not fit into this corner/);
   await erase('items', moved, made);
 });
 

@@ -427,6 +427,25 @@ test('a change of the user that waits for a click is a step of the user', async 
   assert.deepEqual([await steps(), await page.evaluate(() => project.need_saving)], [was, 0]);
   await call('history', { direction: 'redo', users_step: true });
   assert.equal(await hidden(), 1);
+  // Undo reads the plan with the core, which changes backticks. That is no work of the user either.
+  const { id: note } = await call('add_note', { text: 'Use `L1` here', point: at(600, 600) }), text = async () => (await record(note, 'comments')).text;
+  const undoByUser = () => page.evaluate(() => { project.need_saving = 1; document.querySelector('.footer_bar_tool.undo').click(); });
+  await place('sofa', 600, 450);
+  await undoByUser();
+  await call('show_sheet', { sheet: 'furniture' });
+  assert.deepEqual([await steps().then(([now, last]) => last - now), await text()], [1, 'Use `L1` here']);
+  // Nor is any other value that the core puts into the plan on the way, like the second sheet of this block.
+  const duct = await place('duct_indoor_block', 600, 450);
+  await byUser(`delete ITEMS['${duct}'].props.plan.ventilation`);
+  await call('get_overview');
+  await place('sofa', 400, 600);
+  await undoByUser();
+  await call('show_sheet', { sheet: 'light' });
+  assert.deepEqual([await steps().then(([now, last]) => last - now), (await record(duct)).plan.ventilation], [1, 1]);
+  await call('get_overview');
+  await call('history', { direction: 'redo' });
+  await erase(duct, ...(await call('list_objects', { collection: 'items' })).objects.filter(({ name }) => name === 'sofa').map(({ id }) => id));
+  await call('delete_objects', { collection: 'comments', ids: [note] });
 });
 
 test('whatever breaks, the user can go on working', async () => {
@@ -446,6 +465,9 @@ test('whatever breaks, the user can go on working', async () => {
   await call('get_overview');
   assert.equal((await record(shield)).self_height, self_height);
   await works();
+  // The core reports a failure of the last drawing and carries on.
+  await page.evaluate(() => { const draw = project.draw; project.draw = function(options) { if (options?.for3d) { project.draw = draw; send_error_js('TypeError', 'half a drawing'); } return draw.apply(this, arguments); }; });
+  await refused(() => set(shield, { width: 43 }), /The editor failed: TypeError: half a drawing/);
   // The last step cannot be written.
   await page.evaluate(() => { const copy = project.localCopy; project.localCopy = () => { project.localCopy = copy; throw new Error('no step'); }; });
   await refused(() => set(shield, { self_height: 100 }), /no step/);
@@ -475,6 +497,33 @@ test('what the user changes while a sheet is opening is not lost', async () => {
   await assert.rejects(undo(), /may be the work of the user/);
   await undo({ users_step: true });
   assert.equal(await reserve(), 0);
+});
+
+test('every change of the user has a step of its own, also while a sheet is opening', async () => {
+  await call('show_sheet', { sheet: 'light' });
+  const [was] = await steps();
+  await page.evaluate(() => {
+    const click = event => {
+      if (!event.target.closest('[data-plan="sockets"]')) return;
+      document.removeEventListener('click', click, true);
+      for (const reserve of [13, 14]) { wiringLayers.reserve = reserve; project.localSave(); }
+    };
+    document.addEventListener('click', click, true);
+  });
+  await call('show_sheet', { sheet: 'sockets' });
+  assert.deepEqual(await steps(), [was + 2, was + 2]);
+  await call('get_overview');
+  await undo({ users_step: true });
+  assert.equal(await reserve(), 13);
+  await undo({ users_step: true });
+  assert.equal(await reserve(), 0);
+});
+
+test('an agent waits while a tool of the editor has switched saving off', async () => {
+  await page.evaluate(() => { window.no_local_save = true; });
+  await assert.rejects(place('sofa', 600, 450), /does not save at the moment/);
+  assert.equal(await page.evaluate(() => { const was = window.no_local_save; window.no_local_save = false; return was; }), true);
+  await erase(await place('sofa', 600, 450));
 });
 
 test('nor what the user changes while the sheet of a refused edit is closing', async () => {

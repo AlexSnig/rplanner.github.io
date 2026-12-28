@@ -37,6 +37,20 @@ test('a number is not the beginning of another one', () => {
   assert.deepEqual(['3x2', 'кабель 3×2', '3x1', '3x2.5', '3x10', '2,50'].map(query => find(entries, query).partial), [true, true, true, false, false, false]);
 });
 
+test('two numbers are the conductors and the section of one cable', () => {
+  const cables = ['1x4', '2x4', '3x4', '4x4', '3x6', '3x2.5', '2x2.5'].map(size => ({ name: 'wire_' + size.replace(/\D/g, '_'), titles: [`Кабель ${size.replace('x', ' x ')}`] }));
+  const ask = (query, entries = cables) => { const { found, partial } = find(entries, query); return [partial, found[0]?.titles[0].slice(7)]; };
+  for (const query of ['кабель 3 2.5', 'кабель 3 2,5 мм²', 'кабель 3 на 2,5', 'кабель 2,5 мм² 3']) assert.deepEqual([ask(query), find(cables, query).found.length], [[false, '3 x 2.5'], 1], query);
+  assert.deepEqual(ask('кабель 4 4 мм²'), [false, '4 x 4']);
+  assert.equal(find(cables, 'кабель 6 6').partial, true, 'one 6 does not answer both');
+  assert.equal(find(cables.filter(({ name }) => name !== 'wire_4_4'), 'кабель 4 4').partial, true);
+});
+
+test('a beam is no beginning of a balcony', () => {
+  assert.deepEqual(names('балки'), ['beam']);
+  assert.deepEqual(names('балконний'), ['balcony']);
+});
+
 test('puts the word itself first and leaves out letters inside other words', () => {
   assert.deepEqual(names('плита'), ['stove', 'tile']);
   assert.deepEqual(names('бра'), ['bra']);
