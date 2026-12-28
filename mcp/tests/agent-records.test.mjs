@@ -39,7 +39,7 @@ test('any device can be copied with its whole record', async () => {
   const ids = [];
   for (const [name, x, y] of [['bra', 500, 690], ['electric_shield', 690, 400], ['electric_box_wall', 210, 600], ['conditioner', 450, 690], ['light_switch_double', 600, 690], ['chandelier', 450, 450], ['sofa', 450, 450], ['steel_bath', 400, 500], ['motion_sensor', 500, 500]]) {
     const id = await place(name, x, y), original = await record(id), copy = await place(original.name, x, y, { props: original });
-    const own = ({ id, item_id, comment, center3d, icon_center, wall_line, socket_group, plan, ...rest }) => ({ ...rest, sheets: Object.keys(plan), posts: socket_group?.map(({ name }) => name) });
+    const own = ({ id, item_id, comment, center3d, icon_center, wall_line, socket_group, plan, dimensions, ...rest }) => ({ ...rest, dimensions: Boolean(dimensions?.display), sheets: Object.keys(plan), posts: socket_group?.map(({ name }) => name) });
     assert.deepEqual(own(await record(copy)), own(original), name);
     ids.push(id, copy);
   }
@@ -94,9 +94,9 @@ test('what the editor drops or replaces is not a success', async () => {
   await refused(() => set(wall, { p1: { z: 3 } }, 'walls'), /"p1" is a point/);
   const { id: door } = await call('add_opening', { wall, type: 'door', distance: 400 });
   await refused(() => set(wall, { holes: { [door]: { widht: 70 } } }, 'walls'), /no field "widht".*"width"/);
-  await refused(() => set(wall, { holes: { [door]: { demount: true } } }, 'walls'), /demount" is 0 or 1/);
+  await refused(() => set(wall, { holes: { [door]: { demount: 1 } } }, 'walls'), /demount" cannot be changed here.*use demolish/);
   await refused(() => set(wall, { holes: { nope: { width: 70 } } }, 'walls'), /no opening "nope".*add_opening/);
-  await set(wall, { holes: { [door]: { width: 70, demount: 1 } } }, 'walls');
+  await set(wall, { holes: { [door]: { width: 70, demount: 0 } } }, 'walls');
   // null removes only what a record can do without.
   for (const field of ['width', 'angle', 'self_height']) await refused(() => set(sofa, { [field]: null }), new RegExp(`"${field}" cannot be removed`));
   for (const field of ['p1', 'depth', 'holes']) await refused(() => set(wall, { [field]: null }, 'walls'), new RegExp(`"${field}" cannot be removed`));
@@ -110,7 +110,7 @@ test('what the editor drops or replaces is not a success', async () => {
 
 test('flags keep the form that the core compares them with', async () => {
   await refused(() => set(frame, { over_floor: { display: 1 } }), /"over_floor\.display" is true or false/);
-  await refused(() => set(shield, { demount: true }), /"demount" is 0 or 1/);
+  await refused(() => set(shield, { demount: true }), /"demount" .* cannot be changed here.*Use demolish/);
   await refused(() => set(shield, { angle: '90' }), /"angle" is a number, not "90"/);
   await refused(() => set(shield, { dimensions: { display: 'yes' } }), /"dimensions" is {"display": true}/);
   await set(frame, { over_floor: { display: true } });

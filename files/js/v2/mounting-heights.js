@@ -98,7 +98,11 @@ const mountingHeights = (() => {
     }
 
     // Boards and lamps are measured to their lower edge, sockets and boxes to the middle.
-    const ownHeight = ({props}) => props.plan?.cables || props.plan?.light ? Number(props.self_height) || 0 : 0;
+    // A board stays as high as it is when it is taken off a sheet, so this follows from the catalogue. The sheets of a frame follow from its devices.
+    const ownHeight = ({props}) => {
+        const sheets = props.name !== 'socket_group' && global_tools[props.name]?.plan || props.plan;
+        return sheets?.cables || sheets?.light ? Number(props.self_height) || 0 : 0;
+    };
     // The largest over_floor.value under the ceiling. It is negative when the device itself is too high for the room.
     const highest = item => clearHeight(item) - ownHeight(item) - sillUnder(item);
     // Centimetres above the ceiling, negative below it.

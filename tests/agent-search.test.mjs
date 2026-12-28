@@ -23,12 +23,15 @@ test('finds a cable by its section and Ukrainian words without a translation', (
 });
 
 test('the longest known beginning of a word decides', () => {
-  for (const [query, name] of [['стілець', 'chair'], ['стільці', 'chair'], ['стіл', 'table'], ['балкон', 'balcony']]) assert.deepEqual(names(query), [name], query);
+  for (const [query, name] of [['стілець', 'chair'], ['стільці', 'chair'], ['стільчик', 'chair'], ['стіл', 'table'], ['балкон', 'balcony']]) assert.deepEqual(names(query), [name], query);
   assert.equal(names('балка')[0], 'beam');
   assert.deepEqual(names('ь'), []);
 });
 
 test('a number is not the beginning of another one', () => {
+  // Digits of a name are no sizes, but the name itself can be asked for.
+  assert.deepEqual([find(entries, 'кабель 25').partial, find(entries, 'кабель 3 2.5').found[0].name], [true, 'wire_3_25']);
+  assert.deepEqual([names('wire_3_25'), names('wire_3')], [['wire_3_25'], ['wire_3_25', 'wire_3_15', 'wire_3_100']]);
   for (const [query, ...found] of [['2,50', 'wire_3_25'], ['3x10', 'wire_3_100'], ['3x1', 'wire_3_15'], ['3x2', 'wire_3_25']]) assert.deepEqual(names(query), found, query);
   assert.deepEqual(['3x2', 'кабель 3×2', '3x1', '3x2.5', '3x10', '2,50'].map(query => find(entries, query).partial), [true, true, true, false, false, false]);
 });

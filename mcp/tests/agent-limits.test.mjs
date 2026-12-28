@@ -61,7 +61,7 @@ test('an edit that changes nothing leaves "redo" to the user', async () => {
 
 test('no edit deletes an object by the way', async () => {
   const { id: door } = await call('add_opening', { wall: walls[1], type: 'door', distance: 300 }), opening = fields => set(walls[1], { holes: { [door]: fields } }, 'walls');
-  for (const width of [0, -5, 5]) await refused(() => opening({ width }), /is a number from|at least 10 cm wide/);
+  for (const width of [0, -5, 5, 49]) await refused(() => opening({ width }), /is a number from|allows 50 to 600 cm/);
   await refused(() => set(walls[1], { holes: { [door]: null } }, 'walls'), /Use delete_objects/);
   await refused(() => opening({ height: 300 }), /end 300 cm above the floor/);
   await refused(() => opening({ pc: at(900, 520) }), /cannot be changed here.*"p1d"/);
@@ -77,7 +77,7 @@ test('no edit deletes an object by the way', async () => {
   assert.equal((await record(walls[1], 'walls')).holes[door].pc.y, 600);
   await call('delete_objects', { collection: 'openings', ids: [door, window] });
 
-  for (const [x, y] of [[-600, -400], [0, 95000]]) await refused(() => call('add_items', { items: [{ name: 'sofa', x: x === -600 ? 0 : x, y: y === -400 ? 0 : y }] }), /not on the drawing/);
+  for (const [x, y] of [[0, 0], [0.0001, 0], [0, 95000]]) await refused(() => call('add_items', { items: [{ name: 'sofa', x, y }] }), /not on the drawing/);
   const sofa = await place('sofa', 450, 450);
   await refused(() => call('update_objects', { collection: 'items', changes: [{ id: sofa, set: { pc: { x: 0, y: 0 } } }] }), /not on the drawing/);
   for (const value of [false, 0, null, []]) await refused(() => place('sofa', 600, 450, { props: { socket_group: value } }), /pass "socket_group" as the name/);
@@ -102,25 +102,32 @@ test('objects do not take what belongs to others', async () => {
   await refused(() => set(sofa, { plan: { cables: 1 } }), /"cables" is not a sheet of "sofa"/);
   await refused(() => set(sofa, { over_floor: { value: 10 } }), /"sofa" .* has no mounting height/);
   for (const width of [0, -20]) await refused(() => set(sofa, { width }), /"width" is a number from/);
-  await refused(() => set(sofa, { demount: 1 }), /cannot be demolished/);
+  await refused(() => set(sofa, { demount: 1 }), /cannot be changed here.*delete_objects/);
+  await refused(() => set(sofa, { field_view: 1 }), /has no "field_view": it is for cameras/);
   await erase(one, two, sofa);
   // What the editor works out is not an edit either, and the reply says so.
   const { neighbors } = await record(walls[0], 'walls');
-  const { notices, revision } = await set(walls[0], { neighbors: { ...neighbors, unknown: '' } }, 'walls');
+  const was = editor.revision, { notices, revision } = await set(walls[0], { neighbors: { ...neighbors, unknown: '' } }, 'walls');
   assert.match(String(notices), /Left as it was.*"neighbors".*Nothing has changed/);
-  assert.equal(revision, editor.revision);
+  assert.equal(revision, was);
   await refused(() => set(walls[0], { demount: 1 }, 'walls'), /Use demolish/);
   await refused(() => set(walls[0], { material: 'glass' }, 'walls'), /belongs to a new partition/);
 });
 
-test('an old board can be demolished and kept again', async () => {
-  const old = await place('electric_shield_old', 885, 300);
-  await refused(() => set(old, { demount: 2 }), /"demount" is 0 or 1/);
-  await set(old, { demount: 1 });
+test('an old board is demolished with "demolish" and keeps the names of its sheets', async () => {
+  const old = await place('electric_shield_old', 885, 300, {}, 'init');
+  await refused(() => set(old, { demount: 1 }), /Use demolish/);
+  await call('demolish', { items: [old] });
   assert.equal((await record(old)).demount, 1);
-  await set(old, { demount: null });
-  assert.equal((await record(old)).demount ?? 0, 0);
+  await call('demolish', { items: [old], undo: true });
   await erase(old);
+  const boiler = await place('gas_boiler', 885, 300, {}, 'init'), { plan } = await record(boiler);
+  assert.deepEqual(plan, { a: 1 });
+  await set(boiler, { plan: { a: null, init: 1 } });
+  assert.deepEqual((await record(boiler)).plan, plan, 'records call this sheet "a"');
+  assert.equal(await page.evaluate(id => ITEMS[id].isAvailable(true), boiler), true);
+  await refused(() => set(boiler, { plan: { init: null } }), /has to stay on one sheet/);
+  await erase(boiler);
 });
 
 test('a cable keeps its ends and its devices know its type', async () => {
@@ -142,7 +149,8 @@ test('a cable keeps its ends and its devices know its type', async () => {
   const known = await page.evaluate(([shield, frame]) => [ITEMS[shield].props, ITEMS[frame].props.socket_group[1]].map(({ cables_socket }) => cables_socket), [shield, frame]);
   assert.deepEqual(known.map(({ cable_wire_3_15_id, cable_wire_3_25_id }) => [[cable_wire_3_15_id].flat(), [cable_wire_3_25_id].flat().filter(Boolean)]), [[[cable], []], [[cable], []]]);
   assert.equal((await record(cable, 'cables_socket')).type, 'wire_3_15');
-  assert.equal((await call('get_quantities')).lines.find(({ type }) => type === 'wire_3_15')?.count ?? 1, 1);
+  assert((await call('get_quantities')).lines.some(({ type }) => type === 'wire_3_15'));
+  await refused(() => set(cable, { vertexes: whole.vertexes.map((vertex, i) => vertex.type === 'node' ? { ...vertex, point: whole.vertexes[i - 1].point } : vertex) }, 'cables_socket'), /would be in one place/);
   await erase(other);
   assert.equal((await record(cable, 'cables_socket')).id, cable);
 });
@@ -153,12 +161,23 @@ test('a post with cables only becomes a device that takes them', async () => {
   await refused(() => set(frame, { socket_group: [{ ...free, cables_socket: wired.cables_socket }, wired] }), /lists the lines that are joined to post/);
   await refused(() => set(frame, { socket_group: [{ ...free, layer: 3 }, wired] }), /"layer" .* is 1 or 2/);
   await turn('socket_ip44');
+  assert.deepEqual((await record(frame)).socket_group.map(({ id, name }) => [id, name]), [[free.id, free.name], [wired.id, 'socket_ip44']]);
+  await refused(() => set(frame, { socket_group: [free, { ...wired, name: 'socket_ip44' }, { name: 'socket', cables_socket: wired.cables_socket }] }), /a new one has none.*Use connect/);
+  await refused(() => set(frame, { socket_group: [free, { ...wired, name: 'socket_ip44' }, { name: ['socket'] }] }), /cannot be placed in a frame/);
   const switches = await place('light_switch_double', 300, 685), lamps = [await place('lightspot', 300, 600), await place('lightspot', 400, 600)];
   const [key] = (await record(switches)).socket_group;
   for (const id of lamps) await call('connect', { type: 'cable', path: [{ id: `${switches}|s|${key.id}` }, { id }] });
   await refused(() => set(switches, { socket_group: [{ id: key.id, name: 'light_switch' }] }), /has a cable.*1 keys for 2 groups/);
   await set(switches, { socket_group: [{ id: key.id, name: 'light_switch_triple' }] });
-  assert.equal((await call('get_overview')).light_groups.length, 2);
+  // Keys that the user has chosen stay as they are.
+  const { light_groups } = await call('get_overview'), id = `${switches}|s|${key.id}`, group = light_groups.find(({ keys }) => keys[id] === 2);
+  await call('set_light_group', { group: group.id, switch: id, key: 3 });
+  const keys = async () => (await call('get_overview')).light_groups.map(({ keys }) => keys[id]).sort();
+  assert.deepEqual(await keys(), [1, 3]);
+  await refused(() => set(switches, { socket_group: [{ id: key.id, name: 'light_switch_double' }] }), /is on key 3, and it has 2\..*set_light_group/);
+  await refused(() => set(switches, { socket_group: [{ id: key.id, name: 'light_dimmer' }] }), /would lose their keys/);
+  await set(switches, { socket_group: [{ id: key.id, name: 'light_switch_triple' }, { name: 'socket' }], fixture_shutters: { value: 'without_shutters' } });
+  assert.deepEqual([await keys(), (await record(switches)).fixture_shutters.value], [[1, 3], 'without_shutters'], 'shutters belong to the new socket');
   await erase(switches, ...lamps);
 });
 
@@ -171,6 +190,7 @@ test('options have a list of values', async () => {
   await set(frame, { fixture_color: { value: 'graphite' }, fixture_class: { value: 'premium' } });
   const { fixture_color } = await record(frame);
   assert.deepEqual(fixture_color, { value: 'graphite', title: 'Графит' });
+  assert.equal((await record(frame)).fixture_class.value, 'premium');
   assert.match(JSON.stringify((await call('get_quantities')).equipment), /graphite|Графит/);
 });
 
@@ -200,6 +220,15 @@ test('a new device keeps what the catalogue says about the rest', async () => {
   assert.equal((await made('socket_group', { socket_group: [{ name: 'light_switch' }] })).over_floor.value, 90);
   assert.equal((await made('electric_shield', { over_floor: { from_ceiling: { distance: 40 } } })).over_floor.value, 230);
   await refused(() => place('light_switch', 600, 215, { width: 40, height: 22 }), /size of a frame follows/);
+  const mixed = await place('light_switch', 600, 215, { posts: ['socket'], props: { fixture_shutters: { value: 'without_shutters' } } }, 'sockets');
+  assert.equal((await record(mixed)).fixture_shutters.value, 'without_shutters');
+  await erase(mixed);
+  for (const [props, message] of [[{ width: 0 }, /"width" is a number from/], [{ demount: 1 }, /cannot be set/], [{ radius_view: 5 }, /for cameras/]]) await refused(() => place('sofa', 600, 450, { props }), message);
+  const camera = await place('dome_camera', 600, 215, { props: { radius_view: 5 } }), sofa = await record(await place('sofa', 600, 450));
+  await refused(() => set(camera, { radius_view: 200 }), /from 0.1 to 10/);
+  await refused(() => place('sofa', 600, 450, { props: { ...sofa, plan: { furniture: 0 } } }), /has to stay on one sheet/);
+  await refused(() => place('sofa', 600, 450, { props: { ...sofa, plan: {} } }), /has to stay on one sheet/);
+  await erase(sofa.id, camera);
   await refused(() => place('sofa', 600, 450, { props: { id_room: 'x' } }), /"id_room" of a new object cannot be set/);
   await refused(() => place('sofa', 600, 450, { props: { pc: at(1, 1) } }), /"pc" of a new object cannot be set.*x, y/);
 });
@@ -222,6 +251,7 @@ test('heights are checked against the ceiling only when they grow', async () => 
   await call('set_ceiling_height', { height: 130 });
   const { id, ...whole } = await record(shield);
   await set(shield, { over_floor: { display: !whole.over_floor.display } });
+  assert.equal(Boolean((await record(shield)).over_floor.display), !whole.over_floor.display);
   await set(shield, { ...whole, width: whole.width + 1 });
   await set(shield, { over_floor: { value: 115 } }); // still too high, but lower than before
   await refused(() => set(shield, { over_floor: { value: 119 } }), /above the ceiling.*at most 105 cm/);
@@ -248,7 +278,22 @@ test('a height counts either from the floor or from the ceiling', async () => {
   await set(box, { over_floor: { value: 180 } });
   assert.equal((await record(box)).over_floor.from_ceiling, undefined);
   await refused(() => place('electric_shield', 885, 500, { props: { over_floor: { from_ceiling: { distance: 40, height: 7 }, value: 150 } } }), /Pass one of them/);
+  // The very ceiling is a distance too, and "vd" is the note of the editor about its default.
+  await set(box, { over_floor: { from_ceiling: { distance: 0 }, vd: 'anything' } });
+  const { value, vd, from_ceiling } = (await record(box)).over_floor;
+  assert.deepEqual([value, vd, from_ceiling.distance], [270, over_floor.vd, 0]);
+  await refused(() => set(box, { over_floor: { value: 180, from_ceiling: { distance: 70, height: 180 } } }), /Pass one of them/);
+  await set(box, { over_floor: { from_ceiling: { distance: 250 } } });
+  await call('set_ceiling_height', { height: 230 });
+  await set(box, { over_floor: { display: true } }); // it was there before, and the agent has not made it worse
+  assert.equal(Boolean((await record(box)).over_floor.display), true);
+  await refused(() => set(box, { over_floor: { from_ceiling: { distance: 251 } } }), /under the floor/);
+  await call('set_ceiling_height', { height: 270 });
   await erase(box);
+  // A board is as high on one sheet as on another.
+  const board = await place('electric_shield', 885, 400);
+  await refused(() => set(board, { plan: { cables: null }, over_floor: { value: 265 } }), /above the ceiling.*at most 245 cm/);
+  await erase(board);
 });
 
 test('walls, columns and beams follow their new points', async () => {
@@ -269,11 +314,13 @@ test('walls, columns and beams follow their new points', async () => {
   await refused(() => set(wall, { p2: at(690, 420) }, 'walls'), new RegExp(`Opening "${door}" does not fit`));
   await call('delete_objects', { collection: 'walls', ids: [wall] });
   // Two walls of the room and their common corner, there and back.
+  const [{ id: room, name }] = (await call('get_overview')).rooms;
   for (const x of [950, 900]) {
     await call('update_objects', { collection: 'walls', changes: [{ id: walls[0], set: { p2: at(x, 200) } }, { id: walls[1], set: { p1: at(x, 200), p2: at(x, 700) } }, { id: walls[2], set: { p1: at(x, 700) } }] });
     const [top, right] = [await record(walls[0], 'walls'), await record(walls[1], 'walls')];
     assert.deepEqual([top.p2.x, right.p1.x, right.p2.x].map(Math.round), [x, x, x]);
-    assert.equal((await call('get_overview')).rooms[0].area_m2, (x - 210) * 490 / 10000);
+    const [now] = (await call('get_overview')).rooms;
+    assert.deepEqual([now.id, now.name, now.area_m2], [room, name, (x - 210) * 490 / 10000]);
   }
 });
 
@@ -289,7 +336,7 @@ test('a socket on the reveal of a window is measured from the sill', async () =>
 });
 
 test('an object can be mirrored', async () => {
-  const sofa = await place('sofa_corner', 600, 450).catch(() => place('sofa', 600, 450));
+  const sofa = await place('sofa', 600, 450);
   await refused(() => set(sofa, { scale_x: 2 }), /1, or -1 for a mirrored object/);
   await set(sofa, { scale_x: -1 });
   const { scale_x, scale_y } = await record(sofa), copy = await place((await record(sofa)).name, 600, 600, { props: { scale_x: -1 } });
@@ -306,6 +353,42 @@ test('what the editor puts back or deletes is an error', async () => {
   await reads(`delete plan.comments['${note}']`);
   await refused(() => set(walls[0], { depth: 12 }, 'walls'), new RegExp(`would delete comments/${note}`));
   await call('delete_objects', { collection: 'comments', ids: [note] });
+});
+
+test('a mistake that is found at once leaves every record as it was', async () => {
+  const { id: note } = await call('add_note', { text: 'Use `L1` here', point: at(600, 600) }), sofa = await place('sofa', 600, 450);
+  await byUser(`ITEMS['${shield}'].props.dimensions = { display: false }`);
+  await call('get_overview');
+  const whole = () => page.evaluate(() => JSON.stringify(agentBridge.copy()).replace(/"log_plan":.*?(?=,"[a-z]+":)/, '')), was = await whole(), { revision } = editor;
+  await refused(() => set(sofa, { widht: 60 }), /Did you mean "width"/);
+  assert.equal(await whole(), was);
+  // And one that is found later.
+  await refused(() => call('update_objects', { collection: 'items', changes: [{ id: sofa, set: { width: 100 } }, { id: shield, set: { over_floor: { value: 260 } } }] }), /above the ceiling/);
+  assert.deepEqual([(await record(note, 'comments')).text, Number((await record(shield)).dimensions.display)], ['Use `L1` here', 0]);
+  await set(sofa, { width: 110, id: sofa });
+  assert.equal((await record(note, 'comments')).text, 'Use `L1` here');
+  await refused(() => set(sofa, { id: note }), /IDs cannot be changed/);
+  assert.notEqual(editor.revision, revision);
+  await erase(sofa);
+  await call('delete_objects', { collection: 'comments', ids: [note] });
+});
+
+test('a change of the user that waits for a click is a step of the user', async () => {
+  const { id: door } = await call('add_opening', { wall: walls[1], type: 'door', distance: 300 }), casing = async () => (await record(walls[1], 'walls')).holes[door].casing;
+  const waiting = value => page.evaluate(([wall, door, value]) => { WALLS[wall].holes[door].casing = value; WALLS[wall].draw(); project.need_saving = 1; }, [walls[1], door, value]);
+  await waiting(0);
+  await call('get_overview');
+  await assert.rejects(undo(), /may be the work of the user/);
+  assert.equal(await casing(), 0);
+  // Nor does it become a part of the next step of an agent.
+  await waiting(1);
+  await call('get_overview');
+  const sofa = await place('sofa', 600, 450);
+  await undo();
+  assert.deepEqual([await casing(), (await call('list_objects', { collection: 'items' })).objects.some(({ id }) => id === sofa)], [1, false]);
+  await assert.rejects(undo(), /may be the work of the user/);
+  assert.equal(await page.evaluate(() => project.need_saving), 0);
+  await call('delete_objects', { collection: 'openings', ids: [door] });
 });
 
 test('whatever breaks, the user can go on working', async () => {
@@ -330,6 +413,14 @@ test('whatever breaks, the user can go on working', async () => {
   await refused(() => set(shield, { self_height: 100 }), /no step/);
   assert.equal((await record(shield)).self_height, self_height);
   await works();
+  // The save breaks after it has taken "redo" away.
+  await set(shield, { width: 41 });
+  await undo();
+  const redo = () => page.evaluate(() => document.querySelector('.footer_bar_tool.redo').classList.contains('available'));
+  assert.equal(await redo(), true);
+  await page.evaluate(() => { const draw = ROOMS2.draw; Object.defineProperty(ROOMS2, 'draw', { configurable: true, value: function() { if (!window.no_local_save && !$('.footer_bar_tool.redo').hasClass('available')) { delete ROOMS2.draw; throw new Error('no rooms'); } return draw.apply(this, arguments); } }); });
+  await refused(() => set(shield, { width: 42 }), /no rooms/);
+  assert.equal(await redo(), true);
 });
 
 test('what the user changes while a sheet is opening is not lost', async () => {
@@ -343,6 +434,23 @@ test('what the user changes while a sheet is opening is not lost', async () => {
   assert.equal(await reserve(), 13);
   assert.deepEqual(await steps(), [was + 1, was + 1], 'it is a step of the user');
   await call('get_overview');
+  await assert.rejects(undo(), /may be the work of the user/);
   await undo({ users_step: true });
   assert.equal(await reserve(), 0);
+});
+
+test('nor what the user changes while the sheet of a refused edit is closing', async () => {
+  await call('show_sheet', { sheet: 'sockets' });
+  await call('set_cable_reserve', { percent: 10 });
+  await page.evaluate(() => {
+    const click = event => { if (!event.target.closest('[data-plan="sockets"]')) return; document.removeEventListener('click', click, true); wiringLayers.reserve = 13; project.localSave(); };
+    document.addEventListener('click', click, true);
+  });
+  const { revision } = editor;
+  await assert.rejects(place('sofa', 600, 450, { props: { heigth: 100 } }), /no field "heigth"/);
+  assert.equal(await reserve(), 13);
+  await assert.rejects(editor.raw('set_cable_reserve', { percent: 15, revision }), /has changed since this revision/);
+  await call('get_overview');
+  await assert.rejects(undo(), /may be the work of the user/);
+  assert.equal(await reserve(), 13);
 });

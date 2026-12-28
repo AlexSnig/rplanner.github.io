@@ -6,7 +6,7 @@ const agentSearch = (() => {
     const SYNONYMS = {
         лент: 'подсветка', стрічк: 'подсветка', распа: 'распред', розпа: 'распред', бойлер: 'водонагреватель',
         вікн: 'окно', вікон: 'окно', отвір: 'проем', отвор: 'проем', проріз: 'проем', стін: 'стена', стеля: 'потолочный', стелі: 'потолочный', стельов: 'потолочный', балк: 'ригель', балкон: 'балкон', цегл: 'кирпич',
-        дзеркал: 'зеркало', шаф: 'шкаф', стіл: 'стол', стілец: 'стул', стільц: 'стул', ліжк: 'кровать', крісл: 'кресло', полиц: 'полка', сход: 'лестница', драбин: 'лестница',
+        дзеркал: 'зеркало', шаф: 'шкаф', стіл: 'стол', стілец: 'стул', стільц: 'стул', стільч: 'стул', стільниц: 'столешница', ліжк: 'кровать', крісл: 'кресло', полиц: 'полка', сход: 'лестница', драбин: 'лестница',
         піч: 'печь', праль: 'стиральная', посудомий: 'посудомоечная', сушар: 'сушилка', пилос: 'пылесос', умивальник: 'раковина', мийк: 'мойка', змішувач: 'смеситель', рушник: 'полотенцесушитель',
         опаленн: 'отопительный', обігрівач: 'обогреватель'
     };
@@ -41,9 +41,12 @@ const agentSearch = (() => {
         // The longest beginning decides: "стілець" is a chair, though it starts like "стіл".
         const synonymOf = word => SYNONYMS[Object.keys(SYNONYMS).filter(start => word.startsWith(start)).sort((a, b) => b.length - a.length)[0]];
         const variants = asked.map(word => [word, synonymOf(word) || ''].map(alike).filter(Boolean));
+        // A name from an earlier answer, or a part of it: light_switch_double, wire_3.
+        const id = plain(query).trim(), named = /^[a-z\d]+(_[a-z\d]+)+$/.test(id) ? entries.filter(({name}) => plain(name).includes(id)) : [];
+        if (named.length) return {found: named.sort((a, b) => (plain(b.name) === id) - (plain(a.name) === id)), partial: false};
         const rows = entries.map(entry => {
-            // A cable is also found by its section alone: 2,5.
-            const words = [entry.name, ...entry.titles].flatMap(wordsOf).flatMap(word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])]);
+            // A cable is also found by its section alone: 2,5. The digits of its name are no sizes: wire_3_25 is 3 x 2.5.
+            const words = [...wordsOf(entry.name).filter(word => !/^\d+$/.test(word)), ...entry.titles.flatMap(wordsOf)].flatMap(word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])]);
             return {entry, marks: variants.map(forms => Math.max(0, ...forms.flatMap(form => words.map(word => likeness(form, word)))))};
         });
         // "бра" is a lamp, not a part of "мембрана": letters inside a word count only when no word begins so.
@@ -51,7 +54,7 @@ const agentSearch = (() => {
             if (rows.some(({marks}) => marks[i] > 2)) for (const {marks} of rows) if (marks[i] === 1) marks[i] = 0;
         });
         const all = rows.filter(({marks}) => marks.every(mark => mark >= 1)), some = all.length ? all : rows.filter(({marks}) => marks.some(Boolean));
-        const total = ({entry, marks}) => marks.reduce((sum, mark) => sum + mark, plain(entry.name) === plain(query).trim() ? 4 : 0);
+        const total = ({marks}) => marks.reduce((sum, mark) => sum + mark, 0);
         return {found: some.map(row => [total(row), row.entry]).sort(([a], [b]) => b - a).map(([, entry]) => entry), partial: !all.length && some.length > 0};
     }
 

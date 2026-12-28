@@ -15,7 +15,7 @@ const agentBridge = (() => {
         key === 'floor_height' && value === 0 || // the elevations write it into a door that has none
         FACES.includes(key) && !Object.values(value || {}).some(face => face?.exist) ||
         key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
-    // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
+    // A refused edit leaves the drawing as it was, so the caller's revision stays valid.
     let rolledBack = null;
     // Numbers of the steps of the native history that agents made. The user may undo a step and make another one with
     // the same number, even with the same drawing, so every save forgets the steps that it replaces.
@@ -31,6 +31,14 @@ const agentBridge = (() => {
             if (copy_counter !== last) for (const number of steps) if (number >= copy_counter) steps.delete(number);
             return result;
         };
+    }
+    // Some menus of the core only mark the drawing as changed, and the next click on it saves. An agent does not click, so what the user
+    // has done there would become a part of the agent's step.
+    function saveUsersEdit() {
+        if (!project.need_saving) return;
+        watchSteps();
+        project.localSave();
+        project.need_saving = 0;
     }
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
 
@@ -82,7 +90,12 @@ const agentBridge = (() => {
         const view = svg.viewbox();
         project.delete('partially');
         if (known) for (const node of graphics()) if (!known.has(node)) node.remove();
-        project.restore(JSON.parse(JSON.stringify(document)), true);
+        const plan = JSON.parse(JSON.stringify(document));
+        // The core takes any true or false here for "shown".
+        for (const {dimensions} of Object.values(plan.items || {})) if (typeof dimensions?.display === 'boolean') dimensions.display = Number(dimensions.display);
+        project.restore(plan, true);
+        // It also turns ` into ' in comments, because its server wants that.
+        for (const {id, text} of Object.values(document.comments || {})) if (COMMENTS[id]) COMMENTS[id].text = text;
         if (Array.isArray(document.drawings)) window.drawings = document.drawings;
         manager_lining.project_update_length();
         project.draw({rooms: 1});
@@ -155,10 +168,10 @@ const agentBridge = (() => {
             await settled();
         } finally {
             window.no_local_save = saving;
+            // Sheets open on timers. What the user has changed meanwhile was not saved, so save it now.
+            if (!saving && isMissed) project.localSave();
         }
-        // Sheets open on timers. What the user has changed meanwhile was not saved, so save it now.
         const isUser = isMissed;
-        if (!saving && isUser) project.localSave();
         if (activeSheet() !== sheet) throw new Error(`The editor did not open the sheet "${sheet}".`);
         return isChanged || isUser;
     }
@@ -214,14 +227,20 @@ const agentBridge = (() => {
         } catch (error) {
             [copy_counter, copy_counter_max_value] = last;
             if (next === undefined) delete storage[copy_counter + 1]; else storage[copy_counter + 1] = next;
+            $('.footer_bar_tool.undo').toggleClass('available', copy_counter > 0);
+            $('.footer_bar_tool.redo').toggleClass('available', copy_counter < copy_counter_max_value);
             throw error;
         }
         steps.add(copy_counter);
     }
 
+    function isUntouched(before, known) {
+        const nodes = graphics();
+        return nodes.length === known.size && nodes.every(node => known.has(node)) && JSON.stringify(copy()) === JSON.stringify(before);
+    }
+
     // One command is one undo step. Anything that goes wrong restores the previous drawing.
     async function edit(command, args) {
-        assertIdle();
         const sheet = activeSheet();
         assertCurrent(args.revision);
         tool_deactivate();
@@ -246,27 +265,37 @@ const agentBridge = (() => {
             // A step without a change would only take "redo" away from the user.
             if (changed) saveStep();
         } catch (error) {
+            let isSame = false;
             window.no_local_save = true;
             try {
                 manager_lining.hide_temporary_line();
                 tool_deactivate();
-                restore(before, known);
-                drawWithRooms();
-                if (activeSheet() !== sheet) await showSheet(sheet);
+                // Most mistakes are found before anything has changed. Reading the plan again would only cost time then.
+                if (!isUntouched(before, known)) {
+                    restore(before, known);
+                    drawWithRooms();
+                }
+                isSame = revisionOf(copy()) === was;
+                window.no_local_save = false; // the user may work while the sheet is opening
+                if (activeSheet() !== sheet && await showSheet(sheet)) isSame = false;
                 await watch(() => mountingHeights.follow()); // forgets the warnings about the refused edit
             } catch (failure) {
+                isSame = false;
                 console.error(failure);
                 error.message += ` The editor could not take the change back completely (${failure.message}). Tell the user to reload the page: the last saved plan is intact.`;
             } finally {
                 window.no_local_save = false;
             }
-            // The same drawing with other derived fields. Lost objects are not the same drawing.
-            const now = copy(), {created, deleted} = difference(before, now);
-            if (!Object.keys(created).length && !Object.keys(deleted).length) rolledBack = {was: args.revision, now: revisionOf(now)};
+            // Opening a sheet can tidy the same drawing up.
+            if (isSame) rolledBack = {was: args.revision, now: revisionOf(copy())};
             throw error;
         }
-        outcome.show();
-        heights.show();
+        try {
+            outcome.show();
+            heights.show();
+        } catch (error) {
+            console.error(error); // the edit is done
+        }
         command.committed?.();
         const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
         const notices = [...outcome.notices, ...heights.notices];
@@ -280,8 +309,11 @@ const agentBridge = (() => {
         if (!command) throw new Error(`This tab does not know the command "${name}". Reload the editor page.`);
         if (!window.project_loaded) throw new Error('The editor is still loading the project. Retry in a few seconds.');
         await settled();
+        if (command.kind !== 'read') {
+            assertIdle();
+            saveUsersEdit();
+        }
         if (command.kind === 'edit') return edit(command, args);
-        if (command.kind === 'view') assertIdle();
         const result = await command.run(args, agentBridge);
         return command.kind === 'view' ? {...result, revision: revisionOf(copy())} : result;
     }
@@ -339,5 +371,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, showSheet, activeSheet, settled};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, showSheet, activeSheet, settled};
 })();
