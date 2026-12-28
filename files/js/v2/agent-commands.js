@@ -384,7 +384,9 @@ const agentCommands = (() => {
         for (const id of Object.keys(edited)) edited[id] = completeOpening(wall.holes[id], edited[id]);
         for (const id of Object.keys(edited)) {
             const hole = wall.holes[id], twin = twinOf(wall, hole);
-            if (twin && ['p1d', 'width'].some(key => !same(hole[key], twin[key]))) {
+            // Like the editor, it takes doors for a pair while their ends are within 0.5 cm along each axis.
+            const {u} = axesOf(wall), step = 0.51 / Math.max(Math.abs(u.x), Math.abs(u.y)), ends = ({p1d, width}) => [p1d - width / 2, p1d + width / 2];
+            if (twin && ends(hole).some((end, i) => Math.abs(end - ends(twin)[i]) > step)) {
                 throw new Error(`"${id}" and "${twin.id}" are the old and the new door of one opening, so they keep the same place and width. To make another opening, delete the new door and use add_opening.`);
             }
             fitOpening(wall, hole, edited[id]);
@@ -394,7 +396,7 @@ const agentCommands = (() => {
 
     // A new door in the place of an old one: the editor does not draw the old one after the renovation while the two know about each other.
     const twinOf = ({holes}, hole) => Object.values(holes || {}).find(other => (hole.replacement && other.hasReplacement || hole.hasReplacement && other.replacement)
-        && ['p1', 'p2'].every(end => same(position(other[end]), position(hole[end]))));
+        && other !== hole && ['p1', 'p2'].every(end => LIB.arePointsEqual(other[end], hole[end])));
 
     // The sizes that the menus of the core allow.
     const limitsOf = ({type, group}) => type === 'ventHole' ? {width: [defs.vent_hole.widthMin, defs.vent_hole.widthMax]} : type === 'windoor' ? {
@@ -403,10 +405,12 @@ const agentCommands = (() => {
     } : group === 'doors' ? {width: [defs.door.widthMin, defs.door.widthMax], height: [defs.door.heightMin, 1e3]}
         : {width: [defs.window.widthMin, defs.window.widthMax], height: [defs.window.heightMin, 1e3]};
 
+    // The editor draws the leaves of these doors as thick as those of a usual door, whatever their "depth" is.
+    const FIXED_LEAVES = /^door_(garage|penal|system)/;
     // Sliding doors run in two or three layers.
     function layersOf({type, depth}) {
         const leaves = Number(type.match(/^door_system.*_x(\d)$/)?.[1]) || 1, count = leaves === 4 ? 2 : leaves;
-        return {count, thickness: depth * count + 2 * (count - 1)};
+        return {count, thickness: count > 1 ? defs.door.depth * count + 2 * (count - 1) : depth};
     }
     // How far an opening can stand from the middle of its wall.
     const playOf = (wall, hole) => Math.max((wall.depth - layersOf(hole).thickness) / 2, 0);
@@ -441,6 +445,7 @@ const agentCommands = (() => {
         const top = (hole.type === 'windoor' ? hole.door_height : hole.height) + (Number(hole.floor_height) || 0);
         if (['height', 'floor_height', 'door_height'].some(has) && hole.type !== 'ventHole' && top > params.total_height) throw new Error(`${what} would end ${round(top)} cm above the floor, and the room is ${params.total_height} cm high.`);
         if (hole.type === 'windoor' && hole.window_height > hole.door_height) throw new Error(`${what}: the window cannot be higher than the door.`);
+        if (has('depth') && FIXED_LEAVES.test(hole.type) && hole.depth !== defs.door.depth) throw new Error(`${what}: the editor always draws the leaves of "${hole.type}" ${defs.door.depth} cm thick, so "depth" cannot be ${round(hole.depth)}. Leave it out.`);
         if (has('depth') && hole.depth > wall.depth) throw new Error(`${what} would be ${round(hole.depth)} cm thick. It cannot be thicker than its ${round(wall.depth)} cm wall. Pass a smaller "depth" for the opening.`);
         if (has('position') || has('offset')) {
             const play = playOf(wall, hole), side = Math.sign(hole.offset);
@@ -582,24 +587,35 @@ const agentCommands = (() => {
     const into = degrees => ({x: Math.sin(degrees * Math.PI / 180), y: -Math.cos(degrees * Math.PI / 180)}); // from the wall into the room
     const turn = (a, b) => Math.abs((a - b + 540) % 360 - 180);
 
+    // The faces of walls that have the point in front of them or behind them.
+    function facesFrom(p, rooms) {
+        return Object.values(rooms).flatMap(({id, edges}) => (edges || []).flatMap(edge => {
+            const projection = LIB.projection(p, edge), side = edge.room_side || edge.face;
+            if (!projection || !side) return [];
+            const angle = (LIB.lineAngle(edge) + (side === 'r' ? 180 : 0)) % 360, {x, y} = into(angle);
+            return [{id_room: id, projection, angle, distance: LIB.distance(p, projection), at: away => ({x: projection.x + away * x, y: projection.y + away * y})}];
+        }));
+    }
+
+    // The wall that a device at this place would go through: one end of it is behind the face. The other face of a wall that the device only
+    // stands beside is behind it as well, but farther away.
+    function cornerAt(place, rooms, {away, half}) {
+        const centre = place.at(Math.max(away, 1)), along = into(place.angle + 90);
+        return facesFrom(centre, rooms).find(({projection, angle, distance}) => {
+            const n = into(angle), before = shift => dot({x: centre.x + shift * along.x - projection.x, y: centre.y + shift * along.y - projection.y}, n), slant = turn(angle, place.angle);
+            if (slant < 1 || slant > 179 || Math.min(before(half), before(-half)) > -0.5) return false;
+            return before(0) >= 0 || distance < half;
+        });
+    }
+
     // Wall-mounted symbols touch the nearest room edge and turn to face the room. For a device that is on a wall already, "own" is its angle and its
     // distance from the face. Its centre can be inside the wall, so a device that only slides along stays on its side, and in the middle of a partition too.
     function snapToWall(p, rooms, own) {
-        const found = [];
-        for (const room of Object.values(rooms)) {
-            for (const edge of room.edges || []) {
-                const projection = LIB.projection(p, edge), side = edge.room_side || edge.face;
-                if (!projection || !side) continue;
-                const angle = (LIB.lineAngle(edge) + (side === 'r' ? 180 : 0)) % 360, {x, y} = into(angle), distance = LIB.distance(p, projection);
-                const at = away => ({x: projection.x + away * x, y: projection.y + away * y});
-                found.push({id_room: room.id, projection, angle, at, distance, far: own ? LIB.distance(p, at(own.away)) : 0});
-            }
-        }
+        const found = facesFrom(p, rooms).map(face => ({...face, far: own ? LIB.distance(p, face.at(own.away)) : 0}));
         const isOwn = ({angle}) => own && turn(angle, own.angle) < 1, near = found.filter(({distance}) => distance <= 60).sort((a, b) => a.distance - b.distance);
         if (!near.length) throw new Error(`No room wall within 60 cm of (${p.x}, ${p.y}). This object has to be placed at a wall of a closed room.`);
         const alike = near.filter(({distance}) => distance - near[0].distance < 0.01), slide = near.find(place => isOwn(place) && place.far < 0.5), best = slide || alike.find(isOwn);
-        // In a corner the point can mean both walls: the device slides along its own one, or goes to the other, which is nearer.
-        const other = slide && near.find(({distance, angle}) => distance < slide.distance && distance < own.half - 0.5 && turn(angle, own.angle) > 1 && turn(angle, own.angle) < 179);
+        const other = own && cornerAt(best || near[0], rooms, own);
         if (other) {
             throw new Error(`(${round(p.x)}, ${round(p.y)}) is ${round(other.distance)} cm from another wall, and the object is ${round(own.half * 2)} cm wide, so it does not fit into this corner. Pass a point farther along the wall where it belongs.`);
         }
@@ -682,7 +698,8 @@ const agentCommands = (() => {
     function moveOnReveal(item, before, after) {
         const was = before.holes?.[item.id_hole], now = after.holes?.[item.id_hole], end = 'p' + item.slope_side.at(-1);
         if (!was || !now) return false;
-        const isChanged = before.depth !== after.depth || dot(axesOf(before).u, axesOf(after).u) < 0.9999 || ['depth', 'position', 'offset', 'slopes'].some(key => !same(was[key], now[key]));
+        const {u, length} = axesOf(before), isTurned = LIB.distance(u, axesOf(after).u) * length > 0.01;
+        const isChanged = before.depth !== after.depth || isTurned || ['depth', 'position', 'offset', 'slopes'].some(key => !same(was[key], now[key]));
         if (!isChanged && same(position(was[end]), position(now[end]))) return false;
         if (isChanged) {
             throw new Error(`"${item.id}" (${toolTitle(item.name)}) is on the reveal of opening "${was.id}", which would change. Delete the device first and place it again after that.`);
@@ -724,12 +741,26 @@ const agentCommands = (() => {
         return {names, finishes: count({...room, edges: 0, points: 0, polygon: 0}), hidden: Object.values(room.pr_signs || {}).filter(sign => sign?.disabled).length, parts: ['delimiters', 'rigels'].reduce((sum, key) => sum + Object.keys(room[key] || {}).length, 0)};
     }
 
-    // With any other corner of a room, the core forgets which of its elevations are hidden. While the walls keep their order, the signs belong to the same ones.
+    // The elevations of the rooms where the user has hidden some: their signs and directions. The core works them out only on their own sheet,
+    // and when their number is another one than before, it shows them all again.
+    function hiddenSigns() {
+        return Object.values(ROOMS2).filter(({pr_signs}) => Object.values(pr_signs || {}).some(sign => sign?.disabled)).map(room => {
+            const {prs} = room, signs = Object.values(room.pr_signs).map(sign => ({...sign}));
+            room.prs_get({force: 1});
+            room.SIGNS.clear();
+            const angles = room.prs.map(edge => LIB.lineAngle(edge));
+            room.prs = prs;
+            return {id: room.id, signs, angles};
+        });
+    }
+    // With any other corner of a room, the core forgets which of its elevations are hidden. While they keep their order, the signs belong to the same ones.
     function keepSigns(before) {
-        for (const {id, pr_signs, edges = []} of Object.values(before)) {
-            const room = ROOMS2[id], signs = Object.values(pr_signs || {}).map(sign => ({...sign}));
-            if (!room || !signs.some(({disabled}) => disabled) || room.edges.length !== edges.length) continue;
-            if (edges.every((edge, i) => turn(LIB.lineAngle(edge), LIB.lineAngle(room.edges[i])) < 45)) room.pr_signs = signs;
+        const alike = (a, b) => a.length === b.length && a.every((angle, i) => turn(angle, b[i]) < 45);
+        for (const {id, signs, angles} of before) {
+            const room = ROOMS2[id];
+            if (!room || signs.length !== angles.length) continue;
+            room.pr_signs = signs;
+            if (!alike(angles, hiddenSigns().find(other => other.id === id).angles)) room.pr_signs = [];
         }
     }
 
@@ -811,7 +842,11 @@ const agentCommands = (() => {
         const item = new Item({...rest, ...given, name: rest.socket_group ? 'socket_group' : name, ...size, ...pose});
         ITEMS[item.props.id] = item;
         // A new object gets the usual sheets and settings of its kind, but a copy is like its original.
-        if (isCopy && rest.plan && !isFrame) for (const sheet of Object.keys(item.props.plan)) if (!(sheet in rest.plan)) delete item.props.plan[sheet];
+        if (isCopy && rest.plan && !isFrame) {
+            for (const sheet of Object.keys(item.props.plan)) if (!(sheet in rest.plan)) delete item.props.plan[sheet];
+            const lost = Object.keys(rest.plan).find(sheet => !(sheet in item.props.plan));
+            if (lost) throw new Error(`"${name}" (${toolTitle(name)}) cannot be on ${Object.keys(rest.plan).map(sheet => `"${sheetName(sheet)}"`).join(', ')} when it is placed on "${sheetName(plan)}": the editor would take it off "${sheetName(lost)}". ${lost === 'a' ? `Pass "sheet": "${sheetName(lost)}".` : 'Leave this sheet out of "plan".'}`);
+        }
         if (isCopy && 'name' in props && name in cameras_sensors) for (const key of CAMERA_SWITCHES) if (!(key in props)) delete item.props[key];
         if (Object.entries(asked).some(([key, value]) => value !== undefined && !same(value, item.props[key]))) {
             throw new Error(isFrame ? 'The size of a frame follows from its devices. Leave out "width" and "height".' : `The editor did not keep the size of "${name}": it is ${item.props.width} × ${item.props.height} cm.`);
@@ -912,12 +947,18 @@ const agentCommands = (() => {
         return best;
     }
 
+    // While the pointer of the user is over one device of a frame, the core would delete only that one.
+    function deleteItem(item) {
+        item.selected_socket_group = null;
+        item.delete();
+    }
+
     function remove(name, id) {
         if (name === 'openings') {
             const owners = Object.values(WALLS).filter(wall => wall.holes?.[id]);
             if (!owners.length) throw new Error(`No opening "${id}".`);
             // Like in the editor, what is on the reveal goes with the opening, and so do the lines of a ventilation hole.
-            for (const item of Object.values(ITEMS)) if (item.props.slope_side && item.props.id_hole === id) item.delete();
+            for (const item of Object.values(ITEMS)) if (item.props.slope_side && item.props.id_hole === id) deleteItem(item);
             for (const wall of owners) {
                 const hole = wall.holes[id], twin = twinOf(wall, hole);
                 if (hole.type === 'ventHole') manager_lining.item_delete(hole); else delete_rooms_slopes(wall, hole);
@@ -942,6 +983,7 @@ const agentCommands = (() => {
         if (name === 'rooms2') throw new Error('Rooms come from closed walls. Remove or move walls instead.');
         const target = record(name, id);
         if (LINES.includes(name)) target.deleteFull();
+        else if (name === 'items') deleteItem(target);
         else if (name === 'walls' || name === 'pillars') target.remove();
         else target.delete();
     }
@@ -1345,13 +1387,20 @@ const agentCommands = (() => {
                 if (!fits(sheet)) throw new Error(`These objects are not available on "${sheet}". ${places()}`);
                 return sheet;
             }
+            // Devices of the original plan lose this mark on any other sheet.
+            if (fits(sheetName('a')) && items.every(({props}) => keysOf(props?.plan).a)) return sheetName('a');
             if (fits(bridge.activeSheet())) return bridge.activeSheet();
             const common = options[0].find(fits);
             if (!common) throw new Error(`These objects have no sheet in common. Add them in separate calls. ${places()}`);
             return common;
         },
-        run({items}) {
-            const ids = items.map(({posts, ...entry}) => createItem(entry, posts));
+        run({items}, bridge) {
+            const ids = items.map(({posts, ...entry}) => createItem(entry, posts)), copies = ids.filter((id, i) => items[i].props?.plan);
+            if (copies.length) {
+                const document = bridge.copy();
+                bridge.restore(document);
+                for (const id of copies) checkSheets(document.items[id].name, document.items[id], ITEMS[id].props);
+            }
             checkHeights(ids);
             // Under another ceiling a copy hangs at another height. A height that somebody has asked for stays.
             for (const [i, {props}] of items.entries()) if (props?.over_floor && !('id' in props || 'item_id' in props)) checkMount(ids[i], props.over_floor);
@@ -1405,7 +1454,7 @@ const agentCommands = (() => {
     define('update_objects', {
         kind: 'edit',
         destructive: true,
-        description: 'Change fields of existing objects with a JSON merge patch: given fields replace. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
+        description: 'Change fields of existing objects with a JSON merge patch: given fields replace. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away, and slides along its own wall when the point is as far from it as now. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
         input: {
             collection,
             changes: list(object({id: text('Object ID'), set: {type: 'object', description: 'Only the fields to change. Values as they are now do no harm.'}}, ['id', 'set']), 'Changes, applied together')
@@ -1442,11 +1491,13 @@ const agentCommands = (() => {
             }
             if (edits.every(({changed, value, before}) => !Object.keys(changed).length && same(value, before))) return;
             const raised = collection === 'items' ? edits.filter(({changed}) => changed.over_floor).map(({id}) => id) : [], excess = excessOf(raised), hung = depthsOf(raised);
-            const isBuilding = ['walls', 'pillars', 'rigels'].includes(collection), hanging = isBuilding ? onWalls() : [];
+            const isBuilding = ['walls', 'pillars', 'rigels'].includes(collection), hanging = isBuilding ? onWalls() : [], signs = isBuilding ? hiddenSigns() : [];
+            // Signs that do not fit the elevations any more are forgotten already: the core only has not looked yet.
+            for (const {id, signs: old, angles} of signs) if (old.length !== angles.length) document.rooms2[id].pr_signs = [];
             if (collection === 'walls') rebuildWalls(document, edits, bridge);
             else bridge.restore(document);
             if (isBuilding && collection !== 'walls') bridge.drawWithRooms();
-            if (isBuilding) keepSigns(document.rooms2);
+            if (isBuilding) keepSigns(signs);
             for (const [id, type] of types) retype(id, type);
             if (types.length) bridge.restore(bridge.copy());
             const now = bridge.copy();
@@ -1455,8 +1506,7 @@ const agentCommands = (() => {
                 const kept = Object.fromEntries(Object.keys(changed).map(key => [key, value[key]]));
                 checkKept(collection, id, changed.type ? {...kept, type: changed.type} : kept, before, now[collection][id]);
                 // A sheet that goes together with another one.
-                const returned = collection === 'items' && changed.plan && Object.keys(now.items[id].plan).find(sheet => !(sheet in value.plan));
-                if (returned) throw new Error(`"${id}" (${toolTitle(value.name)}) cannot be taken off "${sheetName(returned)}" while it is on ${Object.keys(value.plan).map(sheet => `"${sheetName(sheet)}"`).join(', ')}: the editor puts it back there.`);
+                if (collection === 'items' && changed.plan) checkSheets(id, value, now.items[id]);
                 if (collection === 'walls') for (const hole of Object.values(value.holes || {})) checkKept('walls', hole.id, Object.fromEntries(OPENING_FIELDS.map(key => [key, hole[key]])), before.holes[hole.id], now.walls[id].holes[hole.id]);
             }
             if (isBuilding) {
@@ -1472,6 +1522,12 @@ const agentCommands = (() => {
             }
         }
     });
+
+    // Some sheets go together: whenever the editor reads the plan, it puts the object on the other one too.
+    function checkSheets(what, {name, plan: sheets}, {plan: kept}) {
+        const returned = Object.keys(kept).find(sheet => !(sheet in sheets));
+        if (returned) throw new Error(`"${what}" (${toolTitle(name)}) cannot be left off "${sheetName(returned)}" while it is on ${Object.keys(sheets).map(sheet => `"${sheetName(sheet)}"`).join(', ')}: the editor puts it back there.`);
+    }
 
     function finishItem(value, before, changed) {
         if (changed.socket_group) value.plan = Object.fromEntries(Object.keys(socketsGroup.get_plans(changed.socket_group)).map(sheet => [sheet, before.plan[sheet] ?? 1]));

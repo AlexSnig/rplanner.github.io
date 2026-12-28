@@ -481,6 +481,15 @@ test('whatever breaks, the user can go on working', async () => {
   await page.evaluate(() => { const draw = ROOMS2.draw; Object.defineProperty(ROOMS2, 'draw', { configurable: true, value: function() { if (!window.no_local_save && !$('.footer_bar_tool.redo').hasClass('available')) { delete ROOMS2.draw; throw new Error('no rooms'); } return draw.apply(this, arguments); } }); });
   await refused(() => set(shield, { width: 42 }), /no rooms/);
   assert.equal(await redo(), true);
+  // The step to redo is still known as one of an agent.
+  await call('history', { direction: 'redo' });
+  assert.equal((await record(shield)).width, 41);
+  // The save only reports its failure.
+  const last = await steps();
+  await page.evaluate(() => { const save = project.localSave; project.localSave = function() { if (!window.no_local_save) { project.localSave = save; send_error_js('TypeError', 'half a save'); } return save.apply(this, arguments); }; });
+  await refused(() => set(shield, { width: 44 }), /The editor failed: TypeError: half a save/);
+  assert.deepEqual([(await record(shield)).width, await steps()], [41, last]);
+  await works();
 });
 
 test('what the user changes while a sheet is opening is not lost', async () => {

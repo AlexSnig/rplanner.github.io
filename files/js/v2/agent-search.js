@@ -15,7 +15,8 @@ const agentSearch = (() => {
 
     // "3 x 2.5", "3х2,5" with a Cyrillic letter and "3×2,5" are the same cable.
     // Sections may come with their unit: мм², мм2, кв. мм.
-    const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(/(\d)\s*(?:(?:кв|sq)\.?\s*)?(?:мм|mm)\s*[²2]?(?![\p{L}\d])\.?(?:\s*(?:кв|sq)(?![\p{L}\d])\.?)?/gu, '$1 ').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
+    const WITH_UNIT = /(\d+(?:[.,]\d+)?)\s*(?:(?:кв|sq)\.?\s*)?(?:мм|mm)\s*[²2]?(?![\p{L}\d])\.?(?:\s*(?:кв|sq)(?![\p{L}\d])\.?)?/gu;
+    const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(WITH_UNIT, '$1 ').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
     const wordsOf = text => plain(text).split(/[^\p{L}\p{N}.'’]+/u).map(word => word.replace(/^\.+|\.+$/g, '').replace(/\d+\.\d+/g, number => String(Number(number)))).filter(Boolean);
     const stemOf = word => {
         const stem = /\d/.test(word) ? word : word.replace(/[аеиоуыэюяйьіїє]+$/, '');
@@ -35,17 +36,20 @@ const agentSearch = (() => {
         return stem.length > 2 && word.includes(stem) ? 1 : 0;
     }
 
-    // Two numbers are the conductors and the section of a cable, whatever stands between them: 3 на 2,5. One number of a title does not answer both.
-    function pairUp(asked, known) {
+    // Two numbers are the conductors and the section of a cable, whatever stands between them: 3 на 2,5. A unit marks the section: 2,5 мм² 3.
+    // Without either the order may be any. One number of a title does not answer both.
+    function pairUp(asked, known, sections) {
         const at = asked.flatMap((word, i) => /^\d[\d.]*$/.test(word) ? [i] : []);
         if (at.length !== 2) return asked;
-        const [a, b] = at.map(i => asked[i]), pair = [a + 'x' + b, b + 'x' + a].find(text => known.has(text));
-        return pair ? asked.flatMap((word, i) => i === at[0] ? [pair] : i === at[1] || i > at[0] && i < at[1] && ['на', 'по'].includes(word) ? [] : [word]) : asked;
+        const [a, b] = at.map(i => asked[i]), isJoint = (word, i) => i > at[0] && i < at[1] && ['на', 'по'].includes(word), [isA, isB] = [a, b].map(number => sections.includes(number));
+        const pairs = isA && !isB ? [b + 'x' + a] : isB && !isA || asked.some(isJoint) ? [a + 'x' + b] : [a + 'x' + b, b + 'x' + a], pair = pairs.find(text => known.has(text));
+        return asked.flatMap((word, i) => isJoint(word, i) || pair && i === at[1] ? [] : [pair && i === at[0] ? pair : word]);
     }
 
     // entries = [{name, titles}]. Returns them best first; "partial" = nothing fits every word of the query.
     function find(entries, query) {
-        const asked = pairUp(wordsOf(query), new Set(entries.flatMap(({titles}) => titles.flatMap(wordsOf))));
+        const sections = [...String(query).toLowerCase().matchAll(WITH_UNIT)].flatMap(([, number]) => wordsOf(number));
+        const asked = pairUp(wordsOf(query), new Set(entries.flatMap(({titles}) => titles.flatMap(wordsOf))), sections);
         if (!asked.length) return {found: entries, partial: false};
         // The longest beginning decides: "стілець" is a chair, though it starts like "стіл".
         const keyOf = word => Object.keys(SYNONYMS).filter(start => word.startsWith(start)).sort((a, b) => b.length - a.length)[0];
@@ -57,10 +61,11 @@ const agentSearch = (() => {
         if (named.length) return {found: named.sort((a, b) => (plain(b.name) === id) - (plain(a.name) === id)), partial: false};
         const rows = entries.map(entry => {
             // A cable is also found by its section alone: 2,5. The digits of its name are no sizes: wire_3_25 is 3 x 2.5.
-            const words = [...wordsOf(entry.name).filter(word => !/^\d+$/.test(word)), ...entry.titles.flatMap(wordsOf)].flatMap(word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])]);
+            const parts = word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])], titles = entry.titles.map(title => wordsOf(title).flatMap(parts));
+            const words = [...wordsOf(entry.name).filter(word => !/^\d+$/.test(word)).flatMap(parts), ...titles.flat()];
             return {entry, marks: variants.map((forms, i) => {
                 const others = words.filter(word => !longer[i].some(start => word.startsWith(start))), again = /^\d/.test(asked[i]) ? asked.slice(0, i).filter(word => word === asked[i]).length : 0;
-                if (again && words.filter(word => word === asked[i]).length <= again) return 0;
+                if (again && titles.every(title => title.filter(word => word === asked[i]).length <= again)) return 0; // other titles repeat the same number
                 return Math.max(0, ...forms.flatMap(form => others.map(word => likeness(form, word))));
             })};
         });

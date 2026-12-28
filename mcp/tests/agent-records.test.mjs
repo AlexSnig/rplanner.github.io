@@ -60,7 +60,20 @@ test('a copy is on the sheets of its original and keeps its settings', async () 
   const { id: other, field_view_obstacle } = await copyOf(camera, 560, 215);
   assert.equal(field_view_obstacle, undefined, 'the user has switched the obstacles off');
   // The editor would put it back without a word.
-  await refused(() => call('update_objects', { collection: 'items', changes: [{ id: duct, set: { plan: { ventilation: null }, width: 100 } }] }), /cannot be taken off "ventilation" while it is on "conditioners"/);
+  await refused(() => call('update_objects', { collection: 'items', changes: [{ id: duct, set: { plan: { ventilation: null }, width: 100 } }] }), /cannot be left off "ventilation" while it is on "conditioners"/);
+  const copy = (name, plan, sheet) => call('add_items', { ...(sheet && { sheet }), items: [{ name, ...at(400, 215), props: { id: 'copy', plan } }] });
+  await refused(() => copy('duct_indoor_block', { conditioners: 12 }, 'conditioners'), /"duct_indoor_block" .*cannot be left off "ventilation"/);
+  // A board of the original plan is one only while its sheet is open.
+  for (const sheets of [{ a: 1 }, { a: 1, sockets: 9, cables: 31 }]) {
+    await refused(() => copy('electric_shield_old', sheets, 'sockets'), /cannot be on "init".*Pass "sheet": "init"/);
+    await call('show_sheet', { sheet: 'sockets' });
+    const { sheet, ids: [old] } = await copy('electric_shield_old', sheets);
+    assert.deepEqual([sheet, (await record(old)).plan], ['init', sheets]);
+    await erase(old);
+  }
+  // A new device in the same call must not become one of the original plan without a word.
+  await call('show_sheet', { sheet: 'sockets' });
+  await refused(() => call('add_items', { items: [{ name: 'electric_shield_old', ...at(400, 215), props: { id: 'copy', plan: { a: 1 } } }, { name: 'electric_shield_old', ...at(500, 215) }] }), /Pass "sheet": "init"/);
   // A frame is on the sheets of its devices, whatever the record says.
   const { ids: [socket] } = await call('add_items', { items: [{ name: 'socket', ...at(630, 215), props: { item_id: 20, plan: {} } }] });
   assert.ok(Object.keys((await record(socket)).plan).includes('sockets'));

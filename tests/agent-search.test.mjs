@@ -44,6 +44,13 @@ test('two numbers are the conductors and the section of one cable', () => {
   assert.deepEqual(ask('кабель 4 4 мм²'), [false, '4 x 4']);
   assert.equal(find(cables, 'кабель 6 6').partial, true, 'one 6 does not answer both');
   assert.equal(find(cables.filter(({ name }) => name !== 'wire_4_4'), 'кабель 4 4').partial, true);
+  // The order is the user's when "на" or a unit tells it: there is no cable with 4 conductors of 3 mm².
+  for (const query of ['кабель 4 на 3', 'кабель 6 на 3', 'кабель 6 3 мм²', 'кабель 4мм² на 6']) assert.equal(find(cables, query).partial, true, query);
+  for (const query of ['кабель 3 на 6', 'кабель 6 мм² 3', 'кабель 6 3']) assert.deepEqual(ask(query), [false, '3 x 6'], query);
+  // In the catalogue a cable has several titles, and each of them repeats its section.
+  const real = cables.filter(({ name }) => name !== 'wire_4_4').map(({ name, titles: [title] }) => ({ name, titles: [title, title.replace('Кабель', 'Кабель с сечением'), title.replace(' x ', '×') + ' мм²'] }));
+  for (const query of ['кабель 4 4 мм²', 'кабель 6 6']) assert.equal(find(real, query).partial, true, query);
+  assert.deepEqual([ask('кабель 3 2.5', real), find(real, 'кабель 3 2.5').found.length], [[false, '3 x 2.5'], 1]);
 });
 
 test('a beam is no beginning of a balcony', () => {

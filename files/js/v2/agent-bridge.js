@@ -112,7 +112,8 @@ const agentBridge = (() => {
     }
 
     // Reading a plan, the core turns ` into ' in comments, because its server wants that, takes any true or false of "dimensions" for "shown",
-    // and switches a setting of a camera on that the user has switched off. Returns whether something had to be put right.
+    // and switches a setting of a camera on that the user has switched off. On the sheet of elevations it counts them too early, while a room
+    // lacks some of its edges, and shows the hidden ones again. Returns whether something had to be put right.
     function repair(document) {
         let isRepaired = false;
         const put = (target, key, value) => {
@@ -126,6 +127,13 @@ const agentBridge = (() => {
             if (!props) continue;
             if (typeof dimensions?.display === 'boolean' && props.dimensions) put(props.dimensions, 'display', Number(dimensions.display));
             if (name in cameras_sensors) for (const key of ['field_view', 'field_view_obstacle']) put(props, key, item[key]);
+        }
+        const isHidden = sign => sign?.disabled;
+        for (const {id, pr_signs} of Object.values(document.rooms2 || {})) {
+            const signs = Object.values(pr_signs || {});
+            if (!signs.some(isHidden) || !ROOMS2[id] || Object.values(ROOMS2[id].pr_signs || {}).some(isHidden)) continue;
+            ROOMS2[id].pr_signs = signs.map(sign => ({...sign}));
+            isRepaired = true;
         }
         return isRepaired;
     }
@@ -262,20 +270,25 @@ const agentBridge = (() => {
         }
     }
 
-    // The native save, for a command. It counts the step before it writes it, so a failure has to be taken back.
-    function saveStep() {
-        const last = [copy_counter, copy_counter_max_value], next = storage[copy_counter + 1];
+    // The native save, for a command. It counts the step before it writes it, so a failure has to be taken back, and with it what is known
+    // about the steps after this one.
+    async function saveStep() {
+        const last = [copy_counter, copy_counter_max_value], next = storage[copy_counter + 1], own = [...steps];
         watchSteps();
         try {
-            project.localSave();
+            const outcome = await watch(() => project.localSave());
+            if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
+            steps.add(copy_counter);
+            return outcome;
         } catch (error) {
             [copy_counter, copy_counter_max_value] = last;
-            if (next === undefined) delete storage[copy_counter + 1]; else storage[copy_counter + 1] = next;
+            steps.clear();
+            for (const number of own) steps.add(number);
+            if (next === undefined) storage.length = Math.min(storage.length, copy_counter + 1); else storage[copy_counter + 1] = next;
             $('.footer_bar_tool.undo').toggleClass('available', copy_counter > 0);
             $('.footer_bar_tool.redo').toggleClass('available', copy_counter < copy_counter_max_value);
             throw error;
         }
-        steps.add(copy_counter);
     }
 
     function isUntouched(before, known) {
@@ -309,7 +322,11 @@ const agentBridge = (() => {
             tool_deactivate();
             window.no_local_save = false;
             // A step without a change would only take "redo" away from the user.
-            if (changed) saveStep();
+            if (changed) {
+                const {notices, show} = await saveStep(), first = outcome.show;
+                outcome.notices.push(...notices);
+                outcome.show = () => [first, show].forEach(shown => shown());
+            }
         } catch (error) {
             let isSame = false;
             window.no_local_save = true;

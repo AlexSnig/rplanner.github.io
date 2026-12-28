@@ -92,11 +92,44 @@ test('elevations that the user has hidden stay hidden', async () => {
   await call('get_overview');
   await change(whole);
   await back();
+  // So can one whose signs are out of date: the editor forgets them as soon as somebody opens the elevations.
+  await strip([0, 1, 0]);
+  await call('get_overview');
+  await change({ 0: { depth: 20 } });
+  assert.deepEqual(await hidden(), []);
+  await back();
   await strip([0, 1, 0, 0]);
   await call('get_overview');
   await refused(() => change(whole), /would lose its name, zones, finishes or hidden elevations/);
-  for (let i = 0; i < 3; i++) await call('history', { direction: 'undo', users_step: true });
+  for (let i = 0; i < 4; i++) await call('history', { direction: 'undo', users_step: true });
   assert.deepEqual([await rooms(), await hidden()], [[[room, 'Кухня']], []]);
+  // A box at a partition in the middle of the room has elevations, and a low one has none: the editor would show all of them again.
+  const { ids: [partition] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(450, 450), p2: at(650, 450) }] }), { created: { pillars: [box] } } = await call('add_pillar', { type: 'gypsum_box', point: at(550, 475), width: 60, height: 40 });
+  await call('show_sheet', { sheet: 'projections' });
+  await page.evaluate(id => { project.draw({ rooms: 1 }); ROOMS2[id].pr_signs[1].disabled = 1; project.localSave(); }, room);
+  const lower = height => call('update_objects', { collection: 'pillars', changes: [{ id: box, set: { total_height: height } }] });
+  await call('get_overview');
+  assert.deepEqual(await hidden(), [1]);
+  await refused(() => lower(120), /hidden elevations/);
+  await call('show_sheet', { sheet: 'create_walls' });
+  await refused(() => lower(120), /hidden elevations/); // here the core would find it out only later
+  // Reading the plan on this very sheet, the core would show them all, and so would its undo.
+  await place('sofa', 300, 300);
+  await call('show_sheet', { sheet: 'projections' });
+  await page.evaluate(() => { project.need_saving = 1; document.querySelector('.footer_bar_tool.undo').click(); });
+  await page.waitForFunction(() => getComputedStyle(document.getElementById('fog')).display === 'none' && !window.undo_redo_process);
+  await call('get_overview');
+  assert.deepEqual(await hidden(), [1]);
+  await change({ 0: { depth: 20 } });
+  assert.deepEqual(await hidden(), [1]);
+  await call('show_sheet', { sheet: 'projections' });
+  assert.deepEqual(await page.evaluate(id => [ROOMS2[id].prs.length, ROOMS2[id].pr_signs.length], room), [12, 12]);
+  await page.evaluate(id => { delete ROOMS2[id].pr_signs[1].disabled; project.localSave(); }, room);
+  await call('get_overview');
+  await lower(120);
+  await change({ 0: { depth: 10 } });
+  await erase('pillars', box);
+  await erase('walls', partition);
 });
 
 test('the comment of a device points at it', async () => {
@@ -154,6 +187,17 @@ test('a partition that turns round the end of a window does not leave the socket
   await call('get_overview');
   // The end of the window at (490, 500) stays where it is.
   await refused(() => change({ [wall]: { p1: at(490, 410), p2: at(490, 710) } }), new RegExp(`"${id}" .*is on the reveal of opening "${hole}"`));
+  await refused(() => change({ [wall]: { p1: at(400.0045, 499.1), p2: at(699.9895, 502.0999) } }), new RegExp(`"${id}" .*is on the reveal`)); // by half a degree
+  // While the user points at one device of a frame, the editor would delete only that one.
+  const frame = await place('socket', 600, 212, { posts: ['socket'] }), other = await place('socket', 700, 212, { posts: ['socket'] });
+  await page.evaluate(([frame, other, hole, wall]) => {
+    Object.assign(ITEMS[frame].props, { slope_side: 'l2', hole_group: 'windows', id_hole: hole, id_wall: wall });
+    for (const id of [frame, other]) ITEMS[id].selected_socket_group = ITEMS[id].props.socket_group[1].id;
+  }, [frame, other, hole, wall]);
+  await call('get_overview');
+  assert.deepEqual((await erase('items', other)).deleted.items, [other]);
+  await page.evaluate(frame => { ITEMS[frame].selected_socket_group = ITEMS[frame].props.socket_group[1].id; }, frame);
+  assert.deepEqual((await erase('openings', hole)).deleted.items.sort(), [id, frame].sort());
   await erase('walls', wall);
 });
 
@@ -179,6 +223,24 @@ test('an old door and the new one in its place stay together', async () => {
   await erase('openings', old);
   assert.equal((await holes())[fresh].replacement, undefined);
   await erase('openings', fresh);
+  // The editor takes doors for a pair while their ends are within 0.5 cm.
+  const { id: wide } = await call('add_opening', { wall: walls[2], type: 'door', distance: 200, width: 80 });
+  await set({ [wide]: { width: 80.4 } });
+  await page.evaluate(([wall, old, fresh]) => {
+    WALLS[wall].holes[fresh] = { ...agentBridge.copy().walls[wall].holes[old], id: fresh, plan: 'c', replacement: 1 };
+    WALLS[wall].holes[old].hasReplacement = 1;
+    project.draw({ rooms: 1 });
+    project.localSave();
+  }, [walls[2], wide, fresh]);
+  await call('get_overview');
+  await set({ [wide]: { p1d: 300 }, [fresh]: { p1d: 300.2 } });
+  await set({ [fresh]: { height: 205 } });
+  assert.deepEqual([(await holes())[wide].p1d, (await holes())[fresh].p1d, (await holes())[fresh].height], [300, 300.2, 205]);
+  await refused(() => set({ [fresh]: { p1d: 420 } }), /are the old and the new door of one opening/);
+  await refused(() => set({ [wide]: { p1d: 299.6 } }), /are the old and the new door of one opening/);
+  await erase('openings', fresh);
+  assert.equal((await holes())[wide].hasReplacement, undefined);
+  await erase('openings', wide);
 });
 
 test('an opening is not thicker than its wall and has a way to open', async () => {
@@ -197,6 +259,18 @@ test('an opening is not thicker than its wall and has a way to open', async () =
   assert.equal((await hole(thin)).depth, 7);
   await back();
   await erase('openings', thin, sliding);
+  // The editor draws these leaves 4 cm thick and does not ask for "depth".
+  for (const [type, depth] of [['door_garage', 8], ['door_system_x2', 2], ['door_penal', 6]]) await refused(() => add({ type, distance: 350, depth }), new RegExp(`always draws the leaves of "${type}" 4 cm thick`));
+  const { id: narrow } = await add({ type: 'door_system_x2', distance: 350 });
+  await refused(() => change({ 1: { holes: { [narrow]: { depth: 6 } } } }), /always draws the leaves/);
+  await page.evaluate(([wall, id]) => { WALLS[wall].holes[id].depth = 2; project.localSave(); }, [walls[1], narrow]); // as an older plan can have it
+  await call('get_overview');
+  assert.match(String((await change({ 1: { depth: 9 } })).notices), /2 layers of doors need 10 cm, and the wall is 9 cm thick/);
+  await erase('openings', narrow);
+  const { notices: tight } = await add({ type: 'door_system_x2', distance: 350 });
+  assert.match(String(tight), /2 layers of doors need 10 cm, and the wall is 9 cm thick/);
+  await back();
+  await change({ 1: { depth: 10 } });
   // An older plan can have a door with one letter. It gets the right two.
   const { id: door } = await add({ type: 'door' });
   await page.evaluate(([wall, id]) => { WALLS[wall].holes[id].opening = 'r'; project.localSave(); }, [walls[1], door]);
@@ -248,7 +322,18 @@ test('near a corner a device goes to the nearest wall, wherever it comes from', 
   assert.deepEqual([one.pc, one.angle], [two.pc, two.angle]);
   // It could slide along its own wall to this point, but the other wall is nearer, and the corner has no room for it.
   await refused(() => call('update_objects', { collection: 'items', changes: [{ id: moved, set: { pc: at(212, 206) } }] }), /1 cm from another wall, .*does not fit into this corner/);
-  await erase('items', moved, made);
+  // A wide device does not fit there either when its own wall is the nearer one.
+  const board = await place('electric_shield', 208, 450), { pc } = await record(board), slide = y => call('update_objects', { collection: 'items', changes: [{ id: board, set: { pc: { x: pc.x, y } } }] });
+  await refused(() => slide(215), /10 cm from another wall, and the object is 30 cm wide, so it does not fit into this corner/);
+  await slide(220);
+  assert.deepEqual([(await record(board)).pc, (await record(board)).angle], [{ x: pc.x, y: 220 }, 90]);
+  // A partition in the way is a corner as well, from both sides, but not for a device that stands clear of it.
+  const { ids: [partition] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(200, 450), p2: at(400, 450) }] });
+  for (const y of [435, 465]) await refused(() => slide(y), /does not fit into this corner/);
+  for (const y of [430, 470]) await slide(y);
+  assert.equal((await record(board)).pc.y, 470);
+  await erase('walls', partition);
+  await erase('items', moved, made, board);
 });
 
 test('a door does not stick out of its wall when the thickness changes', async () => {
