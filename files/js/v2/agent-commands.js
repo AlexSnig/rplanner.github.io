@@ -758,33 +758,62 @@ const agentCommands = (() => {
         }
     }
 
-    // The devices whose place is on the face of a wall. The rooms before the renovation are up to date only on their own sheet.
+    // The devices whose place is on the face of a wall, once for the original plan and once for the later sheets. The rooms before the renovation
+    // are up to date only on their own sheet.
     function onWalls() {
         const touches = (p, edge) => {
             const projection = LIB.projection(p, edge);
             return projection && LIB.distance(p, projection) < 1;
         };
-        return Object.values(ITEMS).filter(({props}) => {
-            if (global_tools[props?.name]?.anchor !== 'wall' || props.slope_side || !isPoint(props.projection) || props.plan?.a && plan !== 'a') return false;
-            return Object.values(roomsOf(props)).some(({edges}) => (edges || []).some(edge => touches(props.projection, edge)));
-        }).map(({props}) => props.id);
+        return Object.values(ITEMS).filter(({props}) => global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)).flatMap(({props}) => {
+            const drawings = [];
+            if (props.plan?.a && plan === 'a') drawings.push(['a', ROOMS1]);
+            if (!props.plan?.a || Object.keys(props.plan).some(sheet => sheet !== 'a' && props.plan[sheet])) drawings.push(['c', ROOMS2]);
+            return drawings.filter(([, rooms]) => Object.values(rooms).some(({edges}) => (edges || []).some(edge => touches(props.projection, edge)))).map(([drawing, rooms]) => ({id: props.id, key: `${drawing} ${props.id}`, rooms}));
+        });
     }
 
     // Those of them that a wall goes through.
     function inWalls() {
-        return onWalls().filter(id => {
+        return onWalls().filter(({id, rooms}) => {
             const {props} = ITEMS[id], {projection: from, angle, pc} = props, out = into(angle), {width, depth} = sizeOf(props, ITEMS[id]);
             const place = {angle, at: away => ({x: from.x + away * out.x, y: from.y + away * out.y})};
-            return isBlocked(place, roomsOf(props), {away: dot({x: pc.x - from.x, y: pc.y - from.y}, out), half: width / 2, deep: depth});
+            return isBlocked(place, rooms, {away: dot({x: pc.x - from.x, y: pc.y - from.y}, out), half: width / 2, deep: depth});
         });
     }
 
     // Call it before an edit and the result after it: the devices that were free at their wall and are not any more.
     function watchDevices() {
-        const hanging = onWalls(), cramped = inWalls();
+        const hanging = onWalls(), cramped = new Set(inWalls().map(({key}) => key));
         return () => {
-            const still = new Set(onWalls());
-            return [...hanging.filter(id => !still.has(id)), ...inWalls().filter(id => !cramped.includes(id))];
+            const still = new Set(onWalls().map(({key}) => key));
+            return [...new Set([...hanging.filter(({key}) => !still.has(key)), ...inWalls().filter(({key}) => !cramped.has(key))].map(({id}) => id))];
+        };
+    }
+
+    // How many centimetres of a wall the core keeps although they are marked for demolition, or takes out although they are not.
+    function misread(wall, pieces) {
+        if (wall.demount) return 0;
+        const {length} = axesOf(wall), openings = Object.values(wall.holes || {}).filter(({plan, demount}) => plan === 'a' && demount);
+        const marks = [...Object.values(wall.sectors || {}), ...openings].map(({p1d, width}) => [p1d - width / 2, p1d + width / 2]);
+        const stay = pieces.map(({p1, p2}) => [seenFrom(wall, p1).along, seenFrom(wall, p2).along].sort((a, b) => a - b));
+        const isIn = (list, along) => list.some(([from, to]) => along > from && along < to), points = [0, length, ...[...marks, ...stay].flat().filter(along => along > 0 && along < length)].sort((a, b) => a - b);
+        return points.slice(1).reduce((sum, to, i) => sum + (isIn(marks, (points[i] + to) / 2) === isIn(stay, (points[i] + to) / 2) ? to - points[i] : 0), 0);
+    }
+
+    // The core can read a mark in another way than it is meant: a very narrow one takes out the whole wall, marks that overlap keep a piece, and one near
+    // a corner or behind the end of a shorter wall grows or is dropped. Call it before an edit of walls and the result after it.
+    function watchWalls(bridge) {
+        const survey = () => {
+            bridge.drawWithRooms();
+            const pieces = bridge.standing(), walls = Object.values(bridge.copy().walls).filter(({child}) => !child);
+            return new Map(walls.map(wall => [wall.id, misread(wall, pieces.filter(({id}) => id === wall.id))]));
+        };
+        const before = survey();
+        return () => {
+            for (const [id, wrong] of survey()) if (wrong > (before.get(id) || 0) + 3) {
+                throw new Error(`The editor would not show wall "${id}" as it is marked for demolition: ${round(wrong)} cm would stay or disappear against the marks. Mark wider sections that do not overlap each other or a demolished opening, and that begin at the end of the wall when they are near it.`);
+            }
         };
     }
 
@@ -1256,7 +1285,7 @@ const agentCommands = (() => {
                 document.walls[id] = {id, plan, ...kind, depth, height, p1, p2, holes: {}};
                 return id;
             });
-            const nameOf = ({id}) => ids.includes(id) ? `new wall ${ids.indexOf(id) + 1}` : `wall "${id}"`, coveredNow = watchDevices();
+            const nameOf = ({id}) => ids.includes(id) ? `new wall ${ids.indexOf(id) + 1}` : `wall "${id}"`, checkMarks = watchWalls(bridge), coveredNow = watchDevices();
             // The core works out itself what is left of a wall that is demolished in part.
             const pairs = ids.flatMap((id, i) => Object.values(document.walls).filter(other => !other.child && !ids.slice(0, i + 1).includes(other.id)).map(other => [document.walls[id], other]));
             const checkPlaces = () => {
@@ -1269,7 +1298,7 @@ const agentCommands = (() => {
             const joints = new Map();
             for (const [wall, other] of pairs) {
                 stopAtFace(wall, other, nameOf, joints);
-                stopAtFace(other, wall, nameOf, joints);
+                stopAtFace(other, wall, nameOf, joints, !ids.includes(other.id));
             }
             for (const {wall, end, crossed} of joints.values()) {
                 const isThere = partsFor(crossed, wall).some(host => {
@@ -1282,26 +1311,23 @@ const agentCommands = (() => {
             bridge.restore(document);
             const lost = Object.values(document.walls).find(({id, child}) => !child && !WALLS[id]);
             if (lost) throw new Error(`The editor rejected these walls: it would delete ${nameOf(lost)}.`);
-            bridge.drawWithRooms();
+            checkMarks();
             const covered = coveredNow();
             if (covered.length) notices.push(`A new wall covers these devices or a part of them: ${covered.join(', ')}. Move them with update_objects.`);
             return {ids};
         }
     });
 
-    // A wall cut at the ends of its demolished sections and openings, like in the core: every piece with the middle of a mark is gone, and a mark
-    // reaches the end of the wall when less than 3 cm are left there.
-    function piecesOf(wall) {
+    // The stretches of a wall that stay after the renovation. Like in the core, it is cut at the ends of its demolished sections and openings, a mark reaches
+    // the end of the wall when less than 3 cm are left there, and every piece with the middle of a mark is gone.
+    function partsOf(wall) {
+        if (wall.demount) return [];
         const {u, length} = axesOf(wall), at = along => ({x: wall.p1.x + along * u.x, y: wall.p1.y + along * u.y}), openings = Object.values(wall.holes || {}).filter(({demount}) => demount);
-        const marks = [...Object.values(wall.sectors || {}), ...openings.filter(({plan}) => plan === 'a')].map(({p1d, width}) => [p1d - width / 2, p1d + width / 2].map(along => along < 3 ? 0 : along > length - 3 ? length : along));
+        const marks = [...Object.values(wall.sectors || {}), ...openings.filter(({plan}) => plan === 'a')].map(({p1d, width}) => [p1d - width / 2 < 3 ? 0 : p1d - width / 2, p1d + width / 2 > length - 3 ? length : p1d + width / 2]);
+        if (!marks.length) return [wall];
         const middles = [...Object.values(wall.sectors || {}), ...openings].map(({p1d}) => at(p1d)), cuts = [0, ...marks.flat(), length].sort((a, b) => a - b);
-        if (!marks.length) return [{wall, isLeft: true}];
-        return cuts.slice(1).map((end, i) => ({start: cuts[i], end, wall: {id: wall.id, depth: wall.depth, p1: at(cuts[i]), p2: at(end)}})).filter(({start, end}) => end - start > 1.5).map(piece => ({
-            ...piece, isLeft: !middles.some(p => LIB.isPointOnLine(p, piece.wall)), isMarked: marks.some(([from, to]) => from < piece.end - 0.01 && to > piece.start + 0.01)
-        }));
+        return cuts.slice(1).filter((end, i) => end - cuts[i] > 1.5).map(end => ({id: wall.id, depth: wall.depth, p1: at(cuts[cuts.indexOf(end) - 1]), p2: at(end)})).filter(part => !middles.some(p => LIB.isPointOnLine(p, part)));
     }
-    // The stretches of a wall that stay after the renovation.
-    const partsOf = wall => wall.demount ? [] : piecesOf(wall).filter(({isLeft}) => isLeft).map(piece => piece.wall);
 
     // Two walls of the original plan meet in its drawing, whatever is demolished later. A new wall meets only what is left.
     const partsFor = (wall, other) => wall.plan === 'a' && other.plan === 'a' ? [wall] : partsOf(wall);
@@ -1314,6 +1340,7 @@ const agentCommands = (() => {
             const {u, length} = axesOf(base), [a, b] = [one.p1, one.p2].map(p => ({x: p.x - base.p1.x, y: p.y - base.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
             const side = [Math.max(Math.min(a.along, b.along), 0), Math.min(Math.max(a.along, b.along), length)], slope = (b.beside - a.beside) / (b.along - a.along);
             if (!(side[1] - side[0] > 1e-6)) return 0;
+            if ([a, b].every(({along, beside}) => along > -0.01 && along < length + 0.01 && Math.abs(beside) < base.depth / 2 - 0.01)) return side[1] - side[0]; // all of it is inside
             // The stretch where the middle of the thinner wall is inside the thicker one. Walls that cross or meet at an angle share a little, and so do the ends of two in one line.
             const near = Math.abs(slope) < 1e-9 ? (Math.abs(a.beside) < depth / 2 ? side : [0, 0]) : [-1, 1].map(sign => a.along + (sign * depth / 2 - a.beside) / slope).sort((a, b) => a - b);
             const shared = Math.min(side[1], near[1]) - Math.max(side[0], near[0]), isWhole = shared > side[1] - side[0] - 1e-6;
@@ -1338,7 +1365,7 @@ const agentCommands = (() => {
     }
 
     // The editor joins a T-junction at the face of the crossed wall. Move an end that lies inside it there.
-    function stopAtFace(wall, crossed, nameOf, joints) {
+    function stopAtFace(wall, crossed, nameOf, joints, isOlder) {
         for (const host of partsFor(crossed, wall)) {
             const seen = p => seenFrom(host, p), {length} = axesOf(host), edge = host.depth / 2;
             for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
@@ -1350,7 +1377,9 @@ const agentCommands = (() => {
                 if (cut > 2 * host.depth || landing < 0 || landing > length) throw new Error(`The end of ${nameOf(wall)} is inside ${nameOf(crossed)}, and they meet at too sharp an angle or too near its end to be joined. End it at the face of that wall.`);
                 if (parts[0] !== wall) throw new Error(`The end of ${nameOf(wall)}, which is demolished in part, would be inside ${nameOf(crossed)}. End the new wall at its face.`);
                 wall[end] = {x: p.x + share * (q.x - p.x), y: p.y + share * (q.y - p.y)};
-                joints.set(`${wall.id} ${end}`, {wall, end, crossed});
+                const joint = `${wall.id} ${end}`;
+                if (isOlder && joints.has(joint)) throw new Error(`Two of the new walls would cut the same end of ${nameOf(wall)}. Add them one after another.`);
+                joints.set(joint, {wall, end, crossed});
                 if (LIB.distance(wall.p1, wall.p2) <= 3) throw new Error(`Nothing would be left of ${nameOf(wall)}: it is hardly longer than ${nameOf(crossed)} is thick.`);
                 // Openings and demolished sections are measured from the first end, and they stay where they are.
                 for (const own of [...Object.values(wall.holes || {}), ...Object.values(wall.sectors || {})]) {
@@ -1583,7 +1612,8 @@ const agentCommands = (() => {
                 if (!props || global_tools[props.name]?.anchor !== 'wall' || !('a' in sheets ? sheets.a : props.plan?.a)) return false;
                 return !props.plan?.a || ['pc', 'width', 'height', 'width_k', 'height_k', 'socket_group'].some(key => key in set && !same(key === 'pc' ? {...props.pc, ...set.pc} : set[key], props[key]));
             };
-            return changes.some(isOriginal) ? sheetName('a') : bridge.activeSheet();
+            const isBuilding = ({id}) => ['walls', 'pillars', 'rigels'].includes(collection) && storages()[collection][id]?.plan !== 'c' && Object.values(ITEMS).some(({props}) => global_tools[props?.name]?.anchor === 'wall' && props.plan?.a);
+            return changes.some(change => isOriginal(change) || isBuilding(change)) ? sheetName('a') : bridge.activeSheet();
         },
         description: 'Change fields of existing objects with a JSON merge patch: given fields replace. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away, and slides along its own wall when the point is as far from it as now. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
         input: {
@@ -1622,7 +1652,7 @@ const agentCommands = (() => {
             }
             if (edits.every(({changed, value, before}) => !Object.keys(changed).length && same(value, before))) return;
             const raised = collection === 'items' ? edits.filter(({changed}) => changed.over_floor).map(({id}) => id) : [], excess = excessOf(raised), hung = depthsOf(raised);
-            const isBuilding = ['walls', 'pillars', 'rigels'].includes(collection), coveredNow = isBuilding && watchDevices();
+            const isBuilding = ['walls', 'pillars', 'rigels'].includes(collection), checkMarks = collection === 'walls' && watchWalls(bridge), coveredNow = isBuilding && watchDevices();
             if (collection === 'walls') rebuildWalls(document, edits, bridge);
             else bridge.restore(document);
             if (isBuilding && collection !== 'walls') bridge.drawWithRooms();
@@ -1643,6 +1673,7 @@ const agentCommands = (() => {
             }
             if (isBuilding) {
                 checkRoomsKept(document.rooms2, now.rooms2);
+                if (checkMarks) checkMarks();
                 const [lost] = coveredNow();
                 if (lost) throw new Error(`"${lost}" (${toolTitle(ITEMS[lost].props.name)}) would not be on a wall of a room any more, or another wall would stand in its place or go through it. Move or delete the device first.`);
             }
@@ -1704,7 +1735,8 @@ const agentCommands = (() => {
     // The core deletes records that it cannot read, and says so only to its log.
     function checkNothingLost(before, now) {
         const openings = ({walls}) => Object.fromEntries(Object.values(walls).flatMap(({holes}) => Object.entries(holes || {})));
-        const lost = [...collections.filter(name => name !== 'rooms2').map(name => [name, before[name], now[name]]), ['openings', openings(before), openings(now)]]
+        const sections = ({walls}) => Object.fromEntries(Object.values(walls).flatMap(({sectors}) => Object.entries(sectors || {})));
+        const lost = [...collections.filter(name => name !== 'rooms2').map(name => [name, before[name], now[name]]), ['openings', openings(before), openings(now)], ['demolished sections', sections(before), sections(now)]]
             .flatMap(([name, was, is]) => Object.keys(was || {}).filter(id => !is?.[id]).map(id => `${name}/${id}`));
         if (lost.length) throw new Error(`The editor rejected the new values: it would delete ${lost.slice(0, 5).join(', ')}.`);
     }
@@ -1729,8 +1761,11 @@ const agentCommands = (() => {
         required: ['collection', 'ids'],
         run({collection, ids}, bridge) {
             const before = bridge.copy().walls, filled = collection === 'openings' ? Object.values(before).filter(({holes}) => ids.some(id => holes?.[id]?.demount)) : [];
+            const checkMarks = filled.length && watchWalls(bridge);
             withoutPointer(() => ids.forEach(id => remove(collection, id)));
-            if (filled.length) for (const {id} of filled) checkOverlaps(before, bridge.copy().walls, id);
+            if (!filled.length) return;
+            for (const {id} of filled) checkOverlaps(before, bridge.copy().walls, id);
+            checkMarks();
         }
     });
 
@@ -2020,14 +2055,11 @@ const agentCommands = (() => {
                 if (!['radiator_old', 'electric_shield_old'].includes(record('items', id).props.name)) throw new Error(`"${id}" cannot be demolished. Use delete_objects.`);
                 document.items[id].demount = flag;
             }
-            for (const wall of Object.values(document.walls)) {
-                if (wall.child) continue;
-                checkOverlaps(before, document.walls, wall.id); // another wall may stand there by now
-                const wrong = one => piecesOf(one).filter(({start, end, isLeft, isMarked}) => end - start > 3 && isLeft === isMarked).map(({start, end}) => `${round(start)}–${round(end)}`), known = wrong(before[wall.id]);
-                const found = undo ? undefined : wrong(wall).find(piece => !known.includes(piece));
-                if (found) throw new Error(`The editor would not take out what is marked on wall "${wall.id}", but keep or lose the piece ${found} cm from p1. Mark a wider section that does not overlap a demolished opening.`);
-            }
+            // Another wall may stand there by now.
+            for (const {id, child} of Object.values(document.walls)) if (!child) checkOverlaps(before, document.walls, id);
+            const checkMarks = watchWalls(bridge);
             bridge.restore(document);
+            checkMarks();
         }
     });
 

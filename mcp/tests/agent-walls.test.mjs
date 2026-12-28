@@ -235,6 +235,13 @@ test('three rooms in a row', async () => {
   await call('show_sheet', { sheet: 'sockets' });
   const { width } = await record(first_board);
   assert.equal((await call('update_objects', { collection: 'items', changes: [{ id: first_board, set: { width: width + 5 } }] })).sheet, 'init');
+  // A wall of the original plan does not cover a board there either, whatever sheet is open.
+  const { ids: [beside] } = await call('add_walls', { stage: 'existing', walls: [{ p1: at(1105, 400), p2: at(1250, 400) }] });
+  for (const sheet of ['sockets', 'create_walls', 'init']) {
+    await call('show_sheet', { sheet });
+    await refused(() => change({ [beside]: { p1: at(1105, 250), p2: at(1250, 250) } }), new RegExp(`"${first_board}".*go through it`));
+  }
+  await erase('walls', beside);
   await erase('items', board, first_board);
   await erase('walls', later);
   await erase('walls', ...ids);

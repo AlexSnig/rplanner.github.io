@@ -122,7 +122,7 @@ test('a new wall leaves the older ones and their openings where they are', async
   await refused(() => change({ [doored]: { holes: { [door]: { p1d: 240 } } } }), onIt);
   await erase('walls', closing);
   // Marks that lie on each other: the core keeps the piece between the middles of the two. Such a plan can only come from the user.
-  await refused(() => call('demolish', { section: { wall: doored, from: 70, to: 140 } }), /keep or lose the piece 110–140 cm from p1/);
+  await refused(() => call('demolish', { section: { wall: doored, from: 70, to: 140 } }), /as it is marked for demolition: 30 cm would stay or disappear/);
   await page.evaluate(id => {
     const document = agentBridge.copy();
     document.walls[id].sectors = { mark: { id: 'mark', p1d: 105, width: 70 } };
@@ -134,7 +134,7 @@ test('a new wall leaves the older ones and their openings where they are', async
   await erase('walls', doored);
   // The core would take out the whole wall for a very narrow mark, and the rest of the wall round a door that is not of the original plan.
   const { ids: [marked] } = await add([[300, 450], [600, 450]], 10, 'existing');
-  await refused(() => call('demolish', { section: { wall: marked, from: 100, to: 101 } }), /keep or lose the piece 0–100 cm from p1/);
+  await refused(() => call('demolish', { section: { wall: marked, from: 100, to: 101 } }), /as it is marked for demolition: 299 cm would stay or disappear/);
   await call('demolish', { section: { wall: marked, from: 100, to: 102 } });
   await erase('walls', marked);
   const { ids: [new_wall] } = await add([[300, 450], [600, 450]]), { id: newDoor } = await call('add_opening', { wall: new_wall, type: 'door', distance: 150, width: 80 });
@@ -166,6 +166,67 @@ test('a new wall leaves the older ones and their openings where they are', async
   const { ids: [one, two] } = await call('add_walls', { stage: 'new', walls: [450, 465].map(y => ({ p1: at(300, y), p2: at(600, y) })) });
   await refused(() => change({ [one]: { depth: 40 } }), new RegExp(`"${one}" would lie on wall "${two}" for 300 cm`));
   await erase('walls', one, two);
+});
+
+test('marks of demolition stay what they are when the wall or another mark changes', async () => {
+  const wall = async (p1, p2, depth = 10, stage = 'existing') => (await call('add_walls', { stage, walls: [{ p1: at(...p1), p2: at(...p2), depth }] })).ids[0];
+  const door = async (id, distance) => (await call('add_opening', { wall: id, type: 'door', distance, width: 80 })).id, section = (id, from, to) => call('demolish', { section: { wall: id, from, to } });
+  const differs = /as it is marked for demolition: [\d.]+ cm would stay or disappear/;
+  // A narrow mark at the end is safe only next to the demolished door, another one only as long as the wall is not turned.
+  const first = await wall([300, 450], [600, 450]), near = await door(first, 41);
+  await call('demolish', { openings: [near] });
+  await section(first, 0, 1);
+  await refused(() => call('demolish', { openings: [near], undo: true }), differs);
+  await erase('walls', first);
+  const turned = await wall([300, 450], [600, 450]);
+  await section(turned, 100, 101.2);
+  await refused(() => change({ [turned]: { p2: at(512, 662) } }), differs);
+  await erase('walls', turned);
+  // A door that is moved onto a section, and a wall that ends inside of one.
+  const marked = await wall([300, 450], [600, 450]), moved = await door(marked, 230);
+  await call('demolish', { openings: [moved] });
+  await section(marked, 70, 140);
+  await refused(() => change({ [marked]: { holes: { [moved]: { p1d: 150 } } } }), differs);
+  await erase('walls', marked);
+  const long = await wall([300, 450], [600, 450]);
+  await section(long, 170, 230);
+  await refused(() => change({ [long]: { p2: at(490, 450) } }), /as it is marked|would delete demolished sections/);
+  await erase('walls', long);
+  // At its very end a wall may lose 2 cm.
+  const short = await wall([300, 450], [600, 450]);
+  await section(short, 0, 2);
+  await erase('walls', short);
+  // In a corner the core takes out what is left between the mark and the other wall.
+  const { ids: corner } = await call('add_walls', { stage: 'existing', walls: [{ p1: at(300, 450), p2: at(600, 450), depth: 10 }, { p1: at(300, 450), p2: at(300, 650), depth: 40 }] });
+  await refused(() => call('demolish', { walls: [corner[1]], section: { wall: corner[0], from: 20, to: 100 } }), differs);
+  await call('demolish', { walls: [corner[1]], section: { wall: corner[0], from: 0, to: 100 } });
+  await erase('walls', ...corner);
+  // What was built in the gap is in the way, however short or thin it is.
+  const thick = await wall([300, 450], [600, 450], 40);
+  await section(thick, 100, 130);
+  const inside = await wall([400, 450], [430, 450], 30, 'new');
+  await refused(() => call('demolish', { section: { wall: thick, from: 100, to: 130 }, undo: true }), new RegExp(`"${inside}" for 30 cm`));
+  await erase('walls', inside, thick);
+});
+
+test('two new walls do not cut the same end one after the other', async () => {
+  const { ids: older } = await call('add_walls', { stage: 'new', walls: [{ p1: at(300, 450), p2: at(600, 550) }] });
+  await call('add_walls', { stage: 'new', walls: [{ p1: at(220, 400), p2: at(580, 520), depth: 20 }] }).then(({ ids }) => older.push(...ids));
+  const was = await record(older[0], 'walls');
+  await refused(() => call('add_walls', { stage: 'new', walls: [{ p1: at(250, 450), p2: at(370, 450), depth: 40 }, { p1: at(360, 460), p2: at(360, 600) }] }), /cut the same end|does not reach|to be joined|lie on each other/);
+  const now = await record(older[0], 'walls');
+  assert.deepEqual([now.p1.x, now.p1.y], [was.p1.x, was.p1.y]);
+  await erase('walls', ...older);
+});
+
+test('a slanting wall does not make every revision stale', async () => {
+  const room = await editor.addRoom(1500, 200, 2500, 1000);
+  await call('add_walls', { stage: 'new', walls: [{ p1: at(2010, 343.93398282201787), p2: at(2257.4873734152917, 591.4213562373094), depth: 40 }] });
+  await call('add_walls', { stage: 'new', walls: [{ p1: at(2061.4853, 429.5), p2: at(2311.2773204370128, 511.80339887498945), depth: 80 }] });
+  const revisions = await page.evaluate(() => [0, 1, 2, 3].map(() => { agentBridge.drawWithRooms(); return agentBridge.revisionOf(agentBridge.copy()); }));
+  assert.equal(new Set(revisions).size, 1);
+  const partitions = (await call('list_objects', { collection: 'walls' })).objects.map(({ id }) => id).filter(id => !walls.includes(id));
+  await erase('walls', ...partitions);
 });
 
 test('a new wall tells which devices it covers', async () => {

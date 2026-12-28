@@ -5,9 +5,9 @@ const agentBridge = (() => {
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
     // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge and next to a wall,
-    // whether a wall lies inside a room of the open sheet,
+    // whether a wall lies inside a room of the open sheet, which way a room turns at its corners (next to a slanting wall another way every time),
     // and points of a device that follow from its place, which the core rounds to 0.001 cm one way or the other.
-    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'neighbors', 'inRoom', 'center3d', 'icon_center', 'wall_line'];
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'neighbors', 'inRoom', 'corners', 'center3d', 'icon_center', 'wall_line'];
     // Drawing a room on the sheet of a finish lists the faces without it as {exist: false}, which means the same as no list.
     const FACES = ['floorMoldings', 'ceilingMoldings', 'decors', 'isolations', 'plasters', 'warms_walls'];
     // So does drawing the elevations of a room with its signs: {disable: 0} for every wall.
@@ -157,11 +157,14 @@ const agentBridge = (() => {
 
     // Rooms and their heights are worked out on the sheet of new walls. The core does this on every save, about
     // a second after an edit. Do it at once, or the revision given to the agent would go stale by itself.
+    let standing = [];
     function drawWithRooms() {
         const sheet = [plan, plans];
         try {
             [plan, plans] = ['c', 'cd'];
             project.draw({for3d: 1, rooms: 1});
+            // Only here the core has the pieces that stay of the walls that are demolished in part.
+            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, p1, p2}) => ({id: child || id, p1: {x: p1.x, y: p1.y}, p2: {x: p2.x, y: p2.y}}));
         } finally {
             [plan, plans] = sheet;
         }
@@ -484,5 +487,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, showSheet, activeSheet, settled};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, standing: () => standing, showSheet, activeSheet, settled};
 })();
