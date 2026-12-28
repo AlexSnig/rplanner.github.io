@@ -164,7 +164,7 @@ const agentBridge = (() => {
             [plan, plans] = ['c', 'cd'];
             project.draw({for3d: 1, rooms: 1});
             // Only here the core has the pieces that stay of the walls that are demolished in part.
-            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, p1, p2}) => ({id: child || id, p1: {x: p1.x, y: p1.y}, p2: {x: p2.x, y: p2.y}}));
+            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2}) => ({id: child || id, depth, p1: {x: p1.x, y: p1.y}, p2: {x: p2.x, y: p2.y}}));
         } finally {
             [plan, plans] = sheet;
         }

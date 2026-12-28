@@ -241,7 +241,13 @@ test('three rooms in a row', async () => {
     await call('show_sheet', { sheet });
     await refused(() => change({ [beside]: { p1: at(1105, 250), p2: at(1250, 250) } }), new RegExp(`"${first_board}".*go through it`));
   }
+  // Also when that wall is demolished later, or a new one comes there on the later sheets only.
+  await call('demolish', { walls: [beside] });
+  await refused(() => change({ [beside]: { p1: at(1105, 250), p2: at(1250, 250) } }), new RegExp(`"${first_board}".*go through it`));
   await erase('walls', beside);
+  const { notices = [] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(1105, 250), p2: at(1250, 250) }] });
+  assert.match(notices.join(), new RegExp(`covers these devices or a part of them: ${first_board}`));
+  await back();
   await erase('items', board, first_board);
   await erase('walls', later);
   await erase('walls', ...ids);

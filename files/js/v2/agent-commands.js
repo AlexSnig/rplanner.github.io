@@ -791,14 +791,24 @@ const agentCommands = (() => {
         };
     }
 
-    // How many centimetres of a wall the core keeps although they are marked for demolition, or takes out although they are not.
-    function misread(wall, pieces) {
+    // How many centimetres of a wall the core keeps although they are marked for demolition, or takes out although they are not. In a corner it takes out
+    // the end that is inside of the other wall, and as long as that one stands nothing is missing.
+    function misread(wall, standing) {
         if (wall.demount) return 0;
         const {length} = axesOf(wall), openings = Object.values(wall.holes || {}).filter(({plan, demount}) => plan === 'a' && demount);
         const marks = [...Object.values(wall.sectors || {}), ...openings].map(({p1d, width}) => [p1d - width / 2, p1d + width / 2]);
-        const stay = pieces.map(({p1, p2}) => [seenFrom(wall, p1).along, seenFrom(wall, p2).along].sort((a, b) => a - b));
+        const stay = standing.filter(({id}) => id === wall.id).map(({p1, p2}) => [seenFrom(wall, p1).along, seenFrom(wall, p2).along].sort((a, b) => a - b)), {u} = axesOf(wall);
+        const isInside = along => standing.some(other => {
+            if (other.id === wall.id) return false;
+            const seen = seenFrom(other, {x: wall.p1.x + along * u.x, y: wall.p1.y + along * u.y});
+            return seen.along > -1 && seen.along < seen.length + 1 && Math.abs(seen.beside) < other.depth / 2;
+        });
         const isIn = (list, along) => list.some(([from, to]) => along > from && along < to), points = [0, length, ...[...marks, ...stay].flat().filter(along => along > 0 && along < length)].sort((a, b) => a - b);
-        return points.slice(1).reduce((sum, to, i) => sum + (isIn(marks, (points[i] + to) / 2) === isIn(stay, (points[i] + to) / 2) ? to - points[i] : 0), 0);
+        return points.slice(1).reduce((sum, to, i) => {
+            const from = points[i], isMarked = isIn(marks, (from + to) / 2), steps = Math.ceil(to - from) || 1;
+            if (isMarked !== isIn(stay, (from + to) / 2)) return sum;
+            return sum + (isMarked ? to - from : (to - from) / steps * Array.from({length: steps}, (_, k) => from + (k + 0.5) * (to - from) / steps).filter(along => !isInside(along)).length);
+        }, 0);
     }
 
     // The core can read a mark in another way than it is meant: a very narrow one takes out the whole wall, marks that overlap keep a piece, and one near
@@ -806,8 +816,8 @@ const agentCommands = (() => {
     function watchWalls(bridge) {
         const survey = () => {
             bridge.drawWithRooms();
-            const pieces = bridge.standing(), walls = Object.values(bridge.copy().walls).filter(({child}) => !child);
-            return new Map(walls.map(wall => [wall.id, misread(wall, pieces.filter(({id}) => id === wall.id))]));
+            const standing = bridge.standing(), walls = Object.values(bridge.copy().walls).filter(({child}) => !child);
+            return new Map(walls.map(wall => [wall.id, misread(wall, standing)]));
         };
         const before = survey();
         return () => {

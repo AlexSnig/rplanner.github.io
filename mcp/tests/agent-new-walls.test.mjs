@@ -43,6 +43,10 @@ test('there is one wall in one place', async () => {
   const { ids: [short] } = await add('new', [[250, 560], [350, 560]]);
   await refused(() => add('new', [[250, 560], [580, 562]]), new RegExp(`wall "${short}" would lie on each other`));
   await erase('walls', short);
+  // In one line the thickness of the thinner wall counts.
+  const { ids: [wide] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(300, 560), p2: at(500, 560), depth: 40 }] });
+  await refused(() => add('new', [[470, 560], [600, 560]]), new RegExp(`wall "${wide}" would lie on each other for 30 cm`));
+  await erase('walls', wide);
   // It does not matter which of the two comes first, also at the very limit.
   for (const [one, two] of [[[[250, 560], [350, 560]], [[250, 560], [750, 565]]], [[[250, 560], [350, 560]], [[250, 560], [750, 564.9]]]]) for (const [wall, other] of [[one, two], [two, one]]) {
     const { ids: [there] } = await add('new', wall);
@@ -201,6 +205,10 @@ test('marks of demolition stay what they are when the wall or another mark chang
   await refused(() => call('demolish', { walls: [corner[1]], section: { wall: corner[0], from: 20, to: 100 } }), differs);
   await call('demolish', { walls: [corner[1]], section: { wall: corner[0], from: 0, to: 100 } });
   await erase('walls', ...corner);
+  // As long as the other wall stands, that end is inside of it and is not missed. What is marked may begin at its face.
+  const { ids: standing } = await call('add_walls', { stage: 'existing', walls: [{ p1: at(300, 450), p2: at(600, 450), depth: 10 }, { p1: at(300, 450), p2: at(300, 650), depth: 40 }] });
+  await section(standing[0], 20, 100);
+  await erase('walls', ...standing);
   // What was built in the gap is in the way, however short or thin it is.
   const thick = await wall([300, 450], [600, 450], 40);
   await section(thick, 100, 130);
@@ -219,14 +227,14 @@ test('two new walls do not cut the same end one after the other', async () => {
   await erase('walls', ...older);
 });
 
-test('a slanting wall does not make every revision stale', async () => {
-  const room = await editor.addRoom(1500, 200, 2500, 1000);
-  await call('add_walls', { stage: 'new', walls: [{ p1: at(2010, 343.93398282201787), p2: at(2257.4873734152917, 591.4213562373094), depth: 40 }] });
-  await call('add_walls', { stage: 'new', walls: [{ p1: at(2061.4853, 429.5), p2: at(2311.2773204370128, 511.80339887498945), depth: 80 }] });
-  const revisions = await page.evaluate(() => [0, 1, 2, 3].map(() => { agentBridge.drawWithRooms(); return agentBridge.revisionOf(agentBridge.copy()); }));
-  assert.equal(new Set(revisions).size, 1);
-  const partitions = (await call('list_objects', { collection: 'walls' })).objects.map(({ id }) => id).filter(id => !walls.includes(id));
-  await erase('walls', ...partitions);
+test('the way a room turns at its corners is no part of the revision', async () => {
+  // Next to a slanting wall the core works it out in another way with every drawing.
+  const [was, now] = await page.evaluate(() => {
+    const document = agentBridge.copy(), [room] = Object.values(document.rooms2), was = agentBridge.revisionOf(document);
+    room.corners = room.corners.map(side => side === 'l' ? 'r' : 'l').slice(1);
+    return [was, agentBridge.revisionOf(document)];
+  });
+  assert.equal(now, was);
 });
 
 test('a new wall tells which devices it covers', async () => {
