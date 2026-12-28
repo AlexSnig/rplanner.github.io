@@ -696,26 +696,25 @@ const agentCommands = (() => {
         return {length, u, n: {x: -u.y, y: u.x}};
     }
 
-    // How far behind the end of a face a point is, which is 0 on the face itself. Nothing when it is not at this face. The core allows half a centimetre
-    // on either axis, so a little more on a slanting face.
+    // How far a point is from a face. Nothing when it is not at this face. The core allows half a centimetre on either axis, so a little more on a slanting face.
     function gapTo(p, face) {
-        const {length, u, n} = axesOf(face), from = {x: p.x - face.p1.x, y: p.y - face.p1.y}, along = dot(from, u), gap = Math.max(0, -along, along - length);
-        return Math.abs(dot(from, n)) < 1 && gap <= 0.75 ? gap : undefined;
+        const {length, u, n} = axesOf(face), from = {x: p.x - face.p1.x, y: p.y - face.p1.y}, along = dot(from, u), beside = dot(from, n), behind = Math.max(0, -along, along - length);
+        return Math.abs(beside) < 1 && behind <= 0.75 ? Math.hypot(beside, behind) : undefined;
     }
 
     // Where on a wall a device hangs: on one of its two sides, on a free end, or nowhere. "pieces" are what stands of the wall as the core has drawn it:
-    // a demolished section gives it more ends, and in a corner a face can be longer than the wall. "end" is an end of the whole wall, and "gap" tells how
-    // far behind the end of the face the device is.
+    // a demolished section gives it more ends, and in a corner a face can be longer than the wall. "end" is an end of the whole wall, and "gap" is the
+    // distance of the device from this face.
     function placeOn(item, wall, pieces = [wall]) {
         const {length, u, n} = axesOf(wall), seen = p => dot({x: p.x - wall.p1.x, y: p.y - wall.p1.y}, u), out = into(item.angle);
         const along = seen(item.projection), across = dot({x: item.projection.x - wall.p1.x, y: item.projection.y - wall.p1.y}, n), side = Math.sign(across);
         const isAtSide = Math.abs(Math.abs(across) - wall.depth / 2) <= 1 && dot(out, n) * side >= 0.9, isAtEnd = Math.abs(across) <= wall.depth / 2 + 1;
         const places = pieces.flatMap(({p1, p2, faces = []}) => {
             const [from, to] = [seen(p1), seen(p2)].sort((a, b) => a - b), behind = Math.max(0, from - along, along - to);
-            const gaps = isAtSide ? [behind <= 1 ? behind : undefined, ...faces.map(face => gapTo(item.projection, face))].filter(gap => gap !== undefined) : [];
+            const gaps = isAtSide ? [behind <= 1 ? Math.hypot(Math.abs(across) - wall.depth / 2, behind) : undefined, ...faces.map(face => gapTo(item.projection, face))].filter(gap => gap !== undefined) : [];
             if (gaps.length) return [{along, across: side * wall.depth / 2, side, gap: Math.min(...gaps)}];
             const at = !isAtEnd ? undefined : dot(out, u) <= -0.9 && Math.abs(along - from) <= 1 ? from : dot(out, u) >= 0.9 && Math.abs(along - to) <= 1 ? to : undefined;
-            return at === undefined ? [] : [{along, across, end: Math.abs(at) < 0.01 ? 'p1' : Math.abs(at - length) < 0.01 ? 'p2' : undefined, gap: Math.max(0, Math.abs(across) - wall.depth / 2)}];
+            return at === undefined ? [] : [{along, across, end: Math.abs(at) < 0.01 ? 'p1' : Math.abs(at - length) < 0.01 ? 'p2' : undefined, gap: Math.hypot(along - at, Math.max(0, Math.abs(across) - wall.depth / 2))}];
         });
         return places.sort((a, b) => a.gap - b.gap)[0];
     }
@@ -756,28 +755,50 @@ const agentCommands = (() => {
         const {walls} = bridge.copy(), drawn = drawnNow(bridge);
         return hangingItems().filter(({props, drawing}) => columnsOf(props, drawn, drawing === 'c').length || (drawing === 'a' ? drawn.originals.some(({id, ...wall}) => placeOn(props, walls[id], [wall])) : standingFor(props, walls, drawn).length));
     }
-    // How much of the space of each of them is inside of walls and columns, from 0 for one that is free. The core leaves a face as it is when a wall only lies over it, and
-    // in a room that is not closed nothing else tells.
+    // How many square centimetres of the space of each of them are inside of walls and columns. The core leaves a face as it is when a wall only lies over it, and in a room
+    // that is not closed nothing else tells.
     function coveredNow(bridge) {
         const columns = bridge.columns(), corners = ({sides}) => sides.map(({p1}) => p1), outlines = walls => walls.map(({outline}) => outline);
         const bodies = {a: [...outlines(bridge.originals()), ...columns.filter(({role}) => role === 'pillar').map(corners)], c: [...outlines(bridge.standing()), ...columns.map(corners)]};
-        return new Map(hangingItems().map(({id, drawing}) => [`${drawing} ${id}`, bodies[drawing].reduce((sum, body) => sum + shareIn(body, ...spaceOf(ITEMS[id])), 0)]));
+        return new Map(hangingItems().map(({id, drawing}) => {
+            const [place, size] = spaceOf(ITEMS[id]);
+            return [`${drawing} ${id}`, areaOf(bodies[drawing].map(body => cutTo(body, place, size)).filter(shape => shape.length > 2))];
+        }));
     }
-    // The part of the space of a device that lies inside of an outline, from 0 to 1.
-    function shareIn(outline, place, size) {
-        const axes = [into(place.angle), into(place.angle + 90)], start = place.at(0), limits = spaceLimits(size), areaOf = shape => Math.abs(shape.reduce((sum, p, i) => {
-            const q = shape[(i + 1) % shape.length];
-            return sum + p[0] * q[1] - q[0] * p[1];
-        }, 0)) / 2;
+    // What of an outline lies in the space of a device, as points [out of the wall, along it].
+    function cutTo(outline, place, size) {
+        const axes = [into(place.angle), into(place.angle + 90)], start = place.at(0);
         let shape = outline.map(p => axes.map(axis => dot({x: p.x - start.x, y: p.y - start.y}, axis)));
-        // Cut off what is outside of each of the four sides.
-        for (const [axis, [low, high]] of limits.entries()) for (const beyond of [p => low - p[axis], p => p[axis] - high]) {
+        for (const [axis, [low, high]] of spaceLimits(size).entries()) for (const beyond of [p => low - p[axis], p => p[axis] - high]) {
             shape = shape.flatMap((p, i) => {
                 const q = shape[(i + 1) % shape.length], [a, b] = [p, q].map(beyond), cut = a * b < 0 ? [p.map((value, k) => value + (q[k] - value) * a / (a - b))] : [];
                 return a <= 0 ? [p, ...cut] : cut;
             });
         }
-        return areaOf(shape) / limits.reduce((area, [low, high]) => area * (high - low), 1);
+        return shape;
+    }
+    // The area that shapes cover together. Between two neighbouring corners or crossings of their edges the covered length changes evenly, so its middle tells the area there.
+    function areaOf(shapes) {
+        const edgesOf = shape => shape.map((p, i) => [p, shape[(i + 1) % shape.length]]), edges = shapes.flatMap(edgesOf);
+        const crossings = edges.flatMap(([a, b], i) => edges.slice(i + 1).flatMap(([c, d]) => {
+            const [r, s] = [[b[0] - a[0], b[1] - a[1]], [d[0] - c[0], d[1] - c[1]]], across = r[0] * s[1] - r[1] * s[0], t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / across;
+            return Math.abs(across) > 1e-12 && t > 0 && t < 1 ? [a[1] + t * r[1]] : [];
+        }));
+        const stops = [...edges.map(([p]) => p[1]), ...crossings].sort((a, b) => a - b);
+        return stops.slice(1).reduce((area, to, i) => {
+            const from = stops[i], middle = (from + to) / 2;
+            if (to - from < 1e-9) return area;
+            const spans = shapes.flatMap(shape => {
+                const cuts = edgesOf(shape).filter(([p, q]) => p[1] > middle !== q[1] > middle).map(([p, q]) => p[0] + (q[0] - p[0]) * (middle - p[1]) / (q[1] - p[1])).sort((a, b) => a - b);
+                return cuts.flatMap((cut, k) => k % 2 ? [[cuts[k - 1], cut]] : []);
+            }).sort((a, b) => a[0] - b[0]);
+            let reached = -Infinity, length = 0;
+            for (const [low, high] of spans) if (high > reached) {
+                length += high - Math.max(low, reached);
+                reached = high;
+            }
+            return area + length * (to - from);
+        }, 0);
     }
     // The devices that were held and are still there, but that nothing holds any more.
     function looseSince(held, bridge) {
@@ -896,7 +917,7 @@ const agentCommands = (() => {
         const hanging = onWalls(), held = heldNow(bridge), covered = coveredNow(bridge), cramped = new Set(inWalls().map(({key}) => key));
         return () => {
             const still = new Map(onWalls().map(({key, isFacing}) => [key, isFacing]));
-            const buried = [...coveredNow(bridge)].filter(([key, share]) => share > (covered.get(key) || 0) + 0.002).map(([key]) => ({id: key.slice(2)}));
+            const buried = [...coveredNow(bridge)].filter(([key, area]) => area > (covered.get(key) ? covered.get(key) + 0.02 : 1e-4)).map(([key]) => ({id: key.slice(2)}));
             return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls().filter(({key}) => !cramped.has(key)), ...buried].map(({id}) => id))];
         };
     }

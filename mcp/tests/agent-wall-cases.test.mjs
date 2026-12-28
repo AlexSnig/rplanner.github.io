@@ -247,6 +247,14 @@ test('a socket stays on the box that holds it when the box beside it is deleted'
   await call('get_overview');
   assert.deepEqual((await erase(ending)).deleted.items, [end]);
   await drop(next);
+  // The face of this box is 1 cm before the face of the wall, and the socket is on the box.
+  const [behind] = await add('new', [[300, 450], [580, 450], 20]), ahead = await box(600, 459), { ids: [on] } = await call('add_items', { items: [{ name: 'socket', ...at(579.6, 432) }] });
+  assert.equal(Math.round((await record(on)).projection.y - at(0, 0).y), 439);
+  assert.deepEqual((await erase(behind)).deleted, { walls: [behind] });
+  await call('history', { direction: 'undo' });
+  await call('get_overview');
+  assert.deepEqual((await drop(ahead)).deleted.items, [on]);
+  await erase(behind);
   // A box that moves over its socket holds it no longer, although its other side is there then.
   const only = await box(600), front = await socketAt(600), over = () => refused(() => change(only, { pc: at(600, 420) }, 'pillars'), new RegExp(`"${front}" .*would not be on a wall of a room any more`));
   await over();
@@ -287,6 +295,18 @@ test('a device does not stay in a corner where the face ends before it', async (
     assert.equal(Boolean((await call('add_pillar', { type: 'gypsum_box', point: at(622, y), width: 40, height: 40 })).notices), isCovered);
     await undo();
   }
+  // Two that lie on each other cover a half of it, and side by side the whole of it. One centimetre at its corner counts as well.
+  const { id: under } = await call('add_pillar', { type: 'pillar', point: at(612, 460), width: 20, height: 20 }), { id: above } = await call('add_pillar', { type: 'gypsum_box', point: at(622, 469), width: 40, height: 40 });
+  await refused(() => change(above, { pc: at(622, 430) }, 'pillars'), lost(last));
+  await undo();
+  const { id: opposite } = await call('add_pillar', { type: 'gypsum_box', point: at(622, 430), width: 40, height: 40 });
+  await change(opposite, { pc: at(622, 469) }, 'pillars');
+  await undo();
+  await undo();
+  await undo();
+  const { id: far } = await call('add_pillar', { type: 'gypsum_box', point: at(640, 476), width: 40, height: 40 });
+  await refused(() => change(far, { pc: at(633, 476) }, 'pillars'), lost(last));
+  await undo();
   // One that covers a half of the socket may stay, but not bury it. It is the same from either side.
   for (const y of [430, 470]) {
     const { id: half } = await call('add_pillar', { type: 'gypsum_box', point: at(622, y), width: 40, height: 40 });
