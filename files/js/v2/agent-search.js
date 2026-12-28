@@ -14,7 +14,8 @@ const agentSearch = (() => {
     const alike = word => word.replace(/[іїы]/g, 'и').replace(/[єэ]/g, 'е').replace(/ґ/g, 'г').replace(/['’ьъ]/g, '');
 
     // "3 x 2.5", "3х2,5" with a Cyrillic letter and "3×2,5" are the same cable.
-    const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
+    // Sections may come with their unit: мм², мм2, кв. мм.
+    const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(/(\d)\s*(?:(?:кв|sq)\.?\s*)?(?:мм|mm)\s*[²2]?(?![\p{L}\d])\.?(?:\s*(?:кв|sq)(?![\p{L}\d])\.?)?/gu, '$1 ').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
     const wordsOf = text => plain(text).split(/[^\p{L}\p{N}.'’]+/u).map(word => word.replace(/^\.+|\.+$/g, '').replace(/\d+\.\d+/g, number => String(Number(number)))).filter(Boolean);
     const stemOf = word => {
         const stem = /\d/.test(word) ? word : word.replace(/[аеиоуыэюяйьіїє]+$/, '');

@@ -128,6 +128,11 @@ test('an old board is demolished with "demolish" and keeps the names of its shee
   assert.equal(await page.evaluate(id => ITEMS[id].isAvailable(true), boiler), true);
   await refused(() => set(boiler, { plan: { init: null } }), /has to stay on one sheet/);
   await erase(boiler);
+  // This sheet has two names in records too, and an object that keeps only one of them would be on no sheet at all.
+  const outlet = await place('waterspot_cold', 600, 215, {}, 'waterplan');
+  assert.deepEqual((await call('list_objects', { collection: 'items', name: 'waterspot_cold' })).objects.map(({ sheets }) => sheets), [['waterplan']]);
+  for (const sheet of ['water', 'waterplan']) await refused(() => set(outlet, { plan: { [sheet]: null } }), /has to stay on one sheet/);
+  await erase(outlet);
 });
 
 test('a cable keeps its ends and its devices know its type', async () => {
@@ -175,7 +180,7 @@ test('a post with cables only becomes a device that takes them', async () => {
   const keys = async () => (await call('get_overview')).light_groups.map(({ keys }) => keys[id]).sort();
   assert.deepEqual(await keys(), [1, 3]);
   await refused(() => set(switches, { socket_group: [{ id: key.id, name: 'light_switch_double' }] }), /is on key 3, and it has 2\..*set_light_group/);
-  await refused(() => set(switches, { socket_group: [{ id: key.id, name: 'light_dimmer' }] }), /would lose their keys/);
+  await refused(() => set(switches, { socket_group: [{ id: key.id, name: 'light_dimmer' }] }), /is on key 3, and it has 1/);
   await set(switches, { socket_group: [{ id: key.id, name: 'light_switch_triple' }, { name: 'socket' }], fixture_shutters: { value: 'without_shutters' } });
   assert.deepEqual([await keys(), (await record(switches)).fixture_shutters.value], [[1, 3], 'without_shutters'], 'shutters belong to the new socket');
   await erase(switches, ...lamps);
@@ -223,11 +228,18 @@ test('a new device keeps what the catalogue says about the rest', async () => {
   const mixed = await place('light_switch', 600, 215, { posts: ['socket'], props: { fixture_shutters: { value: 'without_shutters' } } }, 'sockets');
   assert.equal((await record(mixed)).fixture_shutters.value, 'without_shutters');
   await erase(mixed);
+  // What a record cannot have, its copy has not either.
+  const board = await place('electric_shield_old', 885, 300, {}, 'init');
+  await call('demolish', { items: [board] });
+  const again = await place('electric_shield_old', 885, 500, { props: await record(board) }, 'init');
+  assert.deepEqual([(await record(board)).demount, (await record(again)).demount ?? 0], [1, 0]);
+  await erase(again, board);
   for (const [props, message] of [[{ width: 0 }, /"width" is a number from/], [{ demount: 1 }, /cannot be set/], [{ radius_view: 5 }, /for cameras/]]) await refused(() => place('sofa', 600, 450, { props }), message);
   const camera = await place('dome_camera', 600, 215, { props: { radius_view: 5 } }), sofa = await record(await place('sofa', 600, 450));
   await refused(() => set(camera, { radius_view: 200 }), /from 0.1 to 10/);
   await refused(() => place('sofa', 600, 450, { props: { ...sofa, plan: { furniture: 0 } } }), /has to stay on one sheet/);
   await refused(() => place('sofa', 600, 450, { props: { ...sofa, plan: {} } }), /has to stay on one sheet/);
+  await refused(() => place('sofa', 600, 450, { props: { ...sofa, field_view: 1 } }), /for cameras/);
   await erase(sofa.id, camera);
   await refused(() => place('sofa', 600, 450, { props: { id_room: 'x' } }), /"id_room" of a new object cannot be set/);
   await refused(() => place('sofa', 600, 450, { props: { pc: at(1, 1) } }), /"pc" of a new object cannot be set.*x, y/);
@@ -357,16 +369,26 @@ test('what the editor puts back or deletes is an error', async () => {
 
 test('a mistake that is found at once leaves every record as it was', async () => {
   const { id: note } = await call('add_note', { text: 'Use `L1` here', point: at(600, 600) }), sofa = await place('sofa', 600, 450);
-  await byUser(`ITEMS['${shield}'].props.dimensions = { display: false }`);
+  await byUser(`ITEMS['${frame}'].props.dimensions = { display: false }`);
   await call('get_overview');
   const whole = () => page.evaluate(() => JSON.stringify(agentBridge.copy()).replace(/"log_plan":.*?(?=,"[a-z]+":)/, '')), was = await whole(), { revision } = editor;
   await refused(() => set(sofa, { widht: 60 }), /Did you mean "width"/);
   assert.equal(await whole(), was);
   // And one that is found later.
   await refused(() => call('update_objects', { collection: 'items', changes: [{ id: sofa, set: { width: 100 } }, { id: shield, set: { over_floor: { value: 260 } } }] }), /above the ceiling/);
-  assert.deepEqual([(await record(note, 'comments')).text, Number((await record(shield)).dimensions.display)], ['Use `L1` here', 0]);
+  assert.deepEqual([(await record(note, 'comments')).text, Number((await record(frame)).dimensions.display)], ['Use `L1` here', 0]);
+  // Undo reads the plan with the core, which would change them too, and switch the obstacles of a camera on.
+  const camera = await place('dome_camera', 600, 215);
+  await byUser(`delete ITEMS['${camera}'].props.field_view_obstacle; ITEMS['${frame}'].props.dimensions = { display: false }`);
+  await call('get_overview');
+  const others = async () => [(await record(note, 'comments')).text, Number((await record(frame)).dimensions.display), (await record(camera)).field_view_obstacle];
   await set(sofa, { width: 110, id: sofa });
-  assert.equal((await record(note, 'comments')).text, 'Use `L1` here');
+  assert.deepEqual(await others(), ['Use `L1` here', 0, undefined]);
+  await undo();
+  assert.deepEqual(await others(), ['Use `L1` here', 0, undefined]);
+  await call('history', { direction: 'redo' });
+  assert.deepEqual([await others(), (await record(sofa)).width], [['Use `L1` here', 0, undefined], 110]);
+  await erase(camera);
   await refused(() => set(sofa, { id: note }), /IDs cannot be changed/);
   assert.notEqual(editor.revision, revision);
   await erase(sofa);
@@ -389,6 +411,22 @@ test('a change of the user that waits for a click is a step of the user', async 
   await assert.rejects(undo(), /may be the work of the user/);
   assert.equal(await page.evaluate(() => project.need_saving), 0);
   await call('delete_objects', { collection: 'openings', ids: [door] });
+  // A sign that is hidden on the elevations is not even marked as a change.
+  await call('get_overview');
+  const room = (await call('get_overview')).rooms[0].id, hidden = async () => Object.values((await record(room, 'rooms2')).pr_signs || {}).filter(sign => sign.disabled).length;
+  await page.evaluate(room => { ROOMS2[room].pr_signs[0] = { ...ROOMS2[room].pr_signs[0], disabled: 1 }; }, room);
+  await call('get_overview');
+  await assert.rejects(undo(), /may be the work of the user/);
+  assert.equal(await hidden(), 1);
+  // The mark can be older than an undo of the user. Then there is nothing to save, and "redo" stays.
+  await call('get_overview');
+  await undo({ users_step: true });
+  await page.evaluate(() => { project.need_saving = 1; });
+  const was = await steps();
+  await call('show_sheet', { sheet: 'light' });
+  assert.deepEqual([await steps(), await page.evaluate(() => project.need_saving)], [was, 0]);
+  await call('history', { direction: 'redo', users_step: true });
+  assert.equal(await hidden(), 1);
 });
 
 test('whatever breaks, the user can go on working', async () => {

@@ -123,6 +123,14 @@ test('openings keep the limits of the editor', async () => {
   const { id: other } = await call('add_opening', { wall: walls[2], type: 'door', distance: 500 });
   await change({ 2: { holes: { [door]: { p1d: 500 }, [other]: { p1d: 600 } } } });
   assert.deepEqual([(await hole(door)).p1d, (await hole(other)).p1d], [500, 600]);
+  // Nor does the order of the fields matter: the block gets narrower, so the door fits beside it.
+  await set(other, { p1d: 640 });
+  const near = (await hole(block)).p1d + (await hole(block)).width / 2 + 30;
+  for (const fields of [{ [door]: { p1d: near }, [block]: { window_width: 60 } }, { [block]: { window_width: 60 }, [door]: { p1d: near } }]) {
+    await change({ 2: { holes: fields } });
+    assert.deepEqual([(await hole(door)).p1d, (await hole(block)).width], [near, 60 + (await hole(block)).door_width]);
+    await back();
+  }
   await erase('openings', block, door, other);
 });
 

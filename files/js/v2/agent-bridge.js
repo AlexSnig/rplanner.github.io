@@ -34,10 +34,16 @@ const agentBridge = (() => {
     }
     // Some menus of the core only mark the drawing as changed, and the next click on it saves. An agent does not click, so what the user
     // has done there would become a part of the agent's step.
+    // Hiding a sign on the elevations does not even mark it. The mark itself can be older than an undo of the user, and saving then would only
+    // take "redo" away.
     function saveUsersEdit() {
-        if (!project.need_saving) return;
-        watchSteps();
-        project.localSave();
+        const last = JSON.parse(storage[copy_counter] || '{}'), hidden = rooms => JSON.stringify(Object.values(rooms || {}).map(({id, pr_signs}) =>
+            [id, Object.entries(pr_signs || {}).filter(([, sign]) => sign?.disabled).map(([index]) => index)]).filter(([, signs]) => signs.length));
+        if (!project.need_saving && hidden(last.rooms2) === hidden(project.copy().rooms2)) return;
+        if (revisionOfRecord(JSON.stringify(project.localCopy())) !== revisionOfStep(copy_counter)) {
+            watchSteps();
+            project.localSave();
+        }
         project.need_saving = 0;
     }
     let stream, tab, button, pointerDown = false, queue = Promise.resolve();
@@ -81,6 +87,30 @@ const agentBridge = (() => {
         return JSON.parse(JSON.stringify(project.copy()));
     }
 
+    // Reading a plan, the core turns ` into ' in comments, because its server wants that, takes any true or false of "dimensions" for "shown",
+    // and switches a setting of a camera on that the user has switched off. Returns whether something had to be put right.
+    function repair(document) {
+        let isRepaired = false;
+        const put = (target, key, value) => {
+            if (target[key] === value) return;
+            if (value === undefined) delete target[key]; else target[key] = value;
+            isRepaired = true;
+        };
+        for (const {id, text} of Object.values(document.comments || {})) if (COMMENTS[id]) put(COMMENTS[id], 'text', text);
+        for (const {id, name, dimensions, ...item} of Object.values(document.items || {})) {
+            const props = ITEMS[id]?.props;
+            if (!props) continue;
+            if (typeof dimensions?.display === 'boolean' && props.dimensions) put(props.dimensions, 'display', Number(dimensions.display));
+            if (name in cameras_sensors) for (const key of ['field_view', 'field_view_obstacle']) put(props, key, item[key]);
+        }
+        return isRepaired;
+    }
+
+    // The native undo reads the plan too.
+    function repairStep() {
+        if (repair(JSON.parse(storage[copy_counter]))) project.draw({rooms: 1});
+    }
+
     // The same steps as the native undo, without changing the sheet or the view.
     const graphics = () => Object.values(layers).flatMap(layer => layer?.node ? [...layer.node.children] : []);
 
@@ -90,12 +120,8 @@ const agentBridge = (() => {
         const view = svg.viewbox();
         project.delete('partially');
         if (known) for (const node of graphics()) if (!known.has(node)) node.remove();
-        const plan = JSON.parse(JSON.stringify(document));
-        // The core takes any true or false here for "shown".
-        for (const {dimensions} of Object.values(plan.items || {})) if (typeof dimensions?.display === 'boolean') dimensions.display = Number(dimensions.display);
-        project.restore(plan, true);
-        // It also turns ` into ' in comments, because its server wants that.
-        for (const {id, text} of Object.values(document.comments || {})) if (COMMENTS[id]) COMMENTS[id].text = text;
+        project.restore(JSON.parse(JSON.stringify(document)), true);
+        repair(document);
         if (Array.isArray(document.drawings)) window.drawings = document.drawings;
         manager_lining.project_update_length();
         project.draw({rooms: 1});
@@ -139,9 +165,10 @@ const agentBridge = (() => {
     }
 
     // Steps of the native history also keep the view, and one that only opens a sheet has the same drawing as the step before it.
-    function revisionOfStep(number) {
-        if (!storage[number]) return undefined;
-        const {number: own, viewbox, plan: sheet, plan_group: group, rooms, ...drawing} = JSON.parse(storage[number]);
+    const revisionOfStep = number => storage[number] ? revisionOfRecord(storage[number]) : undefined;
+    // Steps have other fields than the plan, so their revisions can be compared only with each other.
+    function revisionOfRecord(text) {
+        const {number, viewbox, plan: sheet, plan_group: group, rooms, ...drawing} = JSON.parse(text);
         return revisionOf(drawing);
     }
 
@@ -371,5 +398,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, showSheet, activeSheet, settled};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, repairStep, drawWithRooms, showSheet, activeSheet, settled};
 })();

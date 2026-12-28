@@ -98,7 +98,7 @@ const agentCommands = (() => {
             balcony: value.role === 'balcony' || undefined, demolished: value.demount ? true : undefined, openings: Object.values(value.holes || {}).map(hole => ({id: hole.id, type: hole.type, width: hole.width, distance: round(hole.p1d), demolished: hole.demount ? true : undefined}))};
         if (name === 'rooms2') return {...base, name: roomName(value), area_m2: value.area, points: value.points.map(position), finishes: finishesOf(value)};
         if (name === 'items') return {...base, name: value.name, title: toolTitle(value.name), point: position(value.pc), angle: round(value.angle || 0),
-            room: value.id_room || undefined, sheets: Object.keys(value.plan || {}).map(key => rename_plan(key) || key),
+            room: value.id_room || undefined, sheets: [...new Set(Object.keys(value.plan || {}).map(sheetName))],
             posts: value.socket_group?.map(post => ({id: value.id + '|s|' + post.id, name: post.name, title: toolTitle(post.name)}))};
         if (LINES.includes(name)) return {...base, type: value.type, length_m: value.length, group: value.control_number,
             points: value.vertexes.map(vertex => ({id: vertex.id, type: vertex.type, point: position(vertex.point)}))};
@@ -313,8 +313,9 @@ const agentCommands = (() => {
 
     const twoHeights = () => new Error('"value" counts from the floor and "from_ceiling" from the ceiling. Pass one of them. To let the device go from the ceiling, pass "from_ceiling": null with the value.');
 
-    // Records keep three sheets under short names.
-    const sheetKey = sheet => ({init: 'a', break_walls: 'b', create_walls: 'c'})[sheet] || sheet;
+    // Records keep some sheets under names of their own.
+    const SHEET_KEYS = {init: 'a', break_walls: 'b', create_walls: 'c', waterplan: 'water', shtukaturka: 'plaster', styazhka: 'floor_cap'};
+    const sheetKey = sheet => SHEET_KEYS[sheet] || sheet, sheetName = key => Object.values(SHEET_KEYS).includes(key) ? rename_plan(key) : key;
     const keysOf = plan => Object.fromEntries(Object.entries(plan || {}).map(([sheet, value]) => [sheetKey(sheet), value]));
 
     function sheetsFor(given, {name, plan: before = {}}) {
@@ -322,11 +323,12 @@ const agentCommands = (() => {
         if (formOf(given) !== 'an object') throw new Error('"plan" lists the sheets that show the object: {"light": 1}. null takes it off one.');
         for (const [sheet, value] of Object.entries(keysOf(given))) {
             if (value === null || same(value, before[sheet])) {
-                if (value === null) delete sheets[sheet];
+                // The catalogue lists the sheet of water under both of its names.
+                if (value === null) for (const key of Object.keys(sheets)) if (sheetKey(key) === sheet) delete sheets[key];
                 continue;
             }
             if (name === 'socket_group') throw new Error('The sheets of a frame follow from its devices.');
-            if (!(sheet in own || sheet in before)) throw new Error(`"${sheet}" is not a sheet of "${name}" (${toolTitle(name)}). Its sheets: ${Object.keys({...own, ...before}).map(key => key.length === 1 ? rename_plan(key) : key).join(', ')}.`);
+            if (!(sheet in own || sheet in before)) throw new Error(`"${sheet}" is not a sheet of "${name}" (${toolTitle(name)}). Its sheets: ${[...new Set(Object.keys({...own, ...before}).map(sheetName))].join(', ')}.`);
             if (!(Number.isInteger(value) && value > 0)) throw new Error(`"plan.${sheet}" is a positive number, or null to take the object off this sheet, not ${JSON.stringify(value)}.`);
             sheets[sheet] = own[sheet] ?? value;
         }
@@ -378,6 +380,7 @@ const agentCommands = (() => {
             }
         }
         // Several openings may change places, so they are compared when all of them are where they go.
+        for (const id of Object.keys(edited)) edited[id] = completeOpening(wall.holes[id], edited[id]);
         for (const id of Object.keys(edited)) fitOpening(wall, wall.holes[id], edited[id]);
         return edited;
     }
@@ -396,9 +399,10 @@ const agentCommands = (() => {
     }
 
     // Fields that belong together, and the limits. "edited" are the fields to look at: older plans have openings of other sizes.
-    function fitOpening(wall, hole, edited) {
+    // A balcony block is a window and a door side by side, so some of its fields follow from others.
+    function completeOpening(hole, edited) {
         const has = key => edited.includes(key), what = `Opening "${hole.id}"`;
-        if (hole.type === 'windoor') { // a window and a door side by side
+        if (hole.type === 'windoor') {
             if (['width', 'window_width', 'door_width'].some(has)) {
                 if (!has('window_width') && !has('door_width')) hole.window_width = hole.width - hole.door_width;
                 else if (!has('width')) hole.width = hole.window_width + hole.door_width;
@@ -409,6 +413,10 @@ const agentCommands = (() => {
             else if (has('door_position') && !has('opening')) hole.opening = hole.opening[0] + '-' + hole.door_position;
             if (hole.opening.at(-1) !== hole.door_position && (has('opening') || has('door_position'))) throw new Error(`${what}: "door_position" is the last letter of "opening".`);
         }
+        return edited;
+    }
+    function fitOpening(wall, hole, edited) {
+        const has = key => edited.includes(key), what = `Opening "${hole.id}"`;
         for (const [key, [least, most]] of Object.entries(limitsOf(hole))) {
             if (edited.includes(key) && !(hole[key] >= least && hole[key] <= most)) throw new Error(`${what}: "${key}" would be ${round(hole[key])} cm. The editor allows ${least} to ${key.endsWith('height') ? params.total_height : most} cm.`);
         }
@@ -510,9 +518,8 @@ const agentCommands = (() => {
         const groups = Object.values(CABLES).filter(line => post in line.items), keys = cabling.switches_list[name] || 0;
         if (groups.length > keys) return `it has ${keys} keys for ${groups.length} groups of lamps`;
         // The core gives groups other keys when theirs are gone, and forgets the keys on a dimmer.
-        const keyOf = group => group.control_keys?.[post] || 0, lost = groups.find(group => keyOf(group) > keys && keys > 1);
-        if (lost) return `group ${lost.control_number} is on key ${keyOf(lost)}, and it has ${keys}. Give the group another key with set_light_group first`;
-        return groups.length > 1 && keys > 3 && groups.some(keyOf) ? 'its groups of lamps would lose their keys' : '';
+        const keyOf = group => group.control_keys?.[post] || 0, last = keys > 3 ? 1 : keys, lost = groups.find(group => keyOf(group) > last);
+        return lost ? `group ${lost.control_number} is on key ${keyOf(lost)}, and it has ${last}. Give the group another key with set_light_group first` : '';
     }
 
     // How far devices reach above the ceiling, or hang below the floor.
@@ -702,9 +709,9 @@ const agentCommands = (() => {
         }
     }
 
-    // What makes a record this very item: its place, its cables, pipes and sensors. Like Item.copy() of the core, a copy leaves them
+    // What makes a record this very item: its place, its demolition, its cables, pipes and sensors. Like Item.copy() of the core, a copy leaves them
     // behind, or deleting the copy would delete what belongs to the original.
-    const OWN_FIELDS = ['id', 'item_id', 'pc', 'projection', 'angle', 'comment', 'center3d', 'icon_center', 'wall_line', 'polygon', 'edges', 'p1', 'p2', 'p3', 'p4',
+    const OWN_FIELDS = ['id', 'item_id', 'demount', 'pc', 'projection', 'angle', 'comment', 'center3d', 'icon_center', 'wall_line', 'polygon', 'edges', 'p1', 'p2', 'p3', 'p4',
         'id_room', 'id_room_zone', 'id_wall', 'id_hole', 'hole_group', 'slope_side', 'id_pillar', 'id_pillar_in', 'id_niche', 'id_ceiling', 'id_micro_room',
         'santeh_parent_id', 'santeh_parent_id_2', 'water_panel_id', 'water_sensors', 'cable_id', 'strip_light_id', 'line_strip_id', 'led_strip_id', 'ventilation_pipe_id', 'point_connection'];
     function withoutOwn(record, fields) {
@@ -728,7 +735,7 @@ const agentCommands = (() => {
         if (props.name !== undefined && props.name !== name) throw new Error(`"props" are of "${props.name}", not of "${name}".`);
         const wrong = !isCopy && Object.keys(props).find(field => !open.includes(field) && field !== 'name');
         if (wrong) throw new Error(`"${wrong}" of a new object cannot be set. ${['pc', 'angle'].includes(wrong) ? 'Pass x, y and angle beside "name".' : `Fields for "props": ${open.join(', ')}.`}`);
-        if (!isCopy) checkModel(name, Object.keys(props));
+        checkModel(name, Object.keys(props));
         checkPlace({x, y}, 'x, y');
         const own = !isCopy ? props : isFrame ? {} : {width: props.width || undefined, height: props.height || undefined}, asked = {width: width ?? own.width, height: height ?? own.height};
         const size = {width: asked.width ?? settings.width, height: asked.height ?? settings.height};
@@ -1084,6 +1091,7 @@ const agentCommands = (() => {
                 if (!button) throw new Error(`Nothing to ${direction}.`);
                 button.click();
                 await bridge.settled();
+                bridge.repairStep();
             }
             return {direction, sheet: bridge.activeSheet()};
         }
