@@ -84,23 +84,23 @@ test('a post with a cable stays in its frame', async () => {
 test('what the editor drops or replaces is not a success', async () => {
   const sofa = await place('sofa', 450, 450), cable = (await call('list_objects', { collection: 'cables_socket' })).objects[0].id;
   await refused(() => set(sofa, { name: 'no_such_thing' }), /"sofa" cannot become "no_such_thing"/);
-  await refused(() => set(sofa, { pc: { xx: 1 } }), /"pc" is the centre/);
-  await refused(() => set(cable, { color_custom: '#008800' }, 'cables_socket'), /did not keep "color_custom"/);
+  await refused(() => set(sofa, { pc: { xx: 1 } }), /"pc" is a point/);
+  await refused(() => set(cable, { color_custom: '#008800' }, 'cables_socket'), /no field "color_custom".*type, vertexes/);
   await refused(() => set(frame, { fixture_color: 'black' }), /"fixture_color" is an object/);
-  await refused(() => place('socket', 600, 215, { props: { fixture_color: 'black' } }), /did not keep "fixture_color"/);
+  for (const value of ['black', { value: 'black' }, { valeu: 'graphite' }, { value: 'black_matte', titel: 'x' }, null]) await refused(() => place('socket', 600, 215, { props: { fixture_color: value } }), /"fixture_color" is an object.*"black_matte"/);
   await set(frame, { fixture_color: { value: 'graphite', title: 'Графит' } });
   assert.equal((await record(frame)).fixture_color.value, 'graphite');
   const wall = (await call('list_objects', { collection: 'walls' })).objects[0].id;
   await refused(() => set(wall, { p1: { z: 3 } }, 'walls'), /"p1" is a point/);
   const { id: door } = await call('add_opening', { wall, type: 'door', distance: 400 });
   await refused(() => set(wall, { holes: { [door]: { widht: 70 } } }, 'walls'), /no field "widht".*"width"/);
-  await refused(() => set(wall, { holes: { [door]: { demount: true } } }, 'walls'), /"demount" is 0 or 1/);
+  await refused(() => set(wall, { holes: { [door]: { demount: true } } }, 'walls'), /demount" is 0 or 1/);
   await refused(() => set(wall, { holes: { nope: { width: 70 } } }, 'walls'), /no opening "nope".*add_opening/);
   await set(wall, { holes: { [door]: { width: 70, demount: 1 } } }, 'walls');
   // null removes only what a record can do without.
-  for (const field of ['name', 'width', 'angle', 'plan', 'dimensions']) await refused(() => set(sofa, { [field]: null }), new RegExp(`"${field}" cannot be removed`));
+  for (const field of ['width', 'angle', 'self_height']) await refused(() => set(sofa, { [field]: null }), new RegExp(`"${field}" cannot be removed`));
   for (const field of ['p1', 'depth', 'holes']) await refused(() => set(wall, { [field]: null }, 'walls'), new RegExp(`"${field}" cannot be removed`));
-  for (const field of ['type', 'width', 'p1d']) await refused(() => set(wall, { holes: { [door]: { [field]: null } } }, 'walls'), new RegExp(`"holes.${door}.${field}" cannot be removed`));
+  for (const field of ['type', 'width', 'p1d']) await refused(() => set(wall, { holes: { [door]: { [field]: null } } }, 'walls'), new RegExp(`"holes.${door}.${field}" cannot be (removed|changed here)`));
   await refused(() => set(cable, { vertexes: null }, 'cables_socket'), /"vertexes" cannot be removed/);
   await refused(() => set(shield, { cables_socket: null }), /lists the lines.*Use connect/);
   await refused(() => call('update_objects', { collection: 'items', changes: [{ id: sofa, set: { width: 150 } }, { id: sofa, set: { width: 160 } }] }), /listed twice/);
@@ -112,7 +112,7 @@ test('flags keep the form that the core compares them with', async () => {
   await refused(() => set(frame, { over_floor: { display: 1 } }), /"over_floor\.display" is true or false/);
   await refused(() => set(shield, { demount: true }), /"demount" is 0 or 1/);
   await refused(() => set(shield, { angle: '90' }), /"angle" is a number, not "90"/);
-  await refused(() => set(shield, { dimensions: { display: 'yes' } }), /"dimensions\.display" is a boolean, not "yes"/);
+  await refused(() => set(shield, { dimensions: { display: 'yes' } }), /"dimensions" is {"display": true}/);
   await set(frame, { over_floor: { display: true } });
   // Somebody else may still write them, and that changes the drawing.
   const revisions = await page.evaluate(id => {
@@ -151,7 +151,7 @@ test('a failure at the last moment leaves nothing behind', async () => {
     await page.evaluate(([id, breaks]) => {
       const draw = project.draw;
       project.draw = function(options) {
-        if (options?.for3d) { project.draw = draw; eval(breaks)(id); }
+        if (options?.for3d && window.no_local_save) { project.draw = draw; eval(breaks)(id); } // in the command, not in a save by itself
         return draw.apply(this, arguments);
       };
     }, [shield, `(${breaks})`]);
@@ -195,7 +195,7 @@ test('a light group can be edited with its own type', async () => {
   const { type } = await record(group, 'cables');
   await set(group, { type, color_custom: '#008800' }, 'cables');
   assert.equal((await record(group, 'cables')).color_custom, '#008800');
-  await refused(() => set(group, { type: 'cable' }, 'cables'), /not a type of cables/);
+  await refused(() => set(group, { type: 'cable' }, 'cables'), /"type" of .* cannot be changed here.*set_light_group/);
 });
 
 test('a whole record can be written back', async () => {
@@ -226,7 +226,7 @@ test('a riser of the existing plan follows the existing walls', async () => {
   await call('show_sheet', { sheet: 'init' });
   assert.equal((await call('get_overview')).revision, revision, 'looking at the original plan is no edit');
   await place('upper_march', 1400, 450); // its area is not the area of the room
-  await refused(() => set(rooms.at(-1).id, { area: 1 }, 'rooms2'), /did not keep "area"/);
+  await refused(() => set(rooms.at(-1).id, { area: 1 }, 'rooms2'), /"area" of .* cannot be changed here.*set_room/);
   const { objects } = await call('list_objects', { collection: 'walls' });
   await call('demolish', { walls: [objects.find(({ p1, p2 }) => p1.x === 1250 && p2.x === 1250).id] });
   await set(riser, { pc: at(1232, 500) });

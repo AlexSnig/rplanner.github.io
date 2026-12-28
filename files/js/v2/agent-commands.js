@@ -113,10 +113,9 @@ const agentCommands = (() => {
     const LOOSE = {'dimensions.display': value => [0, 1, true, false].includes(value), 'over_floor.value': value => isHeight(value)};
     const formOf = value => Array.isArray(value) ? 'a list' : value && typeof value === 'object' ? 'an object' : 'a plain value';
     const isPoint = value => Number.isFinite(value?.x) && Number.isFinite(value?.y);
-    // Without these the core draws a record wrongly, puts its own value back or drops the record.
-    const NEEDED = ['name', 'plan', 'type', 'role', 'material', 'group', 'opening', 'text', 'label', 'items', 'holes', 'dimensions', 'over_floor'];
-    const isNeeded = (key, value) => NEEDED.includes(key) || ['number', 'boolean'].includes(typeof value) || Array.isArray(value) || isPoint(value);
-    function merge(target, patch, path = '') {
+    // What a record can do without. Without other fields the core draws it wrongly, puts its own value back or drops the record.
+    const OPTIONAL = ['demount', 'color_custom', 'over_floor.from_ceiling', 'plan.*'];
+    function merge(target, patch, path) {
         const isEmpty = target === null || target === undefined || (typeof target === 'object' && !Object.keys(target).length);
         if (patch !== null && !isEmpty && formOf(target) !== formOf(patch)) {
             throw new Error(`"${path}" is ${formOf(target)}, not ${formOf(patch)}. Now it is ${JSON.stringify(target).slice(0, 200)}.`);
@@ -127,142 +126,344 @@ const agentCommands = (() => {
         if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) return patch;
         const result = target && typeof target === 'object' && !Array.isArray(target) ? {...target} : {};
         for (const [key, value] of Object.entries(patch)) {
+            const inner = path + '.' + key;
             if (key === '__proto__') throw new Error('Invalid field name');
-            if (value === null) {
-                if (path !== 'plan' && key in result && isNeeded(key, result[key])) throw new Error(`"${path ? path + '.' + key : key}" cannot be removed. Pass a new value. Now it is ${JSON.stringify(result[key]).slice(0, 200)}.`);
-                delete result[key];
-            } else result[key] = merge(result[key], value, path ? path + '.' + key : key);
+            if (value !== null) result[key] = merge(result[key], value, inner);
+            else if (key in result && !OPTIONAL.includes(inner) && !OPTIONAL.includes(path + '.*')) throw cannotRemove(inner, result[key]);
+            else delete result[key];
         }
         if (isPoint(target) && !(isPoint(result) && Object.keys(patch).every(key => key in target))) throw new Error(`"${path}" is a point: {"x": number, "y": number} in centimetres.`);
         return result;
     }
+    const cannotRemove = (path, value) => new Error(`"${path}" cannot be removed. Pass a new value. Now it is ${JSON.stringify(value).slice(0, 200)}.`);
+
+    // The core rounds places when it saves them, moves walls by 1e-11 cm when it draws them, and leaves out zeros.
+    function same(a, b) {
+        if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 0.01;
+        if (a && b && typeof a === 'object' && typeof b === 'object') {
+            return Array.isArray(a) === Array.isArray(b) && [...new Set([...Object.keys(a), ...Object.keys(b)])].every(key => same(a[key], b[key]));
+        }
+        return a === b || (a || null) === (b || null) && ![a, b].includes(false) && ![a, b].includes('');
+    }
 
     // The path of the first new value that the core has dropped from a record or replaced with its own. Points follow from walls and
     // from each other, and lists from the drawing, so they only have to be there.
-    function dropped(patch, before, now, isDerived, path = '') {
+    function dropped(patch, before, now, path = '') {
         for (const [key, value] of Object.entries(patch)) {
             const was = before?.[key], got = now?.[key];
-            if (value === null || !value && got === undefined || isDerived(key, value) || JSON.stringify(value) === JSON.stringify(was)) continue; // the core leaves out zeros
-            if (Array.isArray(value) || isPoint(value) || isPoint(was)) {
-                if (formOf(got) !== formOf(value)) return path + key;
-            } else if (typeof value === 'object') {
-                const inner = dropped(value, was, got, isDerived, path + key + '.');
+            if (value === undefined || same(value, was) || agentBridge.isDerived(key, value)) continue;
+            if (isPoint(value)) { // the core puts it on the face of a wall and the like
+                if (!isPoint(got) || isPoint(was) && same(position(got), position(was))) return path + key;
+            } else if (Array.isArray(value)) {
+                if (!Array.isArray(got)) return path + key;
+            } else if (value && typeof value === 'object') {
+                const inner = dropped(value, was, got, path + key + '.');
                 if (inner) return inner;
-            } else if (String(got) !== String(value) && !(Math.abs(got - value) < 0.01)) return path + key;
+            } else if (String(got) !== String(value) && !same(got, value)) return path + key;
         }
     }
 
-    function checkKept(name, id, patch, before, now, isDerived) {
-        const path = dropped(patch, before, now, isDerived);
+    function checkKept(name, id, patch, before, now) {
+        const path = dropped(patch, before, now);
         if (!path) return;
         const got = path.split('.').reduce((value, key) => value?.[key], now);
         throw new Error(`The editor did not keep "${path}" of "${id}": ${got === undefined ? `such records of ${name} do not store it` : 'it would be ' + JSON.stringify(got).slice(0, 200)}.`);
     }
 
-    // Fields of an item that the class of the core does not name, because other parts of the editor keep them.
-    const ITEM_FIELDS = ['electric_direction', 'fixture_class', 'fixture_color', 'fixture_shutters'];
-    const sources = new Map();
-
-    // The editor carries a field that it does not know along without a word, so a misspelled one would look like a success.
-    // A field is real when some record of the collection has it or the class of the core reads it.
-    function checkFields(name, given, own = {}) {
-        if (!sources.has(name)) {
-            const example = Object.values(storages()[name])[0], source = [];
-            for (let type = name === 'items' ? Item : example?.constructor; type && type !== Function.prototype; type = Object.getPrototypeOf(type)) source.push(type);
-            if (source.length) sources.set(name, source.join('\n'));
-        }
-        const reads = owner => field => /^\w+$/.test(field) && new RegExp(`\\b${owner}\\.${field}\\b`).test(sources.get(name) || '');
-        const all = Object.values(project.copy()[name] || {});
-        refuseUnknown(`Records of ${name} have`, given, new Set([...Object.keys(own), ...all.flatMap(value => Object.keys(value)), ...(name === 'items' ? ITEM_FIELDS : [])]), reads(name === 'items' ? 'props' : 'this'));
-        checkDemount(given);
-        const joined = Object.keys(given).find(field => name === 'items' && lineFields().includes(field) && JSON.stringify(given[field]) !== JSON.stringify(own[field]));
-        if (joined && own.id) throw new Error(`"${joined}" lists the lines that are joined to "${own.id}". Use connect or delete_objects.`);
-        if (name !== 'walls') return;
-        const openings = new Set(all.flatMap(({holes}) => Object.values(holes || {})).flatMap(hole => Object.keys(hole)));
-        for (const [id, hole] of Object.entries(given.holes || {})) {
-            if (!own.holes?.[id]) throw new Error(`Wall "${own.id}" has no opening "${id}". Use add_opening for a new one.`);
-            if (!hole) continue;
-            refuseUnknown('An opening has', hole, openings, reads('\\w+'));
-            checkDemount(hole);
-        }
-    }
-
+    // What update_objects may change. The rest of a record belongs to other records, follows from these fields or has a command
+    // of its own. The core takes any of it without a word, and then puts it back or loses what depends on it.
+    const FIXTURES = ['fixture_class', 'fixture_color', 'fixture_shutters'];
+    const CHANGEABLE = {
+        items: ['pc', 'angle', 'width', 'height', 'self_height', 'over_floor', 'plan', 'socket_group', 'demount', 'dimensions', ...FIXTURES, 'electric_direction',
+            'scale_x', 'angle_view', 'radius_view', 'field_view', 'field_view_obstacle', 'waterspots_change_sequence'],
+        walls: ['p1', 'p2', 'depth', 'height', 'material', 'holes'],
+        pillars: ['pc', 'width', 'height', 'total_height', 'angle'], rigels: ['p1', 'p2', 'width', 'height', 'depth'],
+        cables: ['color_custom'], cables_socket: ['type', 'vertexes'],
+        ...Object.fromEntries(['cables_conditioner', 'cables_warm_floor', 'pipes', 'pipes_conditioner', 'pipes_heat', 'pipes_ventilation', 'pipes_warm_floor', 'freelines'].map(name => [name, ['vertexes']])),
+        comments: ['p', 'pc', 'text', 'color'], rulers: ['p1', 'p2'], free_figures: ['pc', 'width', 'height', 'angle', 'color', 'width_stroke']
+    };
+    const OPENING_FIELDS = ['p1d', 'width', 'height', 'floor_height', 'depth', 'opening', 'position', 'offset', 'slopes', 'window_width', 'window_height', 'door_width', 'door_height', 'door_position',
+        'demount', 'window_sideworks', 'windowsill'];
     const lineFields = () => manager_lining.get_all_lining().map(lining => lining.name_object_lines);
 
-    function checkDemount({demount}) {
-        if (demount !== undefined && demount !== null && !Number.isInteger(demount)) throw new Error('"demount" is 0 or 1. Use demolish for objects of the existing plan.');
+    // Why a field is closed and what to do instead.
+    function closed(collection, before, key, value) {
+        const what = `"${key}" of "${before.id}" cannot be changed here. `;
+        if (collection === 'items' && key === 'name') return `"${before.name}" cannot become "${value}". Delete the object and add another one.`;
+        if (collection === 'items' && lineFields().includes(key)) return `"${key}" lists the lines that are joined to "${before.id}". Use connect or delete_objects.`;
+        if (collection === 'rooms2') return what + 'Rooms follow from walls. Use set_room for names, set_finish and remove_finish for finishes, divide_room for zones.';
+        if (collection === 'walls' && ['demount', 'sectors'].includes(key)) return what + 'Use demolish.';
+        if (LINES.includes(collection)) return what + `Use ${collection === 'cables' ? 'set_light_group, ' : ''}connect or delete_objects.`;
+        return what + `The editor works it out itself or keeps it for another object. These fields can be changed: ${(CHANGEABLE[collection] || []).join(', ') || 'none'}.`;
     }
 
-    function refuseUnknown(what, given, known, isReal = () => false) {
-        const wrong = Object.keys(given).find(field => !known.has(field) && !isReal(field));
+    function refuseUnknown(what, given, known, all = known) {
+        const wrong = Object.keys(given).find(field => !all.includes(field));
         if (wrong === undefined) return;
-        const meant = agentSearch.closest(wrong, known);
-        throw new Error(`${what} no field "${wrong}".${meant ? ` Did you mean "${meant}"?` : ''} Known fields: ${[...known].join(', ')}.`);
+        const meant = agentSearch.closest(wrong, all);
+        throw new Error(`${what} no field "${wrong}".${meant ? ` Did you mean "${meant}"?` : ''} Fields that can be changed: ${known.join(', ') || 'none'}.`);
     }
+
+    // The part of a patch that really changes the record, merged with what is there: a whole record written back changes nothing.
+    // Fields that the core works out are left as they are, and "ignored" names them.
+    function changesOf(collection, before, given, ignored) {
+        const open = CHANGEABLE[collection] || [], changed = {};
+        refuseUnknown(`Records of ${collection} have`, given, open, [...open, ...Object.keys(before)]);
+        for (const [key, patch] of Object.entries(given)) {
+            if (open.includes(key)) {
+                const now = patch === null ? undefined : merge(before[key], patch, key);
+                if (patch === null && key in before && !OPTIONAL.includes(key)) throw cannotRemove(key, before[key]);
+                if (!same(now, before[key])) changed[key] = now;
+            } else {
+                const isKept = patch !== null && formOf(patch) === formOf(before[key]) && same(formOf(patch) === 'an object' ? {...before[key], ...patch} : patch, before[key]);
+                if (isKept) continue;
+                // The rooms of the original plan get new IDs with every drawing.
+                if (!agentBridge.isDerived(key, before[key]) && !(key === 'id_room' && before.plan?.a)) throw new Error(closed(collection, before, key, patch));
+                ignored.push(key);
+            }
+        }
+        return changed;
+    }
+
+    // ---- values ----
 
     // Older plans keep some heights as text.
     const isHeight = value => typeof value === 'string' ? /^\d+(\.\d+)?$/.test(value) : Number.isFinite(value) && value >= 0;
+    const FAR = 9e4; // the core deletes what is further from the corner of the drawing, and what is exactly in it
 
-    function checkItem(given) {
-        const place = given.over_floor;
-        if (place !== undefined) {
-            const example = 'Pass {"over_floor": {"value": 90}}: centimetres from the finished floor to the middle of a socket or to the lower edge of a board.';
-            if (!place || typeof place !== 'object' || Array.isArray(place)) throw new Error(`"over_floor" is an object. ${example}`);
-            const wrong = Object.keys(place).find(key => !['value', 'display', 'from_ceiling', 'vd'].includes(key)); // vd = the default of the core
-            if (wrong) throw new Error(`"over_floor" has no field "${wrong}". ${example}`);
-            if ('value' in place && !isHeight(place.value)) throw new Error(`${JSON.stringify(place.value)} is not a height. ${example}`);
-            if ('display' in place && typeof place.display !== 'boolean') throw new Error('"over_floor.display" is true or false: whether the plan shows the height.');
-            const hang = place.from_ceiling;
-            if (hang && !(typeof hang.distance === 'number' && hang.distance >= 0 && Object.keys(hang).every(key => ['distance', 'height'].includes(key))) || hang !== undefined && hang !== null && typeof hang !== 'object') {
-                throw new Error('"from_ceiling" is {"distance": 30}: the device hangs 30 cm below the ceiling and follows it. null lets it go.');
+    function checkPlace(p, path) {
+        if (!isPoint(p)) throw new Error(`"${path}" is a point: {"x": number, "y": number} in centimetres.`);
+        if (!p.x && !p.y || Math.abs(p.x) > FAR || Math.abs(p.y) > FAR) throw new Error(`(${p.x}, ${p.y}) is not on the drawing: the editor deletes objects there.`);
+    }
+
+    // [smallest, largest]
+    const RANGES = {
+        width: [0.1, 1e4], height: [0.1, 1e4], depth: [0.1, 1e3], total_height: [1, 1e3], self_height: [0, 1e3], angle: [-360, 360], angle_view: [1, 360], radius_view: [0.1, 1e3], width_stroke: [0.1, 100],
+        p1d: [0, 1e5], floor_height: [0, 1e3], slopes: [0, 1e3], offset: [-1e3, 1e3], window_width: [10, 1e4], window_height: [10, 1e3], door_width: [10, 1e4], door_height: [10, 1e3]
+    };
+    const FLAGS = ['demount', 'field_view', 'field_view_obstacle', 'waterspots_change_sequence'];
+
+    function checkValue(path, value) {
+        const key = path.split('.').at(-1), range = RANGES[key];
+        if (range && !(typeof value === 'number' && value >= range[0] && value <= range[1])) throw new Error(`"${path}" is a number from ${range[0]} to ${range[1]}, not ${JSON.stringify(value)}.`);
+        if (FLAGS.includes(key) && ![0, 1].includes(value)) throw new Error(`"${path}" is 0 or 1, not ${JSON.stringify(value)}.`);
+        if (key === 'scale_x' && ![1, -1].includes(value)) throw new Error(`"scale_x" is 1, or -1 for a mirrored object, not ${JSON.stringify(value)}.`);
+        if (['color', 'color_custom'].includes(key) && !/^#[0-9a-f]{6}$/i.test(value)) throw new Error(`"${path}" is a colour like "#aa3300", not ${JSON.stringify(value)}.`);
+        if (['pc', 'p', 'p1', 'p2'].includes(key)) checkPlace(value, path);
+        if (key === 'text' && !(typeof value === 'string' && value.trim())) throw new Error('"text" is the text of the comment.');
+    }
+
+    // Settings with a list of values. The core keeps any other value, and then works with its default.
+    function chooseOption(field, given, name, owner) {
+        const isFixture = FIXTURES.includes(field), isOwn = !isFixture || (field === 'fixture_shutters' ? fixture_options.isSocketItem(owner) : fixture_options.isAllowedItem(owner));
+        const options = {fixture_class: fixture_options.getClassOptions(), fixture_color: fixture_options.colorOptions, fixture_shutters: fixture_options.shutters}[field] || Object.values(global_tools[name]?.custom_options?.[field]?.options || {});
+        if (!isOwn || !options.length) throw new Error(`"${name}" (${toolTitle(name)}) has no "${field}".`);
+        const choice = options.map(({value, title}) => `"${value}" (${title})`).join(', ');
+        const wrong = formOf(given) === 'an object' && Object.keys(given).find(key => !['value', 'title'].includes(key));
+        const option = options.find(({value}) => value === given?.value);
+        if (formOf(given) !== 'an object' || wrong || !option) throw new Error(`"${field}" is an object: {"value": …} with one of ${choice}.`);
+        return {value: option.value, title: option.title};
+    }
+
+    // The new "over_floor" of a device. "now" is its own one, or the one of the catalogue.
+    function mountAt(given, now, item) {
+        const example = 'Pass {"over_floor": {"value": 90}}: centimetres from the finished floor to the middle of a socket or to the lower edge of a board.';
+        if (!given || typeof given !== 'object' || Array.isArray(given)) throw new Error(`"over_floor" is an object. ${example}`);
+        const wrong = Object.keys(given).find(key => !['value', 'display', 'from_ceiling', 'vd'].includes(key)); // vd = the default of the core
+        if (wrong) throw new Error(`"over_floor" has no field "${wrong}". ${example}`);
+        if (!now) throw new Error(`"${item.name}" (${toolTitle(item.name)}) has no mounting height.`);
+        if ('value' in given && !isHeight(given.value)) throw new Error(`${JSON.stringify(given.value)} is not a height. ${example}`);
+        if ('display' in given && typeof given.display !== 'boolean') throw new Error('"over_floor.display" is true or false: whether the plan shows the height.');
+        const hang = given.from_ceiling, place = {...now, ...given}, isMoved = 'value' in given && Number(given.value) !== Number(now.value);
+        if (hang && !(typeof hang.distance === 'number' && hang.distance >= 0 && Object.keys(hang).every(key => ['distance', 'height'].includes(key))) || hang !== undefined && hang !== null && typeof hang !== 'object') {
+            throw new Error('"from_ceiling" is {"distance": 30}: the device hangs 30 cm below the ceiling and follows it. null lets it go.');
+        }
+        if (!hang) {
+            if (isMoved || hang === null) delete place.from_ceiling;
+            return place;
+        }
+        if (same(hang.distance, now.from_ceiling?.distance) && !isMoved) return {...place, from_ceiling: now.from_ceiling};
+        // "height" is what the editor has worked out from the distance. A value of its own means another wish.
+        if (isMoved && Number(given.value) !== hang.height) throw new Error('"value" counts from the floor and "from_ceiling" from the ceiling. Pass one of them. To let the device go from the ceiling, pass "from_ceiling": null with the value.');
+        if (global_tools[item.name]?.anchor !== 'wall' || item.slope_side) throw new Error(`"${item.name}" (${toolTitle(item.name)}) does not hang on a wall, so its height is not counted from the ceiling. Pass "value".`);
+        return {...place, from_ceiling: {distance: hang.distance}};
+    }
+
+    function sheetsFor(given, {name, plan: before}) {
+        const own = global_tools[name]?.plan || {}, sheets = {...before};
+        if (formOf(given) !== 'an object') throw new Error('"plan" lists the sheets that show the object: {"light": 1}. null takes it off one.');
+        for (const [sheet, value] of Object.entries(given)) {
+            if (value === null || same(value, before[sheet])) {
+                if (value === null) delete sheets[sheet];
+                continue;
             }
+            if (name === 'socket_group') throw new Error('The sheets of a frame follow from its devices.');
+            if (!(sheet in own || sheet in before)) throw new Error(`"${sheet}" is not a sheet of "${name}" (${toolTitle(name)}). Its sheets: ${Object.keys({...own, ...before}).join(', ')}.`);
+            if (!(Number.isInteger(value) && value > 0)) throw new Error(`"plan.${sheet}" is a positive number, or null to take the object off this sheet, not ${JSON.stringify(value)}.`);
+            sheets[sheet] = own[sheet] ?? value;
         }
-        const {pc} = given;
-        if (pc !== undefined && !(formOf(pc) === 'an object' && Object.entries(pc).every(([axis, value]) => ['x', 'y'].includes(axis) && Number.isFinite(value)))) {
-            throw new Error('"pc" is the centre of the object: {"x": number, "y": number} in centimetres.');
+        if (!Object.keys(sheets).length) throw new Error('The object has to stay on one sheet at least, or nobody would see it. Use delete_objects to remove it.');
+        if (name === 'socket_group' && !same(sheets, before)) throw new Error('The sheets of a frame follow from its devices.');
+        return sheets;
+    }
+
+    function showDimensions(given) {
+        if (formOf(given) !== 'an object' || Object.keys(given).some(key => key !== 'display') || !LOOSE['dimensions.display'](given.display)) {
+            throw new Error('"dimensions" is {"display": true} or {"display": false}: whether the plan shows the distances to the walls.');
         }
+        return {...given};
+    }
+
+    // Fields of an item with rules of their own. "before" is its record.
+    const SETTINGS = {
+        over_floor: (given, before) => mountAt(given, before.over_floor, before), plan: sheetsFor, dimensions: showDimensions, socket_group: changePosts,
+        ...Object.fromEntries([...FIXTURES, 'electric_direction'].map(field => [field, (given, before) => chooseOption(field, given, before.name, before)]))
+    };
+
+    // Openings of a wall. "changed" are the fields that differ, for each opening.
+    function changeOpenings(wall, before, given) {
+        const edited = {};
+        for (const [id, patch] of Object.entries(given)) {
+            const own = before.holes?.[id];
+            if (!own) throw new Error(`Wall "${before.id}" has no opening "${id}". Use add_opening for a new one.`);
+            if (patch === null) throw new Error(`Use delete_objects with the collection "openings" to remove "${id}".`);
+            refuseUnknown('An opening has', patch, OPENING_FIELDS, [...OPENING_FIELDS, ...Object.keys(own)]);
+            const hole = wall.holes[id] = {...own}, path = key => `holes.${id}.${key}`;
+            for (const [key, value] of Object.entries(patch)) {
+                if (!OPENING_FIELDS.includes(key)) {
+                    if (value !== null && same(formOf(value) === 'an object' ? {...own[key], ...value} : value, own[key])) continue;
+                    throw new Error(`"${path(key)}" cannot be changed here. Move an opening by "p1d", the distance from p1 of the wall to its centre. For another type delete it and use add_opening. Fields that can be changed: ${OPENING_FIELDS.join(', ')}.`);
+                }
+                if (value === null && key in own && key !== 'demount') throw cannotRemove(path(key), own[key]);
+                const now = value === null ? undefined : merge(own[key], value, path(key));
+                if (same(now, own[key])) continue;
+                if (['window_sideworks', 'windowsill'].includes(key)) hole[key] = chooseOption(key, value, own.type === 'windoor' ? 'window_balcony' : own.type, own);
+                else {
+                    if (now !== undefined) checkValue(path(key), now);
+                    const letters = {opening: own.opening?.includes('-') ? /^[lr]-[lr]$/ : /^[lr]$/, position: /^[lrc]$/, door_position: /^[lr]$/}[key];
+                    if (letters && !(own[key] && own[key] !== 'n' && letters.test(now))) throw new Error(`"${path(key)}" cannot be ${JSON.stringify(now)}. Now it is ${JSON.stringify(own[key])}.`);
+                    if (own[key] === undefined && key !== 'demount') throw new Error(`An opening of type "${own.type}" has no "${key}".`);
+                    hole[key] = now ?? 0;
+                }
+                (edited[id] ||= []).push(key);
+            }
+            if (edited[id]) fitOpening(wall, hole, edited[id]);
+        }
+        return edited;
+    }
+
+    function fitOpening(wall, hole, edited) {
+        const has = key => edited.includes(key), what = `Opening "${hole.id}"`;
+        if (hole.type === 'windoor' && ['width', 'window_width', 'door_width'].some(has)) { // a window and a door side by side
+            if (!has('window_width') && !has('door_width')) hole.window_width = hole.width - hole.door_width;
+            else if (!has('width')) hole.width = hole.window_width + hole.door_width;
+            if (!same(hole.width, hole.window_width + hole.door_width)) throw new Error(`${what}: "width" is "window_width" and "door_width" together.`);
+            if (hole.window_width < defs.windoor.window.width_min) throw new Error(`${what} has to be at least ${hole.door_width + defs.windoor.window.width_min} cm wide with this door.`);
+        }
+        if (has('width') && hole.width < 10) throw new Error(`${what} has to be at least 10 cm wide.`);
+        const top = hole.type === 'windoor' ? hole.door_height : hole.height + (Number(hole.floor_height) || 0);
+        if (['height', 'floor_height', 'door_height'].some(has) && hole.type !== 'ventHole' && top > params.total_height) throw new Error(`${what} would end ${round(top)} cm above the floor, and the room is ${params.total_height} cm high.`);
+        if (hole.type === 'windoor' && hole.window_height > hole.door_height) throw new Error(`${what}: the window cannot be higher than the door.`);
+        const overlap = ['p1d', 'width', 'window_width', 'door_width'].some(has) && Object.values(wall.holes).find(other => other.id !== hole.id && Math.abs(other.p1d - hole.p1d) < (other.width + hole.width) / 2 - 0.01);
+        if (overlap) throw new Error(`${what} would overlap "${overlap.id}".`);
+    }
+
+    // The bends of a line are free points. Its ends belong to the devices, and so does the way it goes from point to point.
+    function moveBends(given, before) {
+        const isAlike = (vertex, own) => formOf(vertex) === 'an object' && same({...vertex, point: 0}, {...own, point: 0}) && isPoint(vertex.point) && (own.type === 'node' || same(position(vertex.point), position(own.point)));
+        if (!Array.isArray(given) || given.length !== before.vertexes.length || !given.every((vertex, i) => isAlike(vertex, before.vertexes[i]))) {
+            throw new Error(`"vertexes" of "${before.id}" can only change the "point" of its bends, those of type "node". Pass the whole list. To join the line to other devices, delete it and use connect.`);
+        }
+        return before.vertexes.map((own, i) => {
+            if (own.type !== 'node') return own;
+            const {x, y} = given[i].point;
+            checkPlace({x, y}, 'vertexes.point');
+            return {...own, point: {...own.point, x, y}};
+        });
+    }
+
+    // Another cable on the same route. Each device keeps the lines that are joined to it under the type of the cable.
+    function retype(id, type) {
+        const line = record('cables_socket', id), lining = line.getLining(), was = line.type, title = type => `"${type}" (${lining.tools_names?.[type] || toolTitle(type)})`;
+        if (!lining.tools.includes(type)) throw new Error(`"${type}" is not a type of cables_socket.` + suggest(type, other => lining.tools.includes(other)));
+        if (![lining.tools_power, lining.tools_lowcurrent, lining.tools_earth].some(tools => tools.includes(was) && tools.includes(type))) {
+            throw new Error(`${title(was)} cannot become ${title(type)}: they go to different devices. Delete the cable and use connect.`);
+        }
+        const ends = Object.keys(line.items).filter(end => line.items[end] !== 'node').map(end => [end, line.getItem(end)]), field = lining.name_object_lines, key = lining.names_line_id_by_tool[type];
+        for (const [end, target] of ends) {
+            if (!ITEMS[target?.props?.id]) throw new Error(`The cable ends at "${end}", which is not a device. Delete the cable and use connect.`);
+            const other = (socketsGroup.getSocketById(end, target)?.[field] || target.props[field])?.[key];
+            if (other && !lining.is_multi(target) && other !== id) throw new Error(`"${end}" already has ${title(type)}.`);
+        }
+        for (const [end, target] of ends) {
+            lining.unset_tree_id(target, end, was, id);
+            lining.set_tree_id(target, end, id, type);
+        }
+        line.type = type;
     }
 
     // The devices of a frame as an agent gives them.
+    const POST_FIELDS = ['id', 'name', 'layer', 'center', 'center_moving', 'distance'];
     function checkPosts(given) {
         if (!Array.isArray(given) || !given.length || given.some(post => formOf(post) !== 'an object')) {
             throw new Error('"socket_group" is the list of all devices of a frame, left to right: [{"name": "socket"}, {"name": "light_switch"}]. Pass a device that is there already with its "id".');
         }
-        const fields = new Set(['id', 'name', 'layer', ...Object.values(ITEMS).flatMap(({props}) => (props.socket_group || []).flatMap(post => Object.keys(post)))]);
         for (const post of given) {
             if (!socketsGroup.is_allow(post.name)) throw new Error(`"${post.name}" cannot be placed in a frame.` + suggest(post.name, other => socketsGroup.is_allow(other)));
-            refuseUnknown('A device of a frame has', post, fields);
+            refuseUnknown('A device of a frame has', post, ['id', 'name', 'layer'], [...POST_FIELDS, ...lineFields()]);
+            if (![undefined, 1, 2].includes(post.layer)) throw new Error('"layer" of a device is 1 or 2: the row of the frame.');
         }
         if (given.length > socketsGroup.max_count) throw new Error(`A frame holds at most ${socketsGroup.max_count} devices, not ${given.length}.`);
     }
 
-    // The new devices of a frame. A line is joined to the ID of a device, so one with a line has to stay, and keeps its lines
-    // whatever the agent says about them.
+    // The new devices of a frame. A line is joined to the ID of a device, so one with a line has to stay and to take the same lines.
     function changePosts(given, {id: frame, socket_group: own}) {
         if (!own) throw new Error(`"${frame}" is not a frame of sockets or switches.`);
         checkPosts(given);
-        const fields = lineFields(), pick = (post, isWanted) => Object.fromEntries(Object.entries(post).filter(([key]) => isWanted(key)));
-        const posts = given.map(post => ({...pick(post, key => !fields.includes(key)), ...pick(own.find(({id}) => id === post.id) || {}, key => fields.includes(key)), id: post.id ?? LIB.id()}));
+        const posts = given.map(post => {
+            const old = own.find(({id}) => id === post.id);
+            const wrong = old && lineFields().find(key => key in post && !same(post[key], old[key]));
+            if (wrong) throw new Error(`"${wrong}" lists the lines that are joined to post "${old.id}". Use connect or delete_objects.`);
+            return {...old, name: post.name, id: post.id ?? LIB.id(), ...('layer' in post && {layer: post.layer})};
+        });
         for (const {id} of posts) {
             if (typeof id !== 'string' || !/^[\w-]+$/.test(id)) throw new Error(`${JSON.stringify(id)} is not an ID of a post. Leave it out for a new device.`);
             if (posts.filter(post => post.id === id).length > 1) throw new Error(`Two posts have the ID "${id}". Leave the ID out for a new device.`);
         }
-        const lines = LINES.flatMap(name => Object.values(storages()[name])), sheet = ({name}) => socketsGroup.types[name].plan;
         for (const old of own) {
-            const now = posts.find(({id}) => id === old.id);
-            if ((!now || sheet(now) !== sheet(old)) && lines.some(line => `${frame}|s|${old.id}` in (line.items || {}))) {
-                throw new Error(`Post "${old.id}" (${toolTitle(old.name)}) has a cable, so it cannot be removed or turned into a device of another kind. Delete the cable first, or pass the post with its "id".`);
-            }
+            const now = posts.find(({id}) => id === old.id), why = now?.name === old.name ? '' : refusesLines(`${frame}|s|${old.id}`, old.name, now?.name);
+            if (why) throw new Error(`Post "${old.id}" (${toolTitle(old.name)}) has a cable, so it cannot be ${now ? `turned into "${now.name}" (${toolTitle(now.name)}): ${why}` : 'removed'}. Delete the cable first, or pass the post as it is, with its "id".`);
         }
         return posts;
     }
 
-    // A height set by an agent must not end up above the ceiling: the cable would be counted up to it.
-    function checkHeights(ids) {
-        if (!ids.length) return;
-        mountingHeights.settle();
-        const high = mountingHeights.aboveCeiling().find(({props}) => ids.includes(props.id));
-        if (high) throw new Error(`"${high.props.name}" (${toolTitle(high.props.name)}) would be above the ceiling: ${mountingHeights.heightOf(high)} cm from the floor, and the room is ${params.total_height} cm high from slab to ceiling. Pass {"over_floor": {"value": …}} with at most ${round(mountingHeights.highest(high))} cm.`);
+    // Why a device with these lines cannot be replaced: a power cable does not go to a television outlet, nor two groups of lamps to a single switch.
+    function refusesLines(post, was, name) {
+        const joined = LINES.filter(collection => Object.values(storages()[collection]).some(line => post in (line.items || {})));
+        if (!joined.length) return '';
+        const kinds = [cabling_socket.sockets_power_in_group, cabling_socket.sockets_lowcurrent_in_group, cabling_socket.switches_in_group];
+        if (!kinds.some(kind => kind[was] && kind[name]) || [was, name].includes('socket_thermo')) return 'it takes other cables';
+        const groups = Object.values(CABLES).filter(line => post in line.items).length, keys = cabling.switches_list[name] || 0;
+        return groups > keys ? `it has ${keys} keys for ${groups} groups of lamps` : '';
+    }
+
+    // How far devices reach above the ceiling.
+    const excessOf = ids => new Map(ids.filter(id => ITEMS[id]?.props.over_floor).map(id => [id, mountingHeights.excess(ITEMS[id])]));
+
+    // A height set by an agent must not end up above the ceiling: the cable would be counted up to it. "before" is the excess that was
+    // there already, for example because the ceiling has come down.
+    function checkHeights(ids, before = new Map()) {
+        for (const id of ids) {
+            const mark = ITEMS[id].props.over_floor?.from_ceiling, clear = mountingHeights.clearHeight(ITEMS[id]);
+            if (mark && mark.distance > clear) throw new Error(`"${id}" would be under the floor: the ceiling is ${round(clear)} cm above it.`);
+        }
+        if (ids.length) mountingHeights.settle();
+        for (const [id, excess] of excessOf(ids)) {
+            if (excess <= Math.max(before.get(id) || 0, 0) + 0.01) continue;
+            const item = ITEMS[id], {name, self_height} = item.props, highest = round(mountingHeights.highest(item));
+            throw new Error(`"${name}" (${toolTitle(name)}) would be above the ceiling: ${round(mountingHeights.heightOf(item))} cm from the floor, and the room is ${params.total_height} cm high from slab to ceiling. `
+                + (highest >= 0 ? `Pass {"over_floor": {"value": …}} with at most ${highest} cm.` : `It is ${self_height} cm high itself, so it does not fit here at any height.`));
+        }
     }
 
     // The catalogue as agentSearch wants it. The Ukrainian title is the one that is printed.
@@ -279,36 +480,36 @@ const agentCommands = (() => {
         return name && found.length ? ` Did you mean ${found.slice(0, 3).map(entry => `"${entry.name}" (${entry.title})`).join(', ')}?` : ' Use search_catalog to find names.';
     }
 
-    // Wall-mounted symbols touch the nearest room edge and turn to face the room. "own" is the record of a device that moves:
-    // in the middle of a partition both sides are as near, and it stays on its own.
-    function snapToWall(p, height, offset, rooms = in_array(plan, ['a', 'b']) ? ROOMS1 : ROOMS2, own) {
+    const into = degrees => ({x: Math.sin(degrees * Math.PI / 180), y: -Math.cos(degrees * Math.PI / 180)}); // from the wall into the room
+    const turn = (a, b) => Math.abs((a - b + 540) % 360 - 180);
+
+    // Wall-mounted symbols touch the nearest room edge and turn to face the room. For a device that is on a wall already, "own" is its angle and its
+    // distance from the face: the wall is the one where it would be nearest to the point, and in the middle of a partition it stays on its side.
+    function snapToWall(p, rooms, own) {
         const found = [];
         for (const room of Object.values(rooms)) {
             for (const edge of room.edges || []) {
-                const projection = LIB.projection(p, edge);
-                const side = edge.room_side || edge.face;
-                const distance = projection && LIB.distance(p, projection);
-                if (projection && side) found.push({room, edge, projection, side, distance, angle: (LIB.lineAngle(edge) + (side === 'r' ? 180 : 0)) % 360});
+                const projection = LIB.projection(p, edge), side = edge.room_side || edge.face;
+                if (!projection || !side) continue;
+                const angle = (LIB.lineAngle(edge) + (side === 'r' ? 180 : 0)) % 360, {x, y} = into(angle), distance = LIB.distance(p, projection);
+                const at = away => ({x: projection.x + away * x, y: projection.y + away * y});
+                found.push({id_room: room.id, projection, angle, at, distance, far: own ? LIB.distance(p, at(own.away)) : distance});
             }
         }
-        found.sort((a, b) => a.distance - b.distance);
-        if (!found.length || found[0].distance > 60) throw new Error(`No room wall within 60 cm of (${p.x}, ${p.y}). This object has to be placed at a wall of a closed room.`);
-        const near = found.filter(({distance}) => distance - found[0].distance < 0.5), turn = (a, b) => Math.abs((a - b + 540) % 360 - 180);
-        const best = near.find(({room, angle}) => room.id === own?.id_room && turn(angle, own.angle) < 1) || near[0], {angle} = best;
-        if (!(best.room.id === own?.id_room && turn(angle, own.angle) < 1) && near.some(other => turn(other.angle, angle) > 179)) {
+        const near = found.filter(({distance}) => distance <= 60).sort((a, b) => a.far - b.far);
+        if (!near.length) throw new Error(`No room wall within 60 cm of (${p.x}, ${p.y}). This object has to be placed at a wall of a closed room.`);
+        const alike = near.filter(({far}) => far - near[0].far < 0.01), best = alike.find(({angle}) => own && turn(angle, own.angle) < 1);
+        if (!best && alike.some(({angle}) => turn(angle, near[0].angle) > 179)) {
             throw new Error(`(${round(p.x)}, ${round(p.y)}) is in the middle of a wall, so the object could be on either side of it. Pass a point nearer to the room where it belongs.`);
         }
-        return {angle, projection: best.projection, id_room: best.room.id,
-            place: size => LIB.pointNearLineEnd(best.edge.p1, best.projection, size / 2 - offset, best.side),
-            pc: LIB.pointNearLineEnd(best.edge.p1, best.projection, height / 2 - offset, best.side)};
+        return best || near[0];
     }
 
     // The core moves an item to any place it is told. One that hangs on a wall has to stay on a wall, at its distance
     // from it, or it would vanish from the elevations. A deeper one grows into the room. "before" is its record before the change.
     function keepAtWall(item, before) {
-        const scale = ITEMS[item.id].height_k || 1, deeper = (item.height - before.height) * scale / 2;
-        const into = degrees => ({x: Math.sin(degrees * Math.PI / 180), y: -Math.cos(degrees * Math.PI / 180)}); // from the wall into the room
-        const was = into(before.angle), from = before.projection;
+        if (turn(item.angle, before.angle) > 0.01) throw new Error(`"${item.id}" is on a wall and turns with it, so "angle" cannot be changed. Move it by its "pc".`);
+        const scale = ITEMS[item.id].height_k || 1, deeper = (item.height - before.height) * scale / 2, was = into(before.angle), from = before.projection;
         if (item.pc.x === before.pc.x && item.pc.y === before.pc.y) {
             if (deeper) item.pc = {x: item.pc.x + deeper * was.x, y: item.pc.y + deeper * was.y};
             return;
@@ -316,9 +517,9 @@ const agentCommands = (() => {
         if (before.slope_side) throw new Error(`"${item.id}" is on the reveal of an opening. Delete it and place it again.`);
         // The core looks for the wall of a device of the original plan among the rooms before the renovation.
         const rooms = before.plan?.a && Object.keys(ROOMS1).length ? ROOMS1 : ROOMS2;
-        const {projection, angle, id_room, pc} = snapToWall(item.pc, item.height * scale, global_tools[item.name].offset || 0, rooms, before);
-        const now = into(angle), distance = from && (before.pc.x - from.x) * was.x + (before.pc.y - from.y) * was.y + deeper;
-        Object.assign(item, {projection, angle, id_room, pc: from ? {x: projection.x + distance * now.x, y: projection.y + distance * now.y} : pc});
+        const away = from ? (before.pc.x - from.x) * was.x + (before.pc.y - from.y) * was.y + deeper : item.height * scale / 2 - (global_tools[item.name].offset || 0);
+        const {projection, angle, id_room, at} = snapToWall(item.pc, rooms, {angle: before.angle, away});
+        Object.assign(item, {projection, angle, id_room, pc: at(away)});
     }
 
     // What makes a record this very item: its place, its cables, pipes and sensors. Like Item.copy() of the core, a copy leaves them
@@ -332,28 +533,53 @@ const agentCommands = (() => {
         return kept;
     }
 
+    const isNative = field => /^\w+$/.test(field) && new RegExp(`\\bprops\\.${field}\\b`).test(String(Item));
+
+    // "props" are fields to set, or a whole record to copy.
     function createItem({name, x, y, angle = 0, width, height, props = {}}) {
-        const settings = global_tools[name];
+        const settings = global_tools[name], kind = settings && kindOf(name);
         if (!settings) throw new Error(`Unknown object "${name}".` + suggest(name, other => kindOf(other) === 'item'));
-        checkFields('items', props);
-        checkItem(props);
-        if (name !== 'socket_group' && props.socket_group) throw new Error('To copy a frame with its devices, pass "socket_group" as the name.');
-        width ||= props.width;
-        height ||= props.height;
-        props = withoutOwn(props, OWN_FIELDS);
-        if (props.socket_group) Object.assign(props, {plan: socketsGroup.get_plans(props.socket_group), socket_group: props.socket_group.map(post => ({...withoutOwn(post, ['center']), id: LIB.id()}))});
-        const kind = kindOf(name);
         if (kind !== 'item') throw new Error(`"${name}" is not an item. ` + (kind ? `Use ${COMMAND_OF[kind]}.` : 'Use divide_room, demolish, remove_finish or delete_objects.'));
-        const size = {width: width || settings.width, height: height || settings.height};
-        const onWall = settings.anchor === 'wall';
-        const pose = onWall ? snapToWall({x, y}, size.height, settings.offset || 0) : {pc: {x, y}, angle, id_room: roomAt({x, y})?.id};
-        const {place, ...placed} = pose;
-        const item = new Item({...props, name, ...size, ...placed});
+        if (name !== 'socket_group' && 'socket_group' in props) throw new Error('To copy a frame with its devices, pass "socket_group" as the name.');
+        const isCopy = 'id' in props || 'item_id' in props, isFrame = name === 'socket_group' || socketsGroup.is_allow(name), open = CHANGEABLE.items.filter(field => !['pc', 'angle', 'plan'].includes(field));
+        refuseUnknown('Records of items have', props, open, [...open, 'name', ...Object.keys(props).filter(isNative), ...OWN_FIELDS, ...lineFields(), 'fixture_settings']);
+        if (props.name !== undefined && props.name !== name) throw new Error(`"props" are of "${props.name}", not of "${name}".`);
+        const wrong = !isCopy && Object.keys(props).find(field => !open.includes(field) && field !== 'name');
+        if (wrong) throw new Error(`"${wrong}" of a new object cannot be set. ${['pc', 'angle'].includes(wrong) ? 'Pass x, y and angle beside "name".' : `Fields for "props": ${open.join(', ')}.`}`);
+        checkPlace({x, y}, 'x, y');
+        const asked = {width: width || (!(isCopy && isFrame) && props.width) || undefined, height: height || (!(isCopy && isFrame) && props.height) || undefined};
+        const size = {width: asked.width || settings.width, height: asked.height || settings.height};
+        for (const [key, value] of Object.entries(asked)) if (value !== undefined) checkValue(key, value);
+        const {over_floor: mount, ...rest} = withoutOwn(props, OWN_FIELDS), given = {};
+        if (rest.socket_group) checkPosts(rest.socket_group);
+        const model = {name: isFrame ? 'socket_group' : name, socket_group: rest.socket_group || [{name}]};
+        for (const [key, value] of Object.entries(rest)) {
+            if (!open.includes(key) || ['width', 'height', 'socket_group'].includes(key)) continue;
+            given[key] = SETTINGS[key] ? SETTINGS[key](value, model) : value;
+            if (!SETTINGS[key]) checkValue(key, value);
+        }
+        if (rest.socket_group) {
+            Object.assign(rest, {plan: socketsGroup.get_plans(rest.socket_group), socket_group: rest.socket_group.map(({name, layer}) => ({name, id: LIB.id(), ...(layer && {layer})}))});
+        }
+        const wall = settings.anchor === 'wall' && snapToWall({x, y}, in_array(plan, ['a', 'b']) ? ROOMS1 : ROOMS2);
+        const away = depth => wall.at(depth / 2 - (settings.offset || 0));
+        const pose = wall ? {projection: wall.projection, angle: wall.angle, id_room: wall.id_room, pc: away(size.height)} : {pc: {x, y}, angle, id_room: roomAt({x, y})?.id};
+        if (given.scale_x) rest.scale_y ??= 1;
+        const item = new Item({...rest, ...given, name, ...size, ...pose});
         ITEMS[item.props.id] = item;
-        const {width: w, height: h, name: n, plan: sheets, ...given} = props; // from this call, or the core works them out
-        checkKept('items', name, given, {}, item.props, agentBridge.isDerived);
-        if (place) {
-            item.props.pc = place(item.image.bbox().h);
+        if (Object.entries(asked).some(([key, value]) => value !== undefined && !same(value, item.props[key]))) {
+            throw new Error(isFrame ? 'The size of a frame follows from its devices. Leave out "width" and "height".' : `The editor did not keep the size of "${name}": it is ${item.props.width} × ${item.props.height} cm.`);
+        }
+        // The core gives a new item the height of the catalogue only when it gets no height at all.
+        const place = item.props.over_floor, first = rest.socket_group && global_tools[rest.socket_group[0].name].over_floor?.value;
+        if (place && first !== undefined) place.value = place.vd = first;
+        if ('over_floor' in props) {
+            item.props.over_floor = mountAt(mount, place, item.props);
+            if (!mount.from_ceiling && 'value' in mount) delete item.props.over_floor.from_ceiling;
+        }
+        checkKept('items', name, given, {}, item.props);
+        if (wall) {
+            item.props.pc = away(item.image.bbox().h);
             item.get('points');
         }
         item.draw();
@@ -516,7 +742,7 @@ const agentCommands = (() => {
 
     define('get_objects', {
         kind: 'read',
-        description: 'Read complete native records, including every field that update_objects can change.',
+        description: 'Read complete native records. update_objects can change some of their fields, and names them when it refuses another one.',
         input: {collection, ids: list(text('Object ID'), 'Object IDs', {maxItems: 50})},
         required: ['collection', 'ids'],
         run({collection, ids}, bridge) {
@@ -654,13 +880,13 @@ const agentCommands = (() => {
         async run({direction, revision, users_step}, bridge) {
             bridge.assertCurrent(revision);
             // Opening a sheet is a step of its own. Find the one that changed the drawing before anything moves.
-            const delta = direction === 'undo' ? -1 : 1, stateOf = number => JSON.parse(storage[number] || '{}');
-            let target = copy_counter, from, to = stateOf(target);
+            const delta = direction === 'undo' ? -1 : 1;
+            let target = copy_counter, from, to = bridge.revisionOfStep(target);
             do {
                 target += delta;
-                [from, to] = [to, stateOf(target)];
-                if (!to.walls || target > copy_counter_max_value) throw new Error(`Nothing to ${direction}.`);
-            } while (from.plan !== to.plan && drawn(from) === drawn(to));
+                [from, to] = [to, bridge.revisionOfStep(target)];
+                if (!to || target > copy_counter_max_value) throw new Error(`Nothing to ${direction}.`);
+            } while (from === to);
             if (!users_step && !bridge.isAgentStep(direction === 'undo' ? target + 1 : target)) {
                 throw new Error(`Nothing was changed: the step to ${direction} was not made by an agent in this tab, so it may be the work of the user. Ask the user, then pass "users_step": true.`);
             }
@@ -673,11 +899,6 @@ const agentCommands = (() => {
             return {direction, sheet: bridge.activeSheet()};
         }
     });
-
-    // What the user has drawn, without the fields each sheet recalculates.
-    function drawn(state) {
-        return JSON.stringify([state.boards, collections.map(name => Object.values(state[name] || {}).map(value => describe(name, value)))]);
-    }
 
     // ---- building ----
 
@@ -849,11 +1070,12 @@ const agentCommands = (() => {
         sheet({items, sheet}, bridge) {
             const options = items.map(({name, props, posts = []}) => {
                 if (!global_tools[name]) throw new Error(`Unknown object "${name}".` + suggest(name, other => kindOf(other) === 'item'));
-                if (name !== 'socket_group') return sheetsOf(global_tools[name]);
-                if (!props?.socket_group) throw new Error('A frame is made of its devices: pass the first one as "name", e.g. "socket", and the others as "posts".');
-                const devices = Array.isArray(props.socket_group) ? [...props.socket_group, ...posts.map(name => ({name}))] : props.socket_group;
-                checkPosts(devices);
-                return Object.keys(socketsGroup.get_plans(devices));
+                if (name === 'socket_group' && !props?.socket_group) throw new Error('A frame is made of its devices: pass the first one as "name", e.g. "socket", and the others as "posts".');
+                if (name !== 'socket_group' && !(posts.length && socketsGroup.is_allow(name))) return sheetsOf(global_tools[name]);
+                const first = name === 'socket_group' ? props.socket_group : [{name}];
+                checkPosts(first);
+                checkPosts([...first, ...posts.map(name => ({name}))]);
+                return Object.keys(socketsGroup.get_plans([...first, ...posts.map(name => ({name}))]));
             });
             const fits = id => options.every(sheets => sheets.includes(id));
             const places = () => 'They belong to: ' + [...new Set(items.map(({name}, i) => `${name} – ${options[i].join(', ')}`))].join('; ') + '.';
@@ -933,45 +1155,85 @@ const agentCommands = (() => {
     define('update_objects', {
         kind: 'edit',
         destructive: true,
-        description: 'Change fields of existing objects of any collection with a JSON merge patch: given fields replace, null removes. Read the records with get_objects first. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
+        description: 'Change fields of existing objects with a JSON merge patch: given fields replace. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
         input: {
             collection,
-            changes: list(object({id: text('Object ID'), set: {type: 'object', description: 'Merge patch for the native record'}}, ['id', 'set']), 'Changes, applied together')
+            changes: list(object({id: text('Object ID'), set: {type: 'object', description: 'Only the fields to change. Values as they are now do no harm.'}}, ['id', 'set']), 'Changes, applied together')
         },
         required: ['collection', 'changes'],
-        run({collection, changes}, bridge) {
-            const document = bridge.copy(), originals = [];
+        run({collection, changes}, bridge, notices) {
+            const document = bridge.copy(), edits = [], types = [];
             for (const {id, set} of changes) {
                 record(collection, id);
                 if ('id' in set) throw new Error('IDs cannot be changed.');
-                if (originals.some(([other]) => other === id)) throw new Error(`"${id}" is listed twice. Put all its fields into one change.`);
-                const before = document[collection][id];
-                checkFields(collection, set, before);
-                if (collection === 'items') checkItem(set);
-                if (collection === 'items' && 'socket_group' in set) set.socket_group = changePosts(set.socket_group, before);
-                const value = document[collection][id] = merge(before, set);
-                originals.push([id, set, before]);
-                if (collection === 'items') {
-                    if (set.socket_group) value.plan = Object.fromEntries(Object.keys(socketsGroup.get_plans(set.socket_group)).map(sheet => [sheet, before.plan[sheet] ?? 1]));
-                    if (!Object.keys(value.plan).length) throw new Error(`"${id}" has to stay on one sheet at least, or nobody would see it. Use delete_objects to remove it.`);
-                    // Furniture whose saved centre is not where it stands is "repaired" by the core: it slides off by the difference.
-                    delete value.center3d;
-                    if (set.name && set.name !== before.name && (!global_tools[set.name] || kindOf(set.name) !== 'item' || [set.name, before.name].includes('socket_group'))) throw new Error(`"${before.name}" cannot become "${set.name}". Delete the object and add another one.`);
-                    if (global_tools[value.name]?.anchor === 'wall') keepAtWall(value, before);
+                if (edits.some(edit => edit.id === id)) throw new Error(`"${id}" is listed twice. Put all its fields into one change.`);
+                const before = document[collection][id], ignored = [], own = {items: SETTINGS, walls: {holes: 1}}[collection] || {};
+                const changed = changesOf(collection, before, Object.fromEntries(Object.entries(set).filter(([key]) => !(key in own))), ignored);
+                if (ignored.length) notices.push(`Left as it was, because the editor works it out itself: ${ignored.map(key => `"${key}"`).join(', ')} of "${id}".`);
+                if (changed.vertexes) changed.vertexes = moveBends(changed.vertexes, before);
+                for (const [key, value] of Object.entries(changed)) if (value !== undefined) checkValue(key, value);
+                if (collection === 'items') for (const key of Object.keys(set).filter(key => key in own)) {
+                    const now = own[key](set[key], before);
+                    if (!same(now, before[key])) changed[key] = now;
                 }
-                // The core draws a light group with the tool "cable", but keeps its type as "light".
-                if (LINES.includes(collection) && set.type && set.type !== before.type && (collection === 'cables' || !storages()[collection][id].getLining().tools.includes(set.type))) throw new Error(`"${set.type}" is not a type of ${collection}.` + suggest(set.type, other => kindOf(other) === 'line'));
-                for (const hole of Object.values(value.holes || {})) if (set.holes?.[hole.id]) placeHole(value, hole);
+                const value = document[collection][id] = {...before, ...changed};
+                for (const key of Object.keys(changed)) if (changed[key] === undefined) delete value[key];
+                if (collection === 'items' && Object.keys(changed).length) finishItem(value, before, changed);
+                if (collection === 'walls') finishWall(value, before, changed, 'holes' in set ? set.holes : {});
+                if (changed.type) {
+                    types.push([id, changed.type]);
+                    value.type = before.type;
+                }
+                edits.push({id, before, changed, value});
             }
+            if (edits.every(({changed, value, before}) => !Object.keys(changed).length && same(value, before))) return;
+            const raised = collection === 'items' ? edits.filter(({changed}) => changed.over_floor).map(({id}) => id) : [], excess = excessOf(raised);
             bridge.restore(document);
-            const lost = changes.filter(({id}) => !storages()[collection][id]).map(({id}) => id);
-            if (lost.length) throw new Error(`The editor rejected the new values of ${lost.join(', ')}.`);
-            const records = bridge.copy()[collection];
-            // The rooms of the original plan get new IDs with every drawing.
-            for (const [id, {id_room, ...set}, before] of originals) checkKept(collection, id, before.plan?.a || id_room === undefined ? set : {...set, id_room}, before, records[id], bridge.isDerived);
-            if (collection === 'items') checkHeights(changes.filter(({set}) => set.over_floor).map(({id}) => id));
+            for (const [id, type] of types) retype(id, type);
+            if (types.length) bridge.restore(bridge.copy());
+            const now = bridge.copy();
+            checkNothingLost(document, now);
+            for (const {id, before, changed, value} of edits) {
+                const kept = Object.fromEntries(Object.keys(changed).map(key => [key, value[key]]));
+                checkKept(collection, id, changed.type ? {...kept, type: changed.type} : kept, before, now[collection][id]);
+                if (collection === 'walls') for (const hole of Object.values(value.holes || {})) checkKept('walls', hole.id, Object.fromEntries(OPENING_FIELDS.map(key => [key, hole[key]])), before.holes[hole.id], now.walls[id].holes[hole.id]);
+            }
+            checkHeights(raised, excess);
         }
     });
+
+    function finishItem(value, before, changed) {
+        if (changed.socket_group) value.plan = Object.fromEntries(Object.keys(socketsGroup.get_plans(changed.socket_group)).map(sheet => [sheet, before.plan[sheet] ?? 1]));
+        if (changed.demount && !['radiator_old', 'electric_shield_old'].includes(value.name)) throw new Error(`"${value.id}" cannot be demolished. Use delete_objects.`);
+        if (before.name === 'socket_group' && (changed.width || changed.height)) throw new Error('The size of a frame follows from its devices.');
+        if (changed.scale_x) value.scale_y ??= 1; // the core mirrors an object only when it has both
+        // Furniture whose saved centre is not where it stands is "repaired" by the core: it slides off by the difference.
+        delete value.center3d;
+        if (global_tools[value.name]?.anchor === 'wall') keepAtWall(value, before);
+    }
+
+    function finishWall(value, before, changed, openings) {
+        if (changed.material && !(before.plan === 'c' && Object.values(PARTITIONS).includes(changed.material))) throw new Error(`"material" belongs to a new partition and is one of: ${Object.values(PARTITIONS).join(', ')}.`);
+        if (formOf(openings) !== 'an object') throw openings === null ? cannotRemove('holes', before.holes) : new Error('"holes" is an object: {"<opening ID>": {"width": 90}}.');
+        value.holes = {...before.holes};
+        const edited = changeOpenings(value, before, openings);
+        // The points keep notes about the walls they were joined to. The core finds the new neighbours itself.
+        for (const end of ['p1', 'p2']) if (changed[end]) value[end] = {x: value[end].x, y: value[end].y};
+        if (LIB.distance(value.p1, value.p2) <= 3) throw new Error('A wall must be longer than 3 cm.');
+        for (const hole of Object.values(value.holes)) {
+            if (!edited[hole.id] && !changed.p1 && !changed.p2) continue;
+            value.holes[hole.id] = {...hole};
+            placeHole(value, value.holes[hole.id]);
+        }
+    }
+
+    // The core deletes records that it cannot read, and says so only to its log.
+    function checkNothingLost(before, now) {
+        const openings = ({walls}) => Object.fromEntries(Object.values(walls).flatMap(({holes}) => Object.entries(holes || {})));
+        const lost = [...collections.filter(name => name !== 'rooms2').map(name => [name, before[name], now[name]]), ['openings', openings(before), openings(now)]]
+            .flatMap(([name, was, is]) => Object.keys(was || {}).filter(id => !is?.[id]).map(id => `${name}/${id}`));
+        if (lost.length) throw new Error(`The editor rejected the new values: it would delete ${lost.slice(0, 5).join(', ')}.`);
+    }
 
     // Stored end points of an opening have to agree with its distance and width.
     function placeHole(wall, hole) {
@@ -979,6 +1241,7 @@ const agentCommands = (() => {
         if (hole.p1d - hole.width / 2 < 0 || hole.p1d + hole.width / 2 > length) throw new Error(`Opening "${hole.id}" does not fit into its ${round(length)} cm wall.`);
         const at = distance => ({x: wall.p1.x + (wall.p2.x - wall.p1.x) * distance / length, y: wall.p1.y + (wall.p2.y - wall.p1.y) * distance / length});
         Object.assign(hole, {pc: at(hole.p1d), p1: at(hole.p1d - hole.width / 2), p2: at(hole.p1d + hole.width / 2)});
+        for (const key of ['pcBak', 'p1d_']) delete hole[key]; // the place before the last dragging: the core would take the opening back to it
     }
 
     define('delete_objects', {

@@ -99,8 +99,11 @@ const mountingHeights = (() => {
 
     // Boards and lamps are measured to their lower edge, sockets and boxes to the middle.
     const ownHeight = ({props}) => props.plan?.cables || props.plan?.light ? Number(props.self_height) || 0 : 0;
-    const highest = item => Math.max(clearHeight(item) - ownHeight(item), 0);
-    const aboveCeiling = () => Object.values(ITEMS).filter(item => item.props?.over_floor && heightOf(item) > clearHeight(item) - ownHeight(item));
+    // The largest over_floor.value under the ceiling. It is negative when the device itself is too high for the room.
+    const highest = item => clearHeight(item) - ownHeight(item) - sillUnder(item);
+    // Centimetres above the ceiling, negative below it.
+    const excess = item => heightOf(item) + ownHeight(item) - clearHeight(item);
+    const aboveCeiling = () => Object.values(ITEMS).filter(item => item.props?.over_floor && excess(item) > 0);
 
     // Says it once for each device.
     function warn() {
@@ -144,5 +147,5 @@ const mountingHeights = (() => {
         project.localSave();
     }));
 
-    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, highest, fitOpenings, typeRoomHeight, fillMenu};
+    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, clearHeight, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, highest, excess, fitOpenings, typeRoomHeight, fillMenu};
 })();

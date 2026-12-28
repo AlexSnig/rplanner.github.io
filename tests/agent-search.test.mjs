@@ -7,7 +7,7 @@ const { find, closest } = createRequire(import.meta.url)('../files/js/v2/agent-s
 const entries = [
   ['socket', 'Стандартная розетка', 'Стандартна розетка'], ['wire_3_25', 'Кабель 3 x 2.5', 'Кабель 3×2,5 мм²'], ['wire_3_15', 'Кабель 3 x 1.5', 'Кабель 3×1,5 мм²'],
   ['electric_box', 'Распред. короб', 'Розподільна коробка'], ['light_switch', '1-клавишный выключатель', '1-клавішний вимикач'], ['membrane', 'Мембранная изоляция'], ['bra', 'Светильник-бра'],
-  ['led_strip', 'Светодиодная подсветка', 'Світлодіодне підсвічування'], ['electric_shield', 'Накладной электрощиток'], ['handrail_titled', 'Поручень'], ['window', 'Стандартное окно'], ['door_garage', 'Гаражные ворота'], ['toilet', 'Унитаз напольный'], ['ward', 'Шкаф гардеробный'], ['shelving', 'Стеллаж'], ['niche', 'Потолочная закладная'], ['tile', 'Плитка'], ['stove', 'Плита электрическая'], ['heater', 'Тёплый пол'],
+  ['led_strip', 'Светодиодная подсветка', 'Світлодіодне підсвічування'], ['electric_shield', 'Накладной электрощиток'], ['handrail_titled', 'Поручень'], ['window', 'Стандартное окно'], ['door_garage', 'Гаражные ворота'], ['toilet', 'Унитаз напольный'], ['ward', 'Шкаф гардеробный'], ['shelving', 'Стеллаж'], ['niche', 'Потолочная закладная'], ['tile', 'Плитка'], ['chair', 'Стул'], ['table', 'Стол'], ['beam', 'Потолочный ригель'], ['balcony', 'Балконный блок'], ['wire_3_100', 'Кабель 3 x 10'], ['stove', 'Плита электрическая'], ['heater', 'Тёплый пол'],
 ].map(([name, ...titles]) => ({ name, titles }));
 const names = query => find(entries, query).found.map(({ name }) => name);
 
@@ -20,6 +20,17 @@ test('finds other forms, Ukrainian words and every way to write a cable', () => 
 test('finds a cable by its section and Ukrainian words without a translation', () => {
   for (const [query, ...found] of [['2.5', 'wire_3_25'], ['2,5', 'wire_3_25'], ['кабель 1,5', 'wire_3_15'], ['вікно', 'window'], ['вікон', 'window'], ['гаражні ворота', 'door_garage'], ['унітаз', 'toilet'], ['шафа', 'ward'], ['стелаж', 'shelving']]) assert.deepEqual(names(query), found, query);
   assert(names('стеля').includes('niche'));
+});
+
+test('the longest known beginning of a word decides', () => {
+  for (const [query, name] of [['стілець', 'chair'], ['стільці', 'chair'], ['стіл', 'table'], ['балкон', 'balcony']]) assert.deepEqual(names(query), [name], query);
+  assert.equal(names('балка')[0], 'beam');
+  assert.deepEqual(names('ь'), []);
+});
+
+test('a number is not the beginning of another one', () => {
+  for (const [query, ...found] of [['2,50', 'wire_3_25'], ['3x10', 'wire_3_100'], ['3x1', 'wire_3_15'], ['3x2', 'wire_3_25']]) assert.deepEqual(names(query), found, query);
+  assert.deepEqual(['3x2', 'кабель 3×2', '3x1', '3x2.5', '3x10', '2,50'].map(query => find(entries, query).partial), [true, true, true, false, false, false]);
 });
 
 test('puts the word itself first and leaves out letters inside other words', () => {

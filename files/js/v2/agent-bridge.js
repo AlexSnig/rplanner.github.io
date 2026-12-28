@@ -5,14 +5,15 @@ const agentBridge = (() => {
     const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
     // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge and next to a wall,
+    // whether a wall lies inside a room of the open sheet,
     // and points of a device that follow from its place, which the core rounds to 0.001 cm one way or the other.
-    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'neighbors', 'center3d', 'icon_center', 'wall_line'];
-    // Drawing a room lists its absent mouldings as {exist: false}, which means the same as no list.
-    const MOULDINGS = ['floorMoldings', 'ceilingMoldings'];
+    const DERIVED = ['polygons_layout', 'bak', 'pcBak', 'p1d_', 'room_l', 'room_r', 'projections', 'wall_info', 'neighbors', 'inRoom', 'center3d', 'icon_center', 'wall_line'];
+    // Drawing a room on the sheet of a finish lists the faces without it as {exist: false}, which means the same as no list.
+    const FACES = ['floorMoldings', 'ceilingMoldings', 'decors', 'isolations', 'plasters', 'warms_walls'];
     // So does drawing the elevations of a room with its signs: {disable: 0} for every wall.
     const isDerived = (key, value) => DERIVED.includes(key) ||
         key === 'floor_height' && value === 0 || // the elevations write it into a door that has none
-        MOULDINGS.includes(key) && !Object.values(value || {}).some(moulding => moulding?.exist) ||
+        FACES.includes(key) && !Object.values(value || {}).some(face => face?.exist) ||
         key === 'pr_signs' && !Object.values(value || {}).some(sign => Object.values(sign || {}).some(Boolean));
     // After a rollback the core may recompute derived fields, so the caller's revision stays valid.
     let rolledBack = null;
@@ -20,11 +21,12 @@ const agentBridge = (() => {
     // the same number, even with the same drawing, so every save forgets the steps that it replaces.
     const steps = new Set();
     const isAgentStep = number => steps.has(number);
-    let watchedSave;
+    let watchedSave, isMissed = false; // the user has changed something while saving was off
     function watchSteps() {
         if (project.localSave === watchedSave) return;
         const save = project.localSave;
-        project.localSave = watchedSave = function() {
+        project.localSave = watchedSave = function(options) {
+            if (window.no_local_save && !options?.is_change_group) isMissed = true;
             const last = copy_counter, result = save.apply(this, arguments);
             if (copy_counter !== last) for (const number of steps) if (number >= copy_counter) steps.delete(number);
             return result;
@@ -123,8 +125,16 @@ const agentBridge = (() => {
         return rename_plan(plan) || plan;
     }
 
+    // Steps of the native history also keep the view, and one that only opens a sheet has the same drawing as the step before it.
+    function revisionOfStep(number) {
+        if (!storage[number]) return undefined;
+        const {number: own, viewbox, plan: sheet, plan_group: group, rooms, ...drawing} = JSON.parse(storage[number]);
+        return revisionOf(drawing);
+    }
+
+    // Tells whether the user has changed the drawing meanwhile.
     async function showSheet(sheet) {
-        if (activeSheet() === sheet) return;
+        if (activeSheet() === sheet) return false;
         const tabs = document.querySelectorAll(`#groups_navi .groups_navi_item[data-plan="${CSS.escape(sheet)}"]`);
         if (!tabs.length) {
             const sheets = [...document.querySelectorAll('#groups_navi .groups_navi_item[data-plan]')].map(({dataset, firstChild}) => [dataset.plan, firstChild.textContent.trim()]);
@@ -132,11 +142,13 @@ const agentBridge = (() => {
             throw new Error(`Unknown sheet "${sheet}". ${meant ? `Use its ID, "${meant[0]}".` : `Use one of: ${[...new Set(sheets.map(([id]) => id))].join(', ')}.`}`);
         }
         // Two sheets have a visible tab that goes through "create_walls" on timers, and a hidden one that opens them.
-        if (tabs.length > 1) await showSheet('create_walls');
+        const isChanged = tabs.length > 1 && await showSheet('create_walls');
         const tab = tabs[tabs.length - 1];
         await settled();
         // The core makes a step of the history out of this, and a step after an undo takes "redo" away from the user.
         const saving = window.no_local_save;
+        watchSteps();
+        isMissed = false;
         window.no_local_save = true;
         try {
             tab.click();
@@ -144,21 +156,26 @@ const agentBridge = (() => {
         } finally {
             window.no_local_save = saving;
         }
+        // Sheets open on timers. What the user has changed meanwhile was not saved, so save it now.
+        const isUser = isMissed;
+        if (!saving && isUser) project.localSave();
         if (activeSheet() !== sheet) throw new Error(`The editor did not open the sheet "${sheet}".`);
+        return isChanged || isUser;
     }
 
-    // The core reports problems through these functions and carries on, so collect them.
+    // The core reports problems through these functions and carries on, so collect them. The user sees the warnings of a command
+    // only when it is done: "show" does that.
     async function watch(work) {
-        const notices = [], failures = [];
+        const notices = [], failures = [], shown = [];
         const native = {show: warning.show, error: window.send_error_js, signal: window.send_warning_signals};
         warning.show = function(color, text) {
             if (typeof text === 'string') notices.push(text.replace(/<[^>]+>/g, ' ').trim());
-            return native.show.apply(this, arguments);
+            shown.push(arguments);
         };
         window.send_error_js = function(name, message) { failures.push(name + ': ' + message); };
         window.send_warning_signals = function(type, title, detail) { notices.push(String(title || '') + String(detail || '')); };
         try {
-            return {result: await work(notices), notices, failures};
+            return {result: await work(notices), notices, failures, show: () => shown.forEach(args => warning.show(...args))};
         } finally {
             warning.show = native.show;
             window.send_error_js = native.error;
@@ -180,51 +197,81 @@ const agentBridge = (() => {
         return changes;
     }
 
+    const CHANGED = 'The project has changed since this revision. Read it again and repeat the edit on the current state.';
     function assertCurrent(revision, document = copy()) {
         const current = revisionOf(document);
         if (revision !== current && !(rolledBack?.now === current && rolledBack.was === revision)) {
-            throw new Error('The project has changed since this revision. Read it again and repeat the edit on the current state.');
+            throw new Error(CHANGED);
         }
+    }
+
+    // The native save, for a command. It counts the step before it writes it, so a failure has to be taken back.
+    function saveStep() {
+        const last = [copy_counter, copy_counter_max_value], next = storage[copy_counter + 1];
+        watchSteps();
+        try {
+            project.localSave();
+        } catch (error) {
+            [copy_counter, copy_counter_max_value] = last;
+            if (next === undefined) delete storage[copy_counter + 1]; else storage[copy_counter + 1] = next;
+            throw error;
+        }
+        steps.add(copy_counter);
     }
 
     // One command is one undo step. Anything that goes wrong restores the previous drawing.
     async function edit(command, args) {
         assertIdle();
         const sheet = activeSheet();
-        const initial = copy();
-        assertCurrent(args.revision, initial);
+        assertCurrent(args.revision);
         tool_deactivate();
-        if (command.sheet) await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet);
-        const before = copy(), known = new Set(graphics());
-        window.no_local_save = true;
-        let outcome, after;
+        if (command.sheet) {
+            // The revision is no help here: some sheets tidy the drawing up when they open.
+            if (await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet)) throw new Error(CHANGED);
+            assertIdle();
+        }
+        const before = copy(), known = new Set(graphics()), was = revisionOf(before);
+        let outcome, heights, after, changed;
         try {
+            window.no_local_save = true;
             outcome = await watch(notices => command.run(args, agentBridge, notices));
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
             // It warns about devices above the ceiling, and the agent has to hear that too.
-            outcome.notices.push(...(await watch(() => mountingHeights.follow())).notices);
+            heights = await watch(() => mountingHeights.follow());
             drawWithRooms();
             after = copy();
-            revisionOf(after); // a record that cannot be read would stop every command after this one
-        } catch (error) {
-            manager_lining.hide_temporary_line();
+            changed = revisionOf(after) !== was; // a record that cannot be read would stop every command after this one
             tool_deactivate();
-            restore(before, known);
-            drawWithRooms();
-            if (activeSheet() !== sheet) await showSheet(sheet);
-            mountingHeights.follow(); // forgets the warnings about the refused edit
             window.no_local_save = false;
-            rolledBack = {was: args.revision, now: revisionOf(copy())};
+            // A step without a change would only take "redo" away from the user.
+            if (changed) saveStep();
+        } catch (error) {
+            window.no_local_save = true;
+            try {
+                manager_lining.hide_temporary_line();
+                tool_deactivate();
+                restore(before, known);
+                drawWithRooms();
+                if (activeSheet() !== sheet) await showSheet(sheet);
+                await watch(() => mountingHeights.follow()); // forgets the warnings about the refused edit
+            } catch (failure) {
+                console.error(failure);
+                error.message += ` The editor could not take the change back completely (${failure.message}). Tell the user to reload the page: the last saved plan is intact.`;
+            } finally {
+                window.no_local_save = false;
+            }
+            // The same drawing with other derived fields. Lost objects are not the same drawing.
+            const now = copy(), {created, deleted} = difference(before, now);
+            if (!Object.keys(created).length && !Object.keys(deleted).length) rolledBack = {was: args.revision, now: revisionOf(now)};
             throw error;
         }
-        tool_deactivate();
-        window.no_local_save = false;
-        watchSteps();
-        project.localSave();
-        steps.add(copy_counter);
+        outcome.show();
+        heights.show();
         command.committed?.();
         const reply = {revision: revisionOf(copy()), sheet: activeSheet(), ...difference(before, after), ...outcome.result};
-        if (outcome.notices.length) reply.notices = [...new Set(outcome.notices)];
+        const notices = [...outcome.notices, ...heights.notices];
+        if (!changed) notices.push('Nothing has changed: the plan had these values already.');
+        if (notices.length) reply.notices = [...new Set(notices)];
         return reply;
     }
 
@@ -292,5 +339,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, isDerived, assertCurrent, isAgentStep, restore, showSheet, activeSheet, settled};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, showSheet, activeSheet, settled};
 })();

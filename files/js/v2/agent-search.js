@@ -5,7 +5,7 @@ const agentSearch = (() => {
     // Half of the titles have no Ukrainian translation, because they are never printed, so these are the words that differ.
     const SYNONYMS = {
         лент: 'подсветка', стрічк: 'подсветка', распа: 'распред', розпа: 'распред', бойлер: 'водонагреватель',
-        вікн: 'окно', вікон: 'окно', отвір: 'проем', отвор: 'проем', проріз: 'проем', стін: 'стена', стеля: 'потолочный', стелі: 'потолочный', стельов: 'потолочный', балк: 'ригель', цегл: 'кирпич',
+        вікн: 'окно', вікон: 'окно', отвір: 'проем', отвор: 'проем', проріз: 'проем', стін: 'стена', стеля: 'потолочный', стелі: 'потолочный', стельов: 'потолочный', балк: 'ригель', балкон: 'балкон', цегл: 'кирпич',
         дзеркал: 'зеркало', шаф: 'шкаф', стіл: 'стол', стілец: 'стул', стільц: 'стул', ліжк: 'кровать', крісл: 'кресло', полиц: 'полка', сход: 'лестница', драбин: 'лестница',
         піч: 'печь', праль: 'стиральная', посудомий: 'посудомоечная', сушар: 'сушилка', пилос: 'пылесос', умивальник: 'раковина', мийк: 'мойка', змішувач: 'смеситель', рушник: 'полотенцесушитель',
         опаленн: 'отопительный', обігрівач: 'обогреватель'
@@ -15,18 +15,19 @@ const agentSearch = (() => {
 
     // "3 x 2.5", "3х2,5" with a Cyrillic letter and "3×2,5" are the same cable.
     const plain = text => String(text).toLowerCase().replace(/ё/g, 'е').replace(/(\d)\s*[xх×*]\s*(?=\d)/g, '$1x').replace(/(\d),(?=\d)/g, '$1.');
-    const wordsOf = text => plain(text).split(/[^\p{L}\p{N}.'’]+/u).map(word => word.replace(/^\.+|\.+$/g, '')).filter(Boolean);
+    const wordsOf = text => plain(text).split(/[^\p{L}\p{N}.'’]+/u).map(word => word.replace(/^\.+|\.+$/g, '').replace(/\d+\.\d+/g, number => String(Number(number)))).filter(Boolean);
     const stemOf = word => {
         const stem = /\d/.test(word) ? word : word.replace(/[аеиоуыэюяйьіїє]+$/, '');
         return stem.length > 2 ? stem : word;
     };
 
-    // 4 = the word itself, 3 = its beginning, 2 = another form of it, 1 = somewhere inside a word.
+    // 4 = the word itself, 3 = its beginning, 2 = another form of it, 1 = somewhere inside a word, 0.5 = a number that goes on: 3x2 and 3x2.5.
     function likeness(asked, word) {
         if (asked === word) return 4;
+        if (/\d/.test(asked)) return word.startsWith(asked) && /[.x]/.test(word[asked.length]) ? 0.5 : 0;
         const stem = stemOf(asked);
         if (word.startsWith(stem)) return 3;
-        if (/\d/.test(asked + word)) return 0;
+        if (/\d/.test(word)) return 0;
         let same = 0;
         while (same < asked.length && asked[same] === word[same]) same++;
         if (same > 3 && Math.max(asked.length, word.length) - same < 4) return 2;
@@ -37,7 +38,9 @@ const agentSearch = (() => {
     function find(entries, query) {
         const asked = wordsOf(query);
         if (!asked.length) return {found: entries, partial: false};
-        const variants = asked.map(word => [word, ...Object.keys(SYNONYMS).filter(start => word.startsWith(start)).map(start => SYNONYMS[start])].map(alike));
+        // The longest beginning decides: "стілець" is a chair, though it starts like "стіл".
+        const synonymOf = word => SYNONYMS[Object.keys(SYNONYMS).filter(start => word.startsWith(start)).sort((a, b) => b.length - a.length)[0]];
+        const variants = asked.map(word => [word, synonymOf(word) || ''].map(alike).filter(Boolean));
         const rows = entries.map(entry => {
             // A cable is also found by its section alone: 2,5.
             const words = [entry.name, ...entry.titles].flatMap(wordsOf).flatMap(word => [alike(word), ...(word.match(/^\d+x(\d[\d.]*)$/)?.slice(1) || [])]);
@@ -47,7 +50,7 @@ const agentSearch = (() => {
         variants.forEach((forms, i) => {
             if (rows.some(({marks}) => marks[i] > 2)) for (const {marks} of rows) if (marks[i] === 1) marks[i] = 0;
         });
-        const all = rows.filter(({marks}) => marks.every(Boolean)), some = all.length ? all : rows.filter(({marks}) => marks.some(Boolean));
+        const all = rows.filter(({marks}) => marks.every(mark => mark >= 1)), some = all.length ? all : rows.filter(({marks}) => marks.some(Boolean));
         const total = ({entry, marks}) => marks.reduce((sum, mark) => sum + mark, plain(entry.name) === plain(query).trim() ? 4 : 0);
         return {found: some.map(row => [total(row), row.entry]).sort(([a], [b]) => b - a).map(([, entry]) => entry), partial: !all.length && some.length > 0};
     }

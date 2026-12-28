@@ -31,13 +31,13 @@ test('a cable cannot end at a post that does not exist', async () => {
 });
 
 test('a copy is a new object without the cables of the original', async () => {
-  await set(socket, { over_floor: { value: 110 }, fixture_color: { value: 'black', title: 'Чёрный' } });
+  await set(socket, { over_floor: { value: 110 }, fixture_color: { value: 'black_matte' } });
   const original = await record(socket);
   const copy = await place('socket_group', 500, 215, { props: original });
   assert.notEqual(copy, socket);
   assert.deepEqual((await record(socket)).pc, original.pc);
   const made = await record(copy);
-  assert.deepEqual([made.over_floor.value, made.fixture_color.value, made.socket_group.length, made.pc.x], [110, 'black', 2, 500]);
+  assert.deepEqual([made.over_floor.value, made.fixture_color.value, made.socket_group.length, made.pc.x], [110, 'black_matte', 2, 500]);
   assert.equal(new Set([...original.socket_group, ...made.socket_group].map(({ id }) => id)).size, 4);
   assert(made.socket_group.every(one => !one.cables_socket));
   assert.equal((await call('list_objects', { collection: 'cables_socket' })).total, 1);
@@ -99,7 +99,7 @@ test('a device on a wall stays on a wall when it is moved', async () => {
   const [cable] = (await call('list_objects', { collection: 'cables_socket' })).objects;
   assert(cable.points.some(({ point }) => Math.abs(point.y - opposite.pc.y) < 1), 'the cable follows');
   await refused(() => set(socket, { pc: at(450, 450) }), /No room wall within 60 cm/);
-  for (const pc of [null, 400, { x: 'left' }, { y: null }]) await refused(() => set(socket, { pc }), /"pc" is the centre/);
+  for (const pc of [null, 400, { x: 'left' }, { y: null }]) await refused(() => set(socket, { pc }), /"pc(\.\w)?" (is an object|is a number|cannot be removed)/);
   await set(socket, { pc: opposite.pc });
   assert.deepEqual((await here()).projection, opposite.projection, 'the same place is no move');
   // The core draws this box a little inside the wall.
@@ -226,7 +226,7 @@ test('wrong arguments are explained', async () => {
 test('the catalogue is searched in both languages and page by page', async () => {
   const first = async query => (await call('search_catalog', { query, limit: 5 })).types.map(({ name }) => name);
   for (const [query, name] of [['розетки', 'socket'], ['кабель 3x2.5', 'wire_3_25'], ['кабель 3х2,5', 'wire_3_25'], ['вимикач', 'light_switch'], ['розподільна коробка', 'electric_box'], ['светодиодная лента', 'led_strip'], ['бра', 'bra'], ['щит', 'electric_shield'], ['бойлер', 'boiler'], ['плита', 'stove'],
-    ['2,5', 'wire_3_25'], ['кабель 2.5', 'wire_3_25'], ['вікно', 'window'], ['двері', 'door'], ['балконний блок', 'window_balcony'], ['гаражні ворота', 'door_garage'], ['дзеркало', 'mirror'], ['унітаз', 'toilet'], ['пральна машина', 'washing_machine']]) {
+    ['2,5', 'wire_3_25'], ['кабель 2.5', 'wire_3_25'], ['вікно', 'window'], ['двері', 'door'], ['балконний блок', 'window_balcony'], ['гаражні ворота', 'door_garage'], ['дзеркало', 'mirror'], ['унітаз', 'toilet'], ['пральна машина', 'washing_machine'], ['стілець', 'bar_chair'], ['2,50', 'wire_3_25']]) {
     assert((await first(query)).includes(name), `${query}: ${await first(query)}`);
   }
   assert.equal((await call('search_catalog', { query: 'подвійна розетка' })).partial, true);
