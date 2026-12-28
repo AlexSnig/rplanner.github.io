@@ -826,8 +826,6 @@ const agentCommands = (() => {
         // A new object gets the usual sheets and settings of its kind, but a copy is like its original.
         if (isCopy && rest.plan && !isFrame) {
             for (const sheet of Object.keys(item.props.plan)) if (!(sheet in rest.plan)) delete item.props.plan[sheet];
-            const lost = Object.keys(rest.plan).find(sheet => !(sheet in item.props.plan));
-            if (lost) throw new Error(`"${name}" (${toolTitle(name)}) cannot be on ${Object.keys(rest.plan).map(sheet => `"${sheetName(sheet)}"`).join(', ')} when it is placed on "${sheetName(plan)}": the editor would take it off "${sheetName(lost)}". ${lost === 'a' ? `Pass "sheet": "${sheetName(lost)}".` : 'Leave this sheet out of "plan".'}`);
         }
         if (isCopy && 'name' in props && name in cameras_sensors) for (const key of CAMERA_SWITCHES) if (!(key in props)) delete item.props[key];
         if (Object.entries(asked).some(([key, value]) => value !== undefined && !same(value, item.props[key]))) {
@@ -1210,8 +1208,12 @@ const agentCommands = (() => {
                 return id;
             });
             for (const id of ids) {
+                const wall = document.walls[id], isNear = (a, b) => LIB.distance(a, b) < 1;
                 for (const other of Object.values(document.walls)) {
                     if (other.id === id) continue;
+                    // The core cannot tell two walls in one place apart: no device could be put on them. A demolished one may be built again.
+                    const isSame = isNear(wall.p1, other.p1) && isNear(wall.p2, other.p2) || isNear(wall.p1, other.p2) && isNear(wall.p2, other.p1);
+                    if (isSame && !other.demount && !Object.keys(other.sectors || {}).length) throw new Error(ids.includes(other.id) ? 'Two of these walls are in the same place.' : `Wall "${other.id}" is already in this place. Change it with update_objects.`);
                     stopAtFace(document.walls[id], other);
                     stopAtFace(other, document.walls[id]);
                 }

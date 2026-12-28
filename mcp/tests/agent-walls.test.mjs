@@ -279,6 +279,22 @@ test('a deleted wall or box takes whole frames along', async () => {
   await erase('items', other);
 });
 
+test('there is one wall in one place', async () => {
+  const add = (stage, ...some) => call('add_walls', { stage, walls: some.map(([p1, p2]) => ({ p1: at(...p1), p2: at(...p2) })) }), one = [[300, 600], [500, 600]], back_to_front = [one[1], one[0]];
+  const { ids: [old] } = await add('existing', one);
+  for (const [stage, wall] of [['existing', one], ['new', one], ['new', back_to_front]]) await refused(() => add(stage, wall), new RegExp(`Wall "${old}" is already in this place`));
+  await refused(() => add('new', [[300, 500], [500, 500]], [[300, 500], [500, 500]]), /Two of these walls are in the same place/);
+  // A demolished wall can be built again, and so can the wall of which a part is demolished.
+  await call('demolish', { walls: [old] });
+  const { ids: [again] } = await add('new', one);
+  await refused(() => add('new', one), new RegExp(`Wall "${again}" is already in this place`));
+  await erase('walls', again);
+  await call('demolish', { walls: [old], undo: true });
+  await call('demolish', { section: { wall: old, from: 50, to: 120 } });
+  const { ids: [whole] } = await add('new', one);
+  await erase('walls', whole, old);
+});
+
 test('a column does not cut a wall of a room', async () => {
   const before = await rooms();
   assert.deepEqual(before.map(([, name]) => name), ['Кухня']);
