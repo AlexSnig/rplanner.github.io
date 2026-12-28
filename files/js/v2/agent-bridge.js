@@ -496,5 +496,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, standing: () => standing, showSheet, activeSheet, press};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, assertIdle, saveUsersEdit, isAgentStep, restore, drawWithRooms, standing: () => standing, showSheet, activeSheet, press};
 })();

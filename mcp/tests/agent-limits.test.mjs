@@ -82,6 +82,18 @@ test('what the user does while a step is undone is not undone as well', async ()
   assert.equal(await reserve(), 45);
   await call('get_overview');
   await undo({ users_step: true });
+  // Some menus only mark the drawing as changed. Here the first step to undo has only opened a sheet, and the next click would take the change away.
+  await call('set_cable_reserve', { percent: 25 });
+  const [last] = await steps();
+  for (const sheet of ['floor', 'light', 'floor']) await page.evaluate(sheet => agentBridge.press($(`#groups_navi .groups_navi_item[data-plan="${sheet}"]`).last()[0]), sheet);
+  assert.ok((await steps())[0] > last);
+  await call('get_overview');
+  await page.evaluate(() => document.querySelector('.footer_bar_tool.undo').addEventListener('click', () => setTimeout(() => { wiringLayers.reserve = 55; project.need_saving = 1; }, 40), { once: true }));
+  await assert.rejects(undo(), /The user has changed the drawing meanwhile/);
+  assert.equal(await reserve(), 55);
+  await call('get_overview');
+  await undo({ users_step: true });
+  await undo();
 });
 
 test('an edit that changes nothing leaves "redo" to the user', async () => {
