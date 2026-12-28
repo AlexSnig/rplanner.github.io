@@ -76,9 +76,12 @@ test('a copy is on the sheets of its original and keeps its settings', async () 
   await refused(() => call('add_items', { items: [{ name: 'electric_shield_old', ...at(400, 215), props: { id: 'copy', plan: { a: 1 } } }, { name: 'electric_shield_old', ...at(500, 215) }] }), /Only a part of these objects belongs to the original plan.*"sheet": "init"/);
   // A copy of a board that the original plan does not show goes to a wall that stays after the renovation.
   await call('show_sheet', { sheet: 'furniture' });
-  const { sheet, ids: [kept] } = await copy('electric_shield_old', { sockets: 9, cables: 31 });
-  assert.deepEqual([sheet !== 'init', (await record(kept)).plan], [true, { sockets: 9, cables: 31 }]);
-  await erase(kept);
+  for (const plan of [{ sockets: 9, cables: 31 }, { a: null, sockets: 9, cables: 31 }]) { // null takes it off the sheet
+    const { sheet, ids: [kept] } = await copy('electric_shield_old', plan);
+    assert.deepEqual([sheet !== 'init', (await record(kept)).plan], [true, { sockets: 9, cables: 31 }]);
+    await erase(kept);
+    await call('show_sheet', { sheet: 'furniture' });
+  }
   await refused(() => copy('electric_shield_old', { sockets: 9, cables: 31 }, 'init'), /not available on "init"/);
   // A frame is on the sheets of its devices, whatever the record says.
   const { ids: [socket] } = await call('add_items', { items: [{ name: 'socket', ...at(630, 215), props: { item_id: 20, plan: {} } }] });

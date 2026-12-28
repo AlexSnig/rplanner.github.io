@@ -44,7 +44,9 @@ test('a change of the user on another sheet is not taken for opening the sheet',
 });
 
 test('an edit that changes nothing leaves "redo" to the user', async () => {
-  const sofa = await place('sofa', 450, 450);
+  const sofa = await place('sofa', 450, 450), signs = value => `Object.values(ROOMS2)[0].pr_signs = ${JSON.stringify(value)}`;
+  // As the menu leaves it when the user has hidden two elevations and shown one of them again.
+  await byUser(signs([{ disable: 0, disabled: 1 }, { disable: 0, disabled: 0 }, { disable: 0 }, { disable: 0 }]));
   await byUser(`ITEMS['${sofa}'].props.width = 120`);
   await call('get_overview');
   await undo({ users_step: true });
@@ -56,6 +58,8 @@ test('an edit that changes nothing leaves "redo" to the user', async () => {
   assert.deepEqual(await steps(), was);
   await call('history', { direction: 'redo', users_step: true });
   assert.equal((await record(sofa)).width, 120);
+  await byUser(signs([]));
+  await call('get_overview');
   await erase(sofa);
 });
 

@@ -283,16 +283,27 @@ test('there is one wall in one place', async () => {
   const add = (stage, ...some) => call('add_walls', { stage, walls: some.map(([p1, p2]) => ({ p1: at(...p1), p2: at(...p2) })) }), one = [[300, 600], [500, 600]], back_to_front = [one[1], one[0]];
   const { ids: [old] } = await add('existing', one);
   for (const [stage, wall] of [['existing', one], ['new', one], ['new', back_to_front]]) await refused(() => add(stage, wall), new RegExp(`Wall "${old}" is already in this place`));
-  await refused(() => add('new', [[300, 500], [500, 500]], [[300, 500], [500, 500]]), /Two of these walls are in the same place/);
-  // A demolished wall can be built again, and so can the wall of which a part is demolished.
+  await refused(() => add('new', [[300, 500], [500, 500]], [[300, 500], [500, 500]]), /Two of these walls lie on each other for 200 cm/);
+  // A demolished wall can be built again, and so can a demolished part of one.
   await call('demolish', { walls: [old] });
   const { ids: [again] } = await add('new', one);
   await refused(() => add('new', one), new RegExp(`Wall "${again}" is already in this place`));
   await erase('walls', again);
   await call('demolish', { walls: [old], undo: true });
   await call('demolish', { section: { wall: old, from: 50, to: 120 } });
-  const { ids: [whole] } = await add('new', one);
-  await erase('walls', whole, old);
+  await refused(() => add('new', one), new RegExp(`Wall "${old}_0" is already in this place: they would lie on each other for 50 cm`)); // what is left of it
+  const { ids: [part] } = await add('new', [[350, 600], [420, 600]]);
+  await erase('walls', part, old);
+  // No matter in which order they come: the end on the centre line of a wall is moved to its face.
+  const host = [[600, 300], [600, 650]], near = [[605, 450], [800, 450]], far = [[600, 450], [800, 450]];
+  for (const some of [[near, far, host], [host, near, far], [far, host, near]]) await refused(() => add('new', ...some), /Two of these walls lie on each other for 195 cm/);
+  const { ids } = await add('new', host, near);
+  await refused(() => add('new', far), new RegExp(`Wall "${ids[1]}" is already in this place: they would lie on each other for 195 cm`));
+  await refused(() => add('new', [[700, 450], [870, 450]]), /lie on each other for 100 cm/);
+  await refused(() => add('new', [[650, 450], [700, 450]]), /lie on each other for 50 cm/);
+  // Beside it, or where it ends, there is room.
+  const { ids: more } = await add('new', [[800, 450], [870, 450]], [[650, 460], [750, 460]]);
+  await erase('walls', ...more, ...ids);
 });
 
 test('a column does not cut a wall of a room', async () => {
@@ -471,8 +482,19 @@ test('a frame that gets more devices has to fit where it goes', async () => {
   await move(215);
   await move(450);
   await refused(() => move(215, { socket_group: more }), /the object, 35 cm wide, would go through another wall/);
+  // It cannot grow through the corner where it is either.
+  await move(215);
+  await refused(() => call('update_objects', { collection: 'items', changes: [{ id, set: { socket_group: more } }] }), /would be 35 cm wide and go through another wall/);
+  // Two rows are as wide as the longer one.
+  await move(214, { socket_group: [post, { name: 'socket', layer: 2 }] });
+  await move(450, { socket_group: [post] });
   await move(223, { socket_group: more });
   assert.deepEqual((({ width, height, socket_group }) => [width, height, socket_group.length])(await record(id)), [35, 14, 4]);
+  // What the user has put into a corner may get another device there.
+  await page.evaluate(id => { const { pc, projection } = ITEMS[id].props; pc.y = projection.y = 210; project.localSave(); }, id);
+  await call('get_overview');
+  await call('update_objects', { collection: 'items', changes: [{ id, set: { socket_group: [...more, { name: 'socket' }] } }] });
+  assert.equal((await record(id)).width, 42);
   await erase('items', id);
 });
 
@@ -493,13 +515,19 @@ test('a device does not go through a partition in the middle of a room or a step
   await refused(() => slide(465), /would go through another wall/);
   await slide(470);
   await erase('walls', partition);
+  // It begins farther from the wall than the middle of the device, and still the device would reach it.
+  const { ids: [farther] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(214, 450), p2: at(400, 450) }] });
+  await refused(() => slide(465), /would go through another wall/);
+  await refused(() => slide(450), /would go through another wall/);
+  await erase('walls', farther);
+  await slide(450);
   // The lower wall is thicker, so its face stands 3 cm farther into the room than that of the upper one.
   const corners = [at(1100, 100), at(1500, 100), at(1500, 1100), at(1100, 1100), at(1100, 600)], { ids } = await call('add_walls', { walls: corners.map((p1, i) => ({ p1, p2: corners[(i + 1) % 5], depth: i === 3 ? 16 : 10 })) });
   const along = await slider('electric_shield', 1112, 300);
   await refused(() => along(590), /would go through another wall/);
   await along(584);
   await erase('walls', ...ids);
-  await erase('items', ...(await page.evaluate(() => Object.values(ITEMS).filter(({ props }) => props.name === 'electric_shield' && props.pc.y > 450).map(({ props }) => props.id))));
+  await erase('items', ...(await page.evaluate(() => Object.values(ITEMS).filter(({ props }) => props.name === 'electric_shield' && props.pc.y >= 450).map(({ props }) => props.id))));
 });
 
 test('a door does not stick out of its wall when the thickness changes', async () => {

@@ -184,22 +184,25 @@ const agentBridge = (() => {
     }
     function hiddenElevations() {
         return Object.values(ROOMS2).filter(({pr_signs}) => Object.values(pr_signs || {}).some(isHidden))
-            .map(room => ({id: room.id, signs: Object.values(room.pr_signs).map(sign => ({...sign})), faces: facesOf(room)}));
+            .map(room => ({id: room.id, record: JSON.stringify(room.pr_signs), signs: Object.values(room.pr_signs).map(sign => ({...sign})), faces: facesOf(room)}));
     }
     // Hides them again after a change: the same places, or the same numbers while the elevations of a room keep their order. Returns how many are lost.
     function hideAgain(before) {
         if (!before.length) return 0;
         const rooms = Object.values(ROOMS2).map(room => ({room, faces: facesOf(room), signs: {}})), turn = (a, b) => Math.abs((LIB.lineAngle(a) - LIB.lineAngle(b) + 540) % 360 - 180);
         let lost = 0;
-        for (const {id, signs, faces} of before) {
+        for (const {id, record, signs, faces} of before) {
             if (signs.length !== faces.length) continue; // out of date: the core only has not looked yet
             const hidden = signs.flatMap((sign, i) => isHidden(sign) ? [i] : []), same = rooms.find(({room}) => room.id === id);
             let places = hidden.map(i => rooms.map(now => [now, now.faces.findIndex(face => ['p1', 'p2'].every(end => LIB.arePointsEqual(face[end], faces[i][end])))]).find(([, index]) => index >= 0));
             if (!places.every(Boolean) && same?.faces.length === faces.length && faces.every((face, i) => turn(face, same.faces[i]) < 45)) places = hidden.map(i => [same, i]);
+            // Nothing has moved, so the record stays as it was to the letter: another one would be an edit, and the user could not redo any more.
+            if (same?.faces.length === faces.length && places.every((place, i) => place?.[0] === same && place[1] === hidden[i])) same.record = record;
             places.forEach((place, i) => { if (place) place[0].signs[place[1]] = signs[hidden[i]]; else lost++; });
         }
-        for (const {room, faces, signs} of rooms) {
-            if (Object.keys(signs).length) room.pr_signs = faces.map((face, i) => signs[i] || {disable: 0});
+        for (const {room, faces, signs, record} of rooms) {
+            if (record) room.pr_signs = JSON.parse(record);
+            else if (Object.keys(signs).length) room.pr_signs = faces.map((face, i) => signs[i] || {disable: 0});
             else if (Object.values(room.pr_signs || {}).some(isHidden)) room.pr_signs = [];
         }
         if (plan === 'projections') project.draw({rooms: 1});

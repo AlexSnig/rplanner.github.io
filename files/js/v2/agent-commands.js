@@ -602,17 +602,17 @@ const agentCommands = (() => {
         }));
     }
 
-    // Whether a device at this place would go through another wall: a corner of it is out of the room, or behind a face that its middle is in front of.
-    // The other face of a wall that the device only stands beside is behind it as well, but farther away.
+    // Whether a device at this place would go through a wall: its outline, 1 cm in front of its own wall and half a centimetre smaller, crosses a face.
     function isBlocked(place, rooms, {away, half, deep}) {
-        const along = into(place.angle + 90), centre = place.at(Math.max(away, 1)), side = Math.max(half - 0.5, 0), polygon = rooms[place.id_room]?.polygon;
-        const corners = [1, Math.max(away + deep / 2 - 0.5, 1)].flatMap(depth => [-side, side].map(shift => ({x: place.at(depth).x + shift * along.x, y: place.at(depth).y + shift * along.y})));
-        if (polygon?.length && corners.some(corner => !LIB.isPointOverPolygon(corner, polygon))) return true;
-        return facesFrom(centre, rooms).some(({projection, angle, distance}) => {
-            const n = into(angle), before = p => dot({x: p.x - projection.x, y: p.y - projection.y}, n), slant = turn(angle, place.angle);
-            return slant > 1 && slant < 179 && corners.some(corner => before(corner) < -0.01) && (before(centre) >= 0 || distance < half);
-        });
+        const along = into(place.angle + 90), side = Math.max(half - 0.5, 0), depths = [1, Math.max(away + deep / 2 - 0.5, 1)];
+        const corner = (depth, shift) => ({x: place.at(depth).x + shift * along.x, y: place.at(depth).y + shift * along.y});
+        const outline = [corner(depths[0], -side), corner(depths[0], side), corner(depths[1], side), corner(depths[1], -side)];
+        return Object.values(rooms).some(({edges}) => (edges || []).some(({p1, p2}) => LIB.isPointOverPolygon(p1, outline, 0) || outline.some((a, i) => isCrossing(a, outline[(i + 1) % 4], p1, p2))));
     }
+    const isCrossing = (a, b, c, d) => {
+        const side = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+        return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
+    };
 
     // Wall-mounted symbols touch the nearest room edge and turn to face the room. For a device that is on a wall already, "own" is its angle and its
     // distance from the face. Its centre can be inside the wall, so a device that only slides along stays on its side, and in the middle of a partition too.
@@ -630,20 +630,30 @@ const agentCommands = (() => {
         return best || near[0];
     }
 
+    // The core looks for the wall of a device of the original plan among the rooms before the renovation.
+    const roomsOf = ({plan}) => plan?.a && Object.keys(ROOMS1).length ? ROOMS1 : ROOMS2;
+
     // The core moves an item to any place it is told. One that hangs on a wall has to stay on a wall, at its distance
     // from it, or it would vanish from the elevations. A deeper one grows into the room. "before" is its record before the change.
     function keepAtWall(item, before) {
         if (turn(item.angle, before.angle) > 0.01) throw new Error(`"${item.id}" is on a wall and turns with it, so "angle" cannot be changed. Move it by its "pc".`);
+        // The rows of a frame stand one above the other, each in the middle.
+        const widthOf = ({width, socket_group: posts}) => posts?.length ? 7 * (Math.max(...[1, 2].map(row => posts.filter(({layer}) => (layer || 1) === row).length)) + 1) : width;
         const scale = ITEMS[item.id].height_k || 1, deeper = (item.height - before.height) * scale / 2, was = into(before.angle), from = before.projection;
         if (item.pc.x === before.pc.x && item.pc.y === before.pc.y) {
             if (deeper) item.pc = {x: item.pc.x + deeper * was.x, y: item.pc.y + deeper * was.y};
+            if (!from || before.slope_side || !(deeper > 0 || widthOf(item) > widthOf(before))) return;
+            // It gets bigger where it is. One that the user has put into a corner may stay there.
+            const place = {angle: before.angle, at: away => ({x: from.x + away * was.x, y: from.y + away * was.y})}, sizeOf = (one, far) => ({away: far, half: widthOf(one) / 2, deep: one.height * scale});
+            const far = dot({x: before.pc.x - from.x, y: before.pc.y - from.y}, was), rooms = roomsOf(before);
+            if (isBlocked(place, rooms, sizeOf(item, far + deeper)) && !isBlocked(place, rooms, sizeOf(before, far))) {
+                throw new Error(`"${item.id}" would be ${round(widthOf(item))} cm wide and go through another wall: it does not fit into this corner. Pass a "pc" farther from the corner as well.`);
+            }
             return;
         }
         if (before.slope_side) throw new Error(`"${item.id}" is on the reveal of an opening. Delete it and place it again.`);
-        // The core looks for the wall of a device of the original plan among the rooms before the renovation.
-        const rooms = before.plan?.a && Object.keys(ROOMS1).length ? ROOMS1 : ROOMS2;
         const away = from ? (before.pc.x - from.x) * was.x + (before.pc.y - from.y) * was.y + deeper : item.height * scale / 2 - (global_tools[item.name].offset || 0);
-        const {projection, angle, id_room, at} = snapToWall(item.pc, rooms, {angle: before.angle, away, half: item.width / 2, deep: item.height * scale});
+        const {projection, angle, id_room, at} = snapToWall(item.pc, roomsOf(before), {angle: before.angle, away, half: widthOf(item) / 2, deep: item.height * scale});
         Object.assign(item, {projection, angle, id_room, pc: at(away)});
         checkPlace(item.pc, 'pc');
     }
@@ -1208,20 +1218,28 @@ const agentCommands = (() => {
                 return id;
             });
             for (const id of ids) {
-                const wall = document.walls[id], isNear = (a, b) => LIB.distance(a, b) < 1;
                 for (const other of Object.values(document.walls)) {
                     if (other.id === id) continue;
-                    // The core cannot tell two walls in one place apart: no device could be put on them. A demolished one may be built again.
-                    const isSame = isNear(wall.p1, other.p1) && isNear(wall.p2, other.p2) || isNear(wall.p1, other.p2) && isNear(wall.p2, other.p1);
-                    if (isSame && !other.demount && !Object.keys(other.sectors || {}).length) throw new Error(ids.includes(other.id) ? 'Two of these walls are in the same place.' : `Wall "${other.id}" is already in this place. Change it with update_objects.`);
                     stopAtFace(document.walls[id], other);
                     stopAtFace(other, document.walls[id]);
                 }
             }
+            // Only now the ends are where they will be.
+            for (const id of ids) for (const other of Object.values(document.walls)) if (other.id !== id) checkOverlap(document.walls[id], other, ids);
             bridge.restore(document);
             return {ids};
         }
     });
+
+    // Where two walls lie on one line, the core finds no face of them, so no device can be put there. A demolished wall may be built again.
+    function checkOverlap(wall, other, ids) {
+        const {u, length} = axesOf(other), from = p => ({x: p.x - other.p1.x, y: p.y - other.p1.y}), ends = [wall.p1, wall.p2].map(from);
+        if (other.demount || Object.keys(other.sectors || {}).length || ends.some(p => Math.abs(p.x * u.y - p.y * u.x) >= 1)) return;
+        const along = ends.map(p => dot(p, u)), common = Math.min(Math.max(...along), length) - Math.max(Math.min(...along), 0);
+        if (common <= Math.max(wall.depth, other.depth)) return;
+        throw new Error(ids.includes(other.id) ? `Two of these walls lie on each other for ${round(common)} cm. Pass one wall for this place.`
+            : `Wall "${other.id}" is already in this place: they would lie on each other for ${round(common)} cm. Change it with update_objects, or end the new wall where that one begins.`);
+    }
 
     // The editor joins a T-junction at the face of the crossed wall. Move an end that lies inside it there.
     function stopAtFace(wall, host) {
@@ -1368,7 +1386,7 @@ const agentCommands = (() => {
                 if (name === 'socket_group' && !props?.socket_group) throw new Error('A frame is made of its devices: pass the first one as "name", e.g. "socket", and the others as "posts".');
                 if (name !== 'socket_group' && !(posts.length && socketsGroup.is_allow(name))) {
                     // A copy goes to a sheet of its original. Devices of the original plan lose this mark on any other sheet than their own.
-                    const all = sheetsOf(global_tools[name]), own = keysOf(props?.plan), isOwn = sheet => own.a ? sheetKey(sheet) === 'a' : sheetKey(sheet) in own;
+                    const all = sheetsOf(global_tools[name]), own = keysOf(props?.plan), isOwn = sheet => own.a ? sheetKey(sheet) === 'a' : own[sheetKey(sheet)];
                     return all.some(isOwn) ? all.filter(isOwn) : all;
                 }
                 const first = name === 'socket_group' ? props.socket_group : [{name}];
