@@ -167,8 +167,8 @@ const agentBridge = (() => {
             project.draw({for3d: 1, rooms: 1});
             // Only here the core has the pieces that stay of the walls that are demolished in part.
             const point = ({x, y}) => ({x, y}), linesOf = edges => (edges || []).map(({p1, p2}) => ({p1: point(p1), p2: point(p2)}));
-            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []])}));
-            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({role, edges}) => ({role, faces: linesOf(Object.values(edges || {}).flat())}));
+            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges, polygon}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []]), outline: (polygon || []).map(point)}));
+            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({id, role, pc, edges, eds}) => ({id, role, pc: point(pc), faces: linesOf(Object.values(edges || {}).flat()), sides: linesOf(Object.values(eds || {}))}));
         } finally {
             [plan, plans] = sheet;
         }
