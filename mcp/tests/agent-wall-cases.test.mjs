@@ -97,20 +97,53 @@ test('a device belongs to the new wall in the place of the demolished one', asyn
   // The other face of the new wall, 20 cm away, is no place for a board of the original plan.
   const { ids: [board] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(583, 500) }] });
   await refused(() => change(instead, { p1: at(580, 205), p2: at(580, 695) }), new RegExp(`"${board}" .*would not be on a wall of a room any more`));
+  const { notices, deleted } = await erase(instead);
+  assert.deepEqual(deleted.items, [socket]);
+  assert.match(notices.join(), new RegExp(`no wall holds them any more: ${board}. Move, demolish or delete them`));
+  await back();
   assert.deepEqual((await erase(old, instead)).deleted.items.sort(), [socket, board].sort());
+});
+
+test('a device on the free end of a partition or on a column does not belong to the demolished wall there', async () => {
+  const [old] = await add('existing', [[300, 450], [800, 450], 20]);
+  await call('demolish', { walls: [old] });
+  const [partition] = await add('new', [[550, 440], [550, 650], 40]), { ids: [socket] } = await call('add_items', { items: [{ name: 'socket', ...at(550, 433) }] });
+  const { projection } = await record(socket), back = async () => { await call('history', { direction: 'undo' }); await call('get_overview'); };
+  assert.deepEqual([projection.x - at(0, 0).x, projection.y - at(0, 0).y].map(Math.round), [550, 440]);
+  assert.deepEqual((await erase(old)).deleted, { walls: [old] });
+  await back();
+  await change(partition, { p1: at(600, 440), p2: at(600, 650) });
+  assert.equal(Math.round((await record(socket)).projection.x - at(0, 0).x), 600);
+  await back();
+  assert.deepEqual((await erase(partition)).deleted.items, [socket]);
+  // The same with a column whose side is where the face of the demolished wall was.
+  const { id: column } = await call('add_pillar', { type: 'gypsum_box', point: at(400, 460), width: 40, height: 40 }), { ids: [second] } = await call('add_items', { items: [{ name: 'socket', ...at(400, 433) }] });
+  assert.equal(Math.round((await record(second)).projection.y - at(0, 0).y), 440);
+  assert.deepEqual((await erase(old)).deleted, { walls: [old] });
+  await call('delete_objects', { collection: 'pillars', ids: [column] });
 });
 
 test('an end near the corner of another wall is joined to its face', async () => {
   const rooms = async () => (await call('get_overview')).rooms.length, y = async id => Math.round((await record(id, 'walls')).p2.y - at(0, 0).y);
   // The core takes two ends for one corner when they are up to 2 cm apart.
-  for (const [past, end] of [[0, 450], [1.5, 450], [4, 430], [15, 430], [25, 430]]) {
-    const ids = await add('new', [[550, 205], [550, 450]], [[205, 450], [550 + past, 450], 40]);
-    assert.deepEqual([await y(ids[0]), await rooms()], [end, 2], `${past} cm`);
+  for (const [past, end] of [[0, 450], [1.5, 450], [8, 430], [15, 430], [25, 430]]) for (const isFirst of [true, false]) {
+    const both = [[[550, 205], [550, 450]], [[205, 450], [550 + past, 450], 40]], ids = await add('new', ...isFirst ? both : both.reverse());
+    assert.deepEqual([await y(ids[isFirst ? 0 : 1]), await rooms()], [end, 2], `${past} cm`);
     await erase(...ids);
+  }
+  // Here either end is inside of the other wall.
+  for (const [i, j] of [[0, 1], [1, 0]]) {
+    const both = [[[550, 205], [550, 450]], [[205, 450], [554, 450], 40]];
+    await refused(() => add('new', both[i], both[j]), /The ends of new wall 1 and new wall 2 are 4 cm apart|The ends of new wall 2 and new wall 1 are 4 cm apart/);
   }
   const [stub] = await add('existing', [[550, 205], [550, 450]]);
   await refused(() => add('new', [[205, 450], [565, 450], 40]), new RegExp(`The end of wall "${stub}" would be 20 cm inside new wall 1`));
   await erase(stub);
+  // The same goes for an end that is there since a section is demolished.
+  const [split] = await add('existing', [[550, 205], [550, 695]]);
+  await call('demolish', { section: { wall: split, from: 245, to: 345 } });
+  await refused(() => add('new', [[205, 450], [565, 450], 40]), new RegExp(`What stays of wall "${split}" would end 20 cm inside new wall 1`));
+  await erase(split);
   // Exactly at the face of a slanting wall.
   await erase(...await add('existing', [[370, 455], [850, 455]]), ...await add('new', [[300, 300], [420, 588]]));
 });
@@ -120,9 +153,10 @@ test('the pieces of a wall are not walls of their own', async () => {
   for (const [from, to] of [[0, 140], [160, 300]]) await call('demolish', { section: { wall, from, to } });
   // What stays in the middle is in the way of a new wall.
   await refused(() => add('new', [[300, 450], [600, 450], 20]), new RegExp(`wall "${wall}" would lie on each other for 20 cm`));
+  await refused(() => add('new', [[450, 300], [450, 600], 40]), new RegExp(`wall "${wall}" would lie on each other for 20 cm`));
   await call('show_sheet', { sheet: 'sockets' });
-  const pieces = (await call('list_objects', { collection: 'walls' })).objects.filter(({ piece_of }) => piece_of === wall), [{ id }] = pieces;
-  assert.equal(pieces.length, 1);
+  const pieces = (await call('list_objects', { collection: 'walls' })).objects.filter(value => 'piece_of' in value), [{ id, piece_of }] = pieces;
+  assert.deepEqual([pieces.length, piece_of], [1, wall]);
   assert.equal((await record(id, 'walls')).child, wall);
   for (const work of [() => erase(id), () => change(id, { height: 200 }), () => call('add_opening', { wall: id, type: 'doorway', distance: 10, width: 10 })]) await refused(work, new RegExp(`is only what stays of wall "${wall}".*Use "${wall}"`));
   await erase(wall);

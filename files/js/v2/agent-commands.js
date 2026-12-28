@@ -97,7 +97,7 @@ const agentCommands = (() => {
         const base = {id: value.id};
         if (name === 'walls') return {...base, sheet: rename_plan(value.plan), p1: position(value.p1), p2: position(value.p2),
             depth: value.depth, height: value.height, material: value.material === 'none' ? undefined : value.material,
-            balcony: value.role === 'balcony' || undefined, piece_of: value.child, demolished: value.demount ? true : undefined, openings: Object.values(value.holes || {}).map(hole => ({id: hole.id, type: hole.type, width: hole.width, distance: round(hole.p1d), demolished: hole.demount ? true : undefined}))};
+            balcony: value.role === 'balcony' || undefined, piece_of: value.child || undefined, demolished: value.demount ? true : undefined, openings: Object.values(value.holes || {}).map(hole => ({id: hole.id, type: hole.type, width: hole.width, distance: round(hole.p1d), demolished: hole.demount ? true : undefined}))};
         if (name === 'rooms2') return {...base, name: roomName(value), area_m2: value.area, points: value.points.map(position), finishes: finishesOf(value)};
         if (name === 'items') return {...base, name: value.name, title: toolTitle(value.name), point: position(value.pc), angle: round(value.angle || 0),
             room: value.id_room || undefined, sheets: [...new Set(Object.keys(value.plan || {}).map(sheetName))],
@@ -690,28 +690,36 @@ const agentCommands = (() => {
         return {length, u, n: {x: -u.y, y: u.x}};
     }
 
-    // Where on a wall a device hangs, or nothing.
+    // Where on a wall a device hangs: on one of its two sides, on the free end of a partition, or nowhere.
     function placeOn(item, wall) {
-        const {length, u, n} = axesOf(wall), from = {x: item.projection.x - wall.p1.x, y: item.projection.y - wall.p1.y}, along = dot(from, u), across = dot(from, n), side = Math.sign(across);
-        return Math.abs(Math.abs(across) - wall.depth / 2) > 1 || along < -1 || along > length + 1 || dot(into(item.angle), n) * side < 0.9 ? undefined : {along, side};
+        const {length, u, n} = axesOf(wall), from = {x: item.projection.x - wall.p1.x, y: item.projection.y - wall.p1.y}, along = dot(from, u), across = dot(from, n), side = Math.sign(across), out = into(item.angle);
+        if (Math.abs(Math.abs(across) - wall.depth / 2) <= 1 && along >= -1 && along <= length + 1 && dot(out, n) * side >= 0.9) return {along, side};
+        const end = dot(out, u) <= -0.9 && Math.abs(along) <= 1 ? 'p1' : dot(out, u) >= 0.9 && Math.abs(along - length) <= 1 ? 'p2' : undefined;
+        return end && Math.abs(across) <= wall.depth / 2 + 1 ? {end, across} : undefined;
     }
 
+    // The walls that hold a device after the renovation.
+    const standingFor = (item, walls) => Object.values(walls).filter(wall => !wall.child && partsOf(wall).some(part => placeOn(item, part)));
+
     // The walls that a device hangs on. A new partition can stand in the place of a demolished wall. Then a device of the original plan belongs to the
-    // old one, and any other to the new one.
-    function wallsOf(item, walls) {
-        const all = Object.values(walls).filter(({child}) => !child), whole = all.filter(wall => placeOn(item, wall));
+    // old one, and any other to the new one. "held" are the devices that a room of the later sheets has a face for, which can also be that of a column.
+    // They do not belong to a demolished wall.
+    function wallsOf(item, walls, held) {
+        const whole = Object.values(walls).filter(wall => !wall.child && placeOn(item, wall));
         if (item.plan?.a) return whole.filter(({plan}) => plan === 'a').map(({id}) => id);
-        const standing = whole.filter(wall => partsOf(wall).some(part => placeOn(item, part)));
-        return (standing.length ? standing : whole).map(({id}) => id);
+        const standing = standingFor(item, walls);
+        return (standing.length || held.has(item.id) ? standing : whole).map(({id}) => id);
     }
+    const heldNow = () => new Set(onWalls().filter(({key, isFacing}) => isFacing && key.startsWith('c ')).map(({id}) => id));
 
     // The devices on a wall go with it when it moves, turns or gets thicker, and those on the reveal of an opening with the opening.
     // The core does this only while the user drags. "moved" are pairs of records of a wall, before and after, and "walls" are all of them before.
     // Returns the IDs of the devices.
     function moveWithWalls(items, moved, walls) {
+        const held = heldNow();
         return Object.values(items).filter(item => {
             if (global_tools[item.name]?.anchor !== 'wall' || !isPoint(item.projection) || !isPoint(item.pc)) return false;
-            const own = item.slope_side ? [] : wallsOf(item, walls);
+            const own = item.slope_side ? [] : wallsOf(item, walls, held);
             const isMoved = moved.some(([before, after]) => item.slope_side ? moveOnReveal(item, before, after) : own.includes(before.id) && moveOnFace(item, before, after));
             if (isMoved) delete item.center3d;
             return isMoved;
@@ -736,12 +744,12 @@ const agentCommands = (() => {
 
     function moveOnFace(item, before, after) {
         if (before.depth === after.depth && ['p1', 'p2'].every(end => same(position(before[end]), position(after[end])))) return false;
-        const was = axesOf(before), now = axesOf(after), {along, side} = placeOn(item, before);
+        const was = axesOf(before), now = axesOf(after), {along, side, end, across} = placeOn(item, before);
         const shift = end => ({x: after[end].x - before[end].x, y: after[end].y - before[end].y}), isAlong = same(shift('p1'), shift('p2')), isParallel = dot(was.u, now.u) > 0.9999;
-        const place = isAlong || same(before.p1, after.p1) ? along : same(before.p2, after.p2) ? now.length - (was.length - along)
+        const place = end ? (end === 'p1' ? 0 : now.length) : isAlong || same(before.p1, after.p1) ? along : same(before.p2, after.p2) ? now.length - (was.length - along)
             : isParallel ? dot({x: item.projection.x - after.p1.x, y: item.projection.y - after.p1.y}, now.u) : along;
         if (place < 0 || place > now.length) throw new Error(`Wall "${before.id}" would end before "${item.id}" (${toolTitle(item.name)}), which hangs on it. Move or delete the device first.`);
-        const projection = {x: after.p1.x + place * now.u.x + side * after.depth / 2 * now.n.x, y: after.p1.y + place * now.u.y + side * after.depth / 2 * now.n.y};
+        const beside = end ? across : side * after.depth / 2, projection = {x: after.p1.x + place * now.u.x + beside * now.n.x, y: after.p1.y + place * now.u.y + beside * now.n.y};
         const away = {x: item.pc.x - item.projection.x, y: item.pc.y - item.projection.y};
         Object.assign(item, {
             projection, angle: (item.angle + (Math.atan2(now.u.y, now.u.x) - Math.atan2(was.u.y, was.u.x)) * 180 / Math.PI + 720) % 360,
@@ -1372,9 +1380,11 @@ const agentCommands = (() => {
         // Measured from either wall, or the answer could depend on which of them comes first.
         const common = (one, base) => {
             const {u, length} = axesOf(base), [a, b] = [one.p1, one.p2].map(p => ({x: p.x - base.p1.x, y: p.y - base.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
-            // A whole wall can be inside in any direction. What is left of a demolished one at a corner may be inside of the other wall there, but not in line with it.
+            // A whole wall can be inside in any direction, and so can a rest between two demolished sections. One at the end of its wall may be inside of the
+            // other wall when they meet in a corner, but not in line with it.
             const isInside = [a, b].every(({along, beside}) => along > -0.01 && along < length + 0.01 && Math.abs(beside) < base.depth / 2 + 0.01) && Math.abs(a.beside + b.beside) < base.depth - 0.02;
-            if (isInside && [wall, other].includes(one)) return LIB.distance(one.p1, one.p2);
+            const owner = one.id === wall.id ? wall : other, hasEnd = ['p1', 'p2'].some(end => LIB.distance(one[end], owner[end]) < 0.01);
+            if (isInside && (one === owner || !hasEnd)) return LIB.distance(one.p1, one.p2);
             const side = [Math.max(Math.min(a.along, b.along), 0), Math.min(Math.max(a.along, b.along), length)], slope = (b.beside - a.beside) / (b.along - a.along);
             if (!(side[1] - side[0] > 1e-6)) return 0;
             if (isInside && Math.abs(slope) < 0.1) return side[1] - side[0];
@@ -1405,19 +1415,22 @@ const agentCommands = (() => {
     function stopAtFace(wall, crossed, nameOf, joints, isOlder) {
         for (const host of partsFor(crossed, wall)) {
             const seen = p => seenFrom(host, p), {length} = axesOf(host), edge = host.depth / 2;
-            for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
-                const p = wall[end], q = wall[other], {along, beside} = seen(p), far = seen(q).beside;
+            // Demolished sections give a wall of the original plan more ends.
+            for (const part of partsFor(wall, crossed)) for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
+                const p = part[end], q = part[other], {along, beside} = seen(p), far = seen(q).beside;
                 if (Math.abs(beside) > edge - 0.01 || along < 0 || along > length || Math.abs(far) <= edge) continue;
                 if (['p1', 'p2'].some(corner => LIB.arePointsEqual(p, host[corner], 2))) continue; // the core takes these ends for one corner
-                if (!partsFor(wall, crossed).some(part => LIB.distance(part[end], p) < 0.01)) continue; // this end is demolished
-                // The original plan does not change for a partition that comes later, and with an end inside of it the core does not divide the room.
-                if (wall.plan === 'a' && crossed.plan !== 'a') {
-                    const inside = round(Math.abs(Math.sign(far) * edge - beside));
-                    throw new Error(isOlder ? `The end of ${nameOf(wall)} would be ${inside} cm inside ${nameOf(crossed)}. A wall of the original plan does not get shorter for a new partition: move the partition by ${inside} cm or make it thinner, so that its face is at this end.`
-                        : `The end of ${nameOf(wall)} is ${inside} cm inside ${nameOf(crossed)}, which is not in the original plan. End it at the face of that partition.`);
-                }
                 const share = (Math.sign(far) * edge - beside) / (far - beside), cut = share * LIB.distance(p, q), landing = along + share * (seen(q).along - along);
                 if (cut > 2 * host.depth || landing < 0 || landing > length) throw new Error(`The end of ${nameOf(wall)} is inside ${nameOf(crossed)}, and they meet at too sharp an angle or too near its end to be joined. End it at the face of that wall.`);
+                // Which of the two to cut would depend on their order, and one of the results is no joint.
+                const near = ['p1', 'p2'].find(corner => { const seen = seenFrom(part, host[corner]); return Math.abs(seen.beside) < part.depth / 2 - 0.01 && seen.along >= 0 && seen.along <= seen.length; });
+                if (near) throw new Error(`The ends of ${nameOf(wall)} and ${nameOf(crossed)} are ${round(LIB.distance(p, host[near]))} cm apart, and the editor joins them in a corner only when they are the same point. Give the new wall the end point of the other one.`);
+                // The original plan does not change for a partition that comes later, and with an end inside of it the core does not divide the room.
+                if (wall.plan === 'a' && crossed.plan !== 'a') {
+                    const inside = round(Math.abs(Math.sign(far) * edge - beside)), isEnd = LIB.distance(p, wall[end]) < 0.01;
+                    throw new Error(isOlder ? `${isEnd ? 'The end' : 'What stays'} of ${nameOf(wall)} would ${isEnd ? 'be' : 'end'} ${inside} cm inside ${nameOf(crossed)}. A wall of the original plan does not get shorter for a new partition: move the partition by ${inside} cm or make it thinner, so that its face is at this end.`
+                        : `The end of ${nameOf(wall)} is ${inside} cm inside ${nameOf(crossed)}, which is not in the original plan. End it at the face of that partition.`);
+                }
                 wall[end] = {x: p.x + share * (q.x - p.x), y: p.y + share * (q.y - p.y)};
                 const joint = `${wall.id} ${end}`;
                 if (joints.has(joint)) throw new Error(isOlder ? `Two of the new walls would cut the same end of ${nameOf(wall)}. Add them one after another.` : `Two walls would cut the same end of ${nameOf(wall)}, and it could be joined to one of them only. End it at the face of that one.`);
@@ -1801,18 +1814,22 @@ const agentCommands = (() => {
             ids: list(text('Object ID'), 'IDs to delete')
         },
         required: ['collection', 'ids'],
-        run({collection, ids}, bridge) {
-            const before = bridge.copy().walls, filled = collection === 'openings' ? Object.values(before).filter(({holes}) => ids.some(id => holes?.[id]?.demount)) : [];
+        run({collection, ids}, bridge, notices) {
+            const before = bridge.copy().walls, held = heldNow(), filled = collection === 'openings' ? Object.values(before).filter(({holes}) => ids.some(id => holes?.[id]?.demount)) : [];
             // A deleted wall can have hidden that the core reads the marks of its neighbour in another way.
             const checkMarks = (filled.length || collection === 'walls') && watchWalls(bridge);
             withoutPointer(() => ids.forEach(id => {
                 // The core deletes the devices of a wall by its ID in them, and that is the first wall in this place, also when it is demolished.
                 if (collection === 'walls') for (const {props} of Object.values(ITEMS)) if (global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)) {
-                    const own = wallsOf(props, before);
-                    if (own.length) props.id_wall = own.find(wall => !ids.includes(wall)) || own[0];
+                    const own = wallsOf(props, before, held);
+                    if (own.length || held.has(props.id)) props.id_wall = own.find(wall => !ids.includes(wall)) || own[0];
                 }
                 remove(collection, id);
             }));
+            if (collection === 'walls') {
+                const now = bridge.copy().walls, loose = [...held].filter(id => ITEMS[id] && standingFor(ITEMS[id].props, before).length && !standingFor(ITEMS[id].props, now).length);
+                if (loose.length) notices.push(`These devices of the original plan stay on their demolished wall, and on the later sheets no wall holds them any more: ${loose.join(', ')}. Move, demolish or delete them.`);
+            }
             if (!checkMarks) return;
             for (const {id} of filled) checkOverlaps(before, bridge.copy().walls, id);
             checkMarks();
