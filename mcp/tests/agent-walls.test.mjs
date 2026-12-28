@@ -215,7 +215,17 @@ test('three rooms in a row', async () => {
   }
   await set({ plan: { a: null }, pc: at(1111, 300) });
   assert.deepEqual([Math.round((await record(board)).projection.x), (await record(board)).plan.a], [1105, undefined]);
+  // Nor does a board on a new partition get into the original plan, where that partition is not there yet.
+  const { ids: [later] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(1450, 105), p2: at(1450, 495) }] });
+  await set({ pc: at(1444, 300) });
+  assert.equal(Math.round((await record(board)).projection.x), 1445);
+  for (const sheet of ['init', 'sockets']) for (const more of [{}, { pc: at(1444, 310) }]) {
+    await call('show_sheet', { sheet });
+    await refused(() => set({ plan: { a: 1 }, ...more }), /not there on the other sheets|No room wall within 60 cm/);
+  }
+  assert.equal((await record(board)).plan.a, undefined);
   await erase('items', board);
+  await erase('walls', later);
   await erase('walls', ...ids);
 });
 
@@ -319,41 +329,42 @@ test('a deleted wall or box takes whole frames along', async () => {
 test('there is one wall in one place', async () => {
   const add = (stage, ...some) => call('add_walls', { stage, walls: some.map(([p1, p2]) => ({ p1: at(...p1), p2: at(...p2) })) }), one = [[300, 600], [500, 600]], back_to_front = [one[1], one[0]];
   const { ids: [old] } = await add('existing', one);
-  for (const [stage, wall] of [['existing', one], ['new', one], ['new', back_to_front]]) await refused(() => add(stage, wall), new RegExp(`Wall "${old}" is already in this place`));
-  await refused(() => add('new', [[300, 500], [500, 500]], [[300, 500], [500, 500]]), /Two of these walls lie on each other for 200 cm/);
+  for (const [stage, wall] of [['existing', one], ['new', one], ['new', back_to_front]]) await refused(() => add(stage, wall), new RegExp(`new wall 1 and wall "${old}" would lie on each other`));
+  await refused(() => add('new', [[300, 500], [500, 500]], [[300, 500], [500, 500]]), /new wall 1 and new wall 2 would lie on each other for 200 cm. Pass one wall/);
   // A demolished wall can be built again, and so can a demolished part of one.
   await call('demolish', { walls: [old] });
   const { ids: [again] } = await add('new', one);
-  await refused(() => add('new', one), new RegExp(`Wall "${again}" is already in this place`));
+  await refused(() => add('new', one), new RegExp(`wall "${again}" would lie on each other for 200 cm`));
   await erase('walls', again);
   await call('demolish', { walls: [old], undo: true });
   await call('demolish', { section: { wall: old, from: 50, to: 120 } });
-  await refused(() => add('new', one), new RegExp(`Wall "${old}_0" is already in this place: they would lie on each other for 50 cm`)); // what is left of it
+  await refused(() => add('new', one), new RegExp(`wall "${old}" would lie on each other for 80 cm`)); // what is left of it
   const { ids: [part] } = await add('new', [[350, 600], [420, 600]]);
   await erase('walls', part, old);
   // No matter in which order they come: the end on the centre line of a wall is moved to its face.
   const host = [[600, 300], [600, 650]], near = [[605, 450], [800, 450]], far = [[600, 450], [800, 450]];
-  for (const some of [[near, far, host], [host, near, far], [far, host, near]]) await refused(() => add('new', ...some), /Two of these walls lie on each other for 195 cm/);
+  for (const some of [[near, far, host], [host, near, far], [far, host, near]]) await refused(() => add('new', ...some), /new wall \d and new wall \d would lie on each other for 195 cm/);
   const { ids } = await add('new', host, near);
-  await refused(() => add('new', far), new RegExp(`Wall "${ids[1]}" is already in this place: they would lie on each other for 195 cm`));
-  await refused(() => add('new', [[700, 450], [870, 450]]), /lie on each other for 100 cm/);
-  await refused(() => add('new', [[650, 450], [700, 450]]), /lie on each other for 50 cm/);
+  await refused(() => add('new', far), new RegExp(`wall "${ids[1]}" would lie on each other for 195 cm`));
+  await refused(() => add('new', [[700, 450], [870, 450]]), /would lie on each other for 100 cm/);
+  await refused(() => add('new', [[650, 450], [700, 450]]), /would lie on each other for 50 cm/);
   // Only the stretch where they are side by side counts, and the far end of the longer one is 2 cm away.
   const { ids: [short] } = await add('new', [[250, 560], [350, 560]]);
-  await refused(() => add('new', [[250, 560], [580, 562]]), new RegExp(`Wall "${short}" is already in this place`));
+  await refused(() => add('new', [[250, 560], [580, 562]]), new RegExp(`wall "${short}" would lie on each other`));
   await erase('walls', short);
   // It does not matter which of the two comes first, also at the very limit.
   for (const [one, two] of [[[[250, 560], [350, 560]], [[250, 560], [750, 565]]], [[[250, 560], [350, 560]], [[250, 560], [750, 564.9]]]]) for (const [wall, other] of [[one, two], [two, one]]) {
     const { ids: [there] } = await add('new', wall);
-    await refused(() => add('new', other), new RegExp(`Wall "${there}" is already in this place`));
+    await refused(() => add('new', other), new RegExp(`wall "${there}" would lie on each other`));
     await erase('walls', there);
   }
   // Nor does a nearly parallel wall cut off a part of the one that is there.
   const { ids: [whole] } = await add('new', [[300, 560], [580, 560]]);
-  await refused(() => add('new', [[290, 560], [350, 560.9]]), new RegExp(`Wall "${whole}" is already in this place`));
-  const { ids: [slanting] } = await add('new', [[290, 562], [308, 562.9]]);
+  await refused(() => add('new', [[290, 560], [350, 560.9]]), new RegExp(`wall "${whole}" would lie on each other`));
+  await refused(() => add('new', [[290, 562], [308, 562.9]]), new RegExp(`The end of wall "${whole}" is inside new wall 1, and they meet at too sharp an angle`));
+  await refused(() => add('new', [[290, 560], [570, 566]]), new RegExp(`wall "${whole}" would lie on each other for 2\\d\\d`));
+  await refused(() => add('new', [[300, 561], [580, 561]]), new RegExp(`wall "${whole}" would lie on each other for 280 cm`)); // one centimetre aside
   assert.deepEqual((({ p1, p2 }) => [p1.x, p2.x])(await record(whole, 'walls')), [300, 580]);
-  await erase('walls', slanting);
   // A wall cannot be moved onto another one either.
   const { ids: [aside] } = await add('new', [[300, 600], [500, 600]]);
   await refused(() => change({ [aside]: { p1: at(300, 560), p2: at(500, 560) } }), new RegExp(`Wall "${aside}" would lie on wall "${whole}" for 200 cm`));
@@ -362,6 +373,57 @@ test('there is one wall in one place', async () => {
   // Beside it, or where it ends, there is room.
   const { ids: more } = await add('new', [[800, 450], [870, 450]], [[650, 460], [750, 460]]);
   await erase('walls', ...more, ...ids);
+});
+
+test('a new wall leaves the older ones and their openings where they are', async () => {
+  const add = async (wall, depth = 10, stage = 'new') => call('add_walls', { stage, walls: [{ p1: at(...wall[0]), p2: at(...wall[1]), depth }] });
+  const ends = async id => (({ p1, p2 }) => [p1, p2].map(p => [p.x, p.y].map(v => Math.round(v * 100) / 100)))(await record(id, 'walls'));
+  const holeOf = async id => { const [hole] = Object.values((await record(id, 'walls')).holes); return [hole.p1d, hole.pc.x].map(v => Math.round(v * 100) / 100); };
+  // The door stays when the first or the second end of its wall is cut at the face of the new one.
+  for (const [wall, x, cut] of [[[[300, 450], [600, 450]], 300, [[305, 450], [600, 450]]], [[[600, 450], [300, 450]], 300, [[600, 450], [305, 450]]]]) {
+    const { ids: [old] } = await add(wall);
+    await call('add_opening', { wall: old, type: 'door', distance: 150, width: 80 });
+    const [, centre] = await holeOf(old), { ids: [cross] } = await add([[x, 350], [x, 550]]);
+    assert.deepEqual(await ends(old), cut);
+    const [p1d, now] = await holeOf(old);
+    assert.equal(now, centre);
+    assert.equal(p1d, wall[0][0] === 300 ? 145 : 150);
+    await erase('walls', cross, old);
+  }
+  // A door too close to that end has no room any more, and a wall hardly longer than the other one is thick would vanish.
+  const { ids: [narrow] } = await add([[300, 450], [600, 450]]);
+  await call('add_opening', { wall: narrow, type: 'door', distance: 42, width: 80 });
+  await refused(() => add([[300, 350], [300, 550]]), /does not fit into its 295 cm wall/);
+  await erase('walls', narrow);
+  const { ids: [stub] } = await add([[300, 450], [322, 450]]);
+  await refused(() => add([[300, 350], [300, 550]], 40), new RegExp(`Nothing would be left of wall "${stub}"`));
+  assert.deepEqual(await ends(stub), [[300, 450], [322, 450]]);
+  await erase('walls', stub);
+  const { ids: [thick] } = await add([[300, 350], [300, 550]], 40);
+  await refused(() => add([[300, 450], [322, 450]]), /Nothing would be left of new wall 1/);
+  await erase('walls', thick);
+  // What is demolished neither moves nor stops a new wall.
+  const { ids: [gone] } = await add([[300, 450], [600, 450]], 10, 'existing');
+  await call('demolish', { walls: [gone] });
+  const { ids: free } = await add([[300, 350], [300, 550]]), { ids: [through] } = await add([[450, 450], [450, 600]]);
+  assert.deepEqual([await ends(gone), await ends(through)], [[[300, 450], [600, 450]], [[450, 450], [450, 600]]]);
+  await erase('walls', ...free, through);
+  await call('demolish', { walls: [gone], undo: true });
+  await call('demolish', { section: { wall: gone, from: 100, to: 200 } });
+  const { ids: [inGap] } = await add([[450, 450], [450, 600]]), { ids: [onRest] } = await add([[350, 450], [350, 600]]);
+  assert.deepEqual([await ends(inGap), await ends(onRest)], [[[450, 450], [450, 600]], [[350, 455], [350, 600]]]);
+  await refused(() => add([[300, 350], [300, 550]]), new RegExp(`The end of wall "${gone}", which is demolished in part, would be inside new wall 1`));
+  await erase('walls', inGap, onRest);
+  // A moved wall is compared by what is left of it.
+  const { ids: [beside] } = await add([[320, 500], [380, 500]]);
+  await refused(() => change({ [gone]: { p1: at(300, 500), p2: at(600, 500) } }), new RegExp(`"${beside}" for 60 cm`));
+  await erase('walls', beside, gone);
+  // The place of a demolished door can be closed.
+  const { ids: [doored] } = await add([[300, 450], [600, 450]], 10, 'existing'), { id: door } = await call('add_opening', { wall: doored, type: 'door', distance: 150, width: 80 });
+  await call('demolish', { openings: [door] });
+  const { ids: [closing] } = await add([[410, 450], [490, 450]]);
+  await refused(() => add([[380, 450], [490, 450]]), /would lie on each other/);
+  await erase('walls', closing, doored);
 });
 
 test('a column does not cut a wall of a room', async () => {

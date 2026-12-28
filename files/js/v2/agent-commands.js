@@ -605,7 +605,7 @@ const agentCommands = (() => {
     // Whether a device at this place would go through a wall: a face of a room passes through its outline, which is taken from 1 cm in front of its own
     // wall and half a centimetre smaller.
     function isBlocked(place, rooms, {away, half, deep}) {
-        const out = into(place.angle), along = into(place.angle + 90), start = place.at(0), side = Math.max(half - 0.5, 0.01), limits = [[1, Math.max(away + deep / 2 - 0.5, 1.01)], [-side, side]];
+        const out = into(place.angle), along = into(place.angle + 90), start = place.at(0), side = Math.max(half - 0.5, 0.01), limits = [[1, Math.max(away + deep / 2 - 0.5, 1.01)], [-side, side]].map(([low, high]) => [low + 1e-6, high - 1e-6]);
         const seen = p => [out, along].map(axis => dot({x: p.x - start.x, y: p.y - start.y}, axis));
         return Object.values(rooms).some(({edges}) => (edges || []).some(({p1, p2}) => {
             const a = seen(p1), b = seen(p2);
@@ -613,7 +613,7 @@ const agentCommands = (() => {
             for (const [i, [low, high]] of limits.entries()) {
                 const step = b[i] - a[i];
                 if (Math.abs(step) < 1e-9) {
-                    if (a[i] <= low + 1e-6 || a[i] >= high - 1e-6) return false;
+                    if (a[i] <= low || a[i] >= high) return false;
                     continue;
                 }
                 const ends = [(low - a[i]) / step, (high - a[i]) / step];
@@ -1228,7 +1228,7 @@ const agentCommands = (() => {
         },
         required: ['walls'],
         sheet: ({stage}) => stage === 'new' ? 'create_walls' : 'init',
-        run({walls, stage, type}, bridge) {
+        run({walls, stage, type}, bridge, notices) {
             const isNew = stage === 'new';
             if (type && isNew !== type in PARTITIONS) throw new Error(`"${type}" does not match the stage. Materials need stage "new".`);
             const document = bridge.copy();
@@ -1239,51 +1239,82 @@ const agentCommands = (() => {
                 document.walls[id] = {id, plan, ...kind, depth, height, p1, p2, holes: {}};
                 return id;
             });
-            const pairs = ids.flatMap(id => Object.values(document.walls).filter(other => other.id !== id).map(other => [document.walls[id], other]));
-            const checkPlaces = () => { for (const [wall, other] of pairs) checkOverlap(wall, other, ids); };
+            const nameOf = ({id}) => ids.includes(id) ? `new wall ${ids.indexOf(id) + 1}` : `wall "${id}"`, hanging = onWalls();
+            // The core works out itself what is left of a wall that is demolished in part.
+            const pairs = ids.flatMap((id, i) => Object.values(document.walls).filter(other => !other.child && !ids.slice(0, i + 1).includes(other.id)).map(other => [document.walls[id], other]));
+            const checkPlaces = () => {
+                for (const [wall, other] of pairs) {
+                    const common = overlapOf(wall, other);
+                    if (common) throw new Error(`Here ${nameOf(wall)} and ${nameOf(other)} would lie on each other for ${round(common)} cm. ${ids.includes(other.id) ? 'Pass one wall for this place.' : 'Change the wall that is there with update_objects, or end the new one where that one begins.'}`);
+                }
+            };
             checkPlaces();
             for (const [wall, other] of pairs) {
-                stopAtFace(wall, other);
-                stopAtFace(other, wall);
+                stopAtFace(wall, other, nameOf);
+                stopAtFace(other, wall, nameOf);
             }
             checkPlaces(); // the ends are in other places now
             bridge.restore(document);
+            const lost = Object.values(document.walls).find(({id, child}) => !child && !WALLS[id]);
+            if (lost) throw new Error(`The editor rejected these walls: it would delete ${nameOf(lost)}.`);
+            bridge.drawWithRooms();
+            const still = new Set(onWalls()), covered = hanging.filter(id => !still.has(id));
+            if (covered.length) notices.push(`These devices are not on the face of a wall any more, because a new wall stands there: ${covered.join(', ')}. Move them with update_objects.`);
             return {ids};
         }
     });
 
-    // For how many centimetres two walls lie on each other. There the core finds no face of them, so no device can be put on them. A demolished wall
-    // may be built again. Measured from either wall, or the answer could depend on which of them comes first.
-    function overlapOf(wall, other) {
-        if ([wall, other].some(({demount, sectors}) => demount || Object.keys(sectors || {}).length)) return 0;
-        const common = Math.max(...[[wall, other], [other, wall]].map(([one, base]) => {
-            const {u, length} = axesOf(base), [a, b] = [one.p1, one.p2].map(p => ({x: p.x - base.p1.x, y: p.y - base.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
-            const from = Math.max(Math.min(a.along, b.along), 0), to = Math.min(Math.max(a.along, b.along), length);
-            // How far apart they are where they are side by side, not at the far ends.
-            const besideAt = along => Math.abs(a.beside + (b.beside - a.beside) * (along - a.along) / (b.along - a.along));
-            return to > from && besideAt(from) < 1 && besideAt(to) < 1 ? to - from : 0;
-        }));
-        return common > Math.max(wall.depth, other.depth) ? common : 0;
+    // The stretches of a wall that stay after the renovation, without the demolished sections and openings.
+    function partsOf(wall) {
+        if (wall.demount) return [];
+        const gaps = [...Object.values(wall.sectors || {}), ...Object.values(wall.holes || {}).filter(({plan, demount}) => plan === 'a' && demount)].map(({p1d, width}) => [p1d - width / 2, p1d + width / 2]).sort((a, b) => a[0] - b[0]);
+        if (!gaps.length) return [wall];
+        const {u, length} = axesOf(wall), at = along => ({x: wall.p1.x + along * u.x, y: wall.p1.y + along * u.y}), parts = [];
+        let from = 0;
+        for (const [start, end] of [...gaps, [length, length]]) {
+            if (start - from > 1.5) parts.push({id: wall.id, depth: wall.depth, p1: at(from), p2: at(start)}); // the core drops shorter ones
+            from = Math.max(from, end);
+        }
+        return parts;
     }
-    function checkOverlap(wall, other, ids) {
-        const common = overlapOf(wall, other);
-        if (common) throw new Error(ids.includes(other.id) ? `Two of these walls lie on each other for ${round(common)} cm. Pass one wall for this place.`
-            : `Wall "${other.id}" is already in this place: they would lie on each other for ${round(common)} cm. Change it with update_objects, or end the new wall where that one begins.`);
+    // Two walls of the original plan meet in its drawing, whatever is demolished later. A new wall meets only what is left.
+    const partsFor = (wall, other) => wall.plan === 'a' && other.plan === 'a' ? [wall] : partsOf(wall);
+
+    // For how many centimetres two walls lie on each other. There the core finds no face of them, so no device can be put on them.
+    function overlapOf(wall, other) {
+        const depth = Math.max(wall.depth, other.depth);
+        // Measured from either wall, or the answer could depend on which of them comes first.
+        const common = (one, base) => {
+            const {u, length} = axesOf(base), [a, b] = [one.p1, one.p2].map(p => ({x: p.x - base.p1.x, y: p.y - base.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
+            const side = [Math.max(Math.min(a.along, b.along), 0), Math.min(Math.max(a.along, b.along), length)], slope = (b.beside - a.beside) / (b.along - a.along);
+            if (!(side[1] - side[0] > 1e-6)) return 0;
+            // The stretch where the middle of the thinner wall is inside the thicker one.
+            const near = Math.abs(slope) < 1e-9 ? (Math.abs(a.beside) < depth / 2 ? side : [0, 0]) : [-1, 1].map(sign => a.along + (sign * depth / 2 - a.beside) / slope).sort((a, b) => a - b);
+            const shared = Math.min(side[1], near[1]) - Math.max(side[0], near[0]), isWhole = shared > side[1] - side[0] - 1e-6;
+            return shared > (isWhole ? depth : 3 * depth) ? shared : 0; // walls that cross or meet at an angle share a little
+        };
+        return Math.max(0, ...partsFor(wall, other).flatMap(one => partsFor(other, wall).flatMap(two => [common(one, two), common(two, one)])));
     }
 
     // The editor joins a T-junction at the face of the crossed wall. Move an end that lies inside it there.
-    function stopAtFace(wall, host) {
-        const length = LIB.distance(host.p1, host.p2);
-        const ux = (host.p2.x - host.p1.x) / length, uy = (host.p2.y - host.p1.y) / length;
-        for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
-            const p = wall[end], q = wall[other];
-            const side = r => (r.x - host.p1.x) * uy - (r.y - host.p1.y) * ux;
-            const along = (p.x - host.p1.x) * ux + (p.y - host.p1.y) * uy;
-            const from = side(p), slope = side(q) - from;
-            if (Math.abs(from) >= host.depth / 2 || along <= host.depth / 2 || along >= length - host.depth / 2 || Math.abs(side(q)) <= host.depth / 2) continue;
-            const t = (Math.sign(side(q)) * host.depth / 2 - from) / slope, landing = along + t * ((q.x - p.x) * ux + (q.y - p.y) * uy);
-            if (landing < 0 || landing > length) continue; // nearly parallel: they meet beyond the end of the host
-            wall[end] = {x: p.x + t * (q.x - p.x), y: p.y + t * (q.y - p.y)};
+    function stopAtFace(wall, crossed, nameOf) {
+        if (!partsFor(wall, crossed).length) return;
+        for (const host of partsFor(crossed, wall)) {
+            const {u, length} = axesOf(host), seen = p => ({along: (p.x - host.p1.x) * u.x + (p.y - host.p1.y) * u.y, beside: (p.x - host.p1.x) * u.y - (p.y - host.p1.y) * u.x}), edge = host.depth / 2;
+            for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
+                const p = wall[end], q = wall[other], {along, beside} = seen(p), far = seen(q).beside;
+                if (Math.abs(beside) >= edge || along <= edge || along >= length - edge || Math.abs(far) <= edge) continue;
+                const share = (Math.sign(far) * edge - beside) / (far - beside), cut = share * LIB.distance(p, q);
+                if (cut > 2 * host.depth) throw new Error(`The end of ${nameOf(wall)} is inside ${nameOf(crossed)}, and they meet at too sharp an angle to be joined. End it at the face of that wall.`);
+                if (partsFor(wall, crossed)[0] !== wall) throw new Error(`The end of ${nameOf(wall)}, which is demolished in part, would be inside ${nameOf(crossed)}. End the new wall at its face.`);
+                wall[end] = {x: p.x + share * (q.x - p.x), y: p.y + share * (q.y - p.y)};
+                if (LIB.distance(wall.p1, wall.p2) <= 3) throw new Error(`Nothing would be left of ${nameOf(wall)}: it is hardly longer than ${nameOf(crossed)} is thick.`);
+                // Openings and demolished sections are measured from the first end, and they stay where they are.
+                for (const own of [...Object.values(wall.holes || {}), ...Object.values(wall.sectors || {})]) {
+                    if (end === 'p1') own.p1d -= cut;
+                    placeHole(wall, own);
+                }
+            }
         }
     }
 
@@ -1500,6 +1531,15 @@ const agentCommands = (() => {
         kind: 'edit',
         destructive: true,
         keepsElevations: true,
+        // The core knows the rooms before the renovation only on the sheet of the original plan. A device that hangs on their walls needs them.
+        sheet({collection, changes}, bridge) {
+            const isOriginal = ({id, set}) => {
+                const props = collection === 'items' && ITEMS[id]?.props, sheets = keysOf(set.plan);
+                if (!props || global_tools[props.name]?.anchor !== 'wall' || !('a' in sheets ? sheets.a : props.plan?.a)) return false;
+                return !props.plan?.a || isPoint(set.pc) && LIB.distance(set.pc, props.pc) > 0.01;
+            };
+            return changes.some(isOriginal) ? sheetName('a') : bridge.activeSheet();
+        },
         description: 'Change fields of existing objects with a JSON merge patch: given fields replace. Read the records with get_objects first. Size, place, height, sheets, options and the devices of a frame can be changed; rooms, joints of cables and the type of an object cannot. Openings are in walls: {"holes": {"<id>": {"width": 90, "p1d": 120}}}. Move an item by its "pc"; one that hangs on a wall snaps to the wall nearest to that point, at most 60 cm away, and slides along its own wall when the point is as far from it as now. Mounting height: {"over_floor": {"value": 90}}, in centimetres from the finished floor; "height" of an item is its depth on the plan.',
         input: {
             collection,
@@ -1549,7 +1589,7 @@ const agentCommands = (() => {
                 if (collection === 'walls') {
                     checkPairs(before, now.walls[id]);
                     if (changed.p1 || changed.p2) for (const other of Object.values(now.walls)) {
-                        const was = document.walls[other.id], common = other.id === id ? 0 : overlapOf(now.walls[id], other);
+                        const was = document.walls[other.id], common = other.id === id || other.child ? 0 : overlapOf(now.walls[id], other);
                         if (common && !(was && overlapOf(before, edits.find(edit => edit.id === other.id)?.before || was))) throw new Error(`Wall "${id}" would lie on wall "${other.id}" for ${round(common)} cm, and no device could be put there.`);
                     }
                 }
