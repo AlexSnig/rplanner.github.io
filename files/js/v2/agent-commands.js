@@ -690,10 +690,11 @@ const agentCommands = (() => {
         return {length, u, n: {x: -u.y, y: u.x}};
     }
 
-    // How far behind the end of a face a point is, which is 0 on the face itself. Nothing when it is not at this face.
+    // How far behind the end of a face a point is, which is 0 on the face itself. Nothing when it is not at this face. The core allows half a centimetre
+    // on either axis, so a little more on a slanting face.
     function gapTo(p, face) {
         const {length, u, n} = axesOf(face), from = {x: p.x - face.p1.x, y: p.y - face.p1.y}, along = dot(from, u), gap = Math.max(0, -along, along - length);
-        return Math.abs(dot(from, n)) < 1 && gap <= 0.5 ? gap : undefined;
+        return Math.abs(dot(from, n)) < 1 && gap <= 0.75 ? gap : undefined;
     }
 
     // Where on a wall a device hangs: on one of its two sides, on a free end, or nowhere. "pieces" are what stands of the wall as the core has drawn it:
@@ -723,14 +724,24 @@ const agentCommands = (() => {
         return gaps.length ? Math.min(...gaps) : undefined;
     }
 
-    // The walls that a device hangs on. A new partition can stand in the place of a demolished wall. Then a device of the original plan belongs to the
+    // The faces of a wall of the original plan, which the core has not drawn when another sheet is open. In a corner they go on to the far face of the other wall.
+    function originalFaces(wall, walls) {
+        const {length, u, n} = axesOf(wall), reach = end => Math.max(0, ...Object.values(walls).filter(other => other.id !== wall.id && other.plan === 'a' && !other.child && ['p1', 'p2'].some(key => LIB.arePointsEqual(other[key], wall[end], 2))).map(other => {
+            const across = Math.abs(dot(axesOf(other).u, n));
+            return across < 0.3 ? 0 : (other.depth + wall.depth * Math.abs(dot(axesOf(other).u, u))) / 2 / across;
+        }));
+        const [from, to] = [-reach('p1'), length + reach('p2')], at = (along, side) => ({x: wall.p1.x + along * u.x + side * wall.depth / 2 * n.x, y: wall.p1.y + along * u.y + side * wall.depth / 2 * n.y});
+        return [1, -1].map(side => ({p1: at(from, side), p2: at(to, side)}));
+    }
+
+    // The walls that a device hangs on, and where. A new partition can stand in the place of a demolished wall. Then a device of the original plan belongs to the
     // old one, and any other to the new one. When it hangs on a column, it does not belong to a wall that only ends beside it.
     function wallsOf(item, walls, drawn) {
         const column = columnGap(item, drawn), isNearer = ({place}) => column === undefined || place.gap <= column + 0.01;
-        const whole = Object.values(walls).filter(({child}) => !child).map(wall => ({wall, place: placeOn(item, wall)})).filter(({place}) => place).filter(isNearer);
-        if (item.plan?.a) return whole.filter(({wall}) => wall.plan === 'a').map(({wall}) => wall.id);
+        const onWhole = (some, facesOf) => some.map(wall => ({wall, place: placeOn(item, wall, [{...wall, faces: facesOf?.(wall)}])})).filter(({place}) => place).filter(isNearer), all = Object.values(walls).filter(({child}) => !child);
+        if (item.plan?.a) return onWhole(all.filter(({plan}) => plan === 'a'), wall => originalFaces(wall, walls));
         const standing = standingFor(item, walls, drawn).filter(isNearer);
-        return (standing.length || column !== undefined || drawn.inRooms.has(item.id) ? standing : whole).map(({wall}) => wall.id);
+        return standing.length || (column !== undefined || drawn.inRooms.has(item.id)) ? standing : onWhole(all);
     }
 
     // The devices that a wall or a column holds on the later sheets, as they are drawn now.
@@ -750,7 +761,11 @@ const agentCommands = (() => {
         return Object.values(items).filter(item => {
             if (global_tools[item.name]?.anchor !== 'wall' || !isPoint(item.projection) || !isPoint(item.pc)) return false;
             const own = item.slope_side ? [] : wallsOf(item, walls, drawn);
-            const isMoved = moved.some(([before, after]) => item.slope_side ? moveOnReveal(item, before, after) : own.includes(before.id) && moveOnFace(item, before, after, placeOn(item, before) || placeOn(item, before, drawn.walls.filter(({id}) => id === before.id)), next));
+            const isMoved = moved.some(([before, after]) => {
+                if (item.slope_side) return moveOnReveal(item, before, after);
+                const place = own.find(({wall}) => wall.id === before.id)?.place;
+                return place && moveOnFace(item, before, after, place, next);
+            });
             if (isMoved) delete item.center3d;
             return isMoved;
         }).map(({id}) => id);
@@ -781,7 +796,9 @@ const agentCommands = (() => {
             : isParallel ? dot({x: item.projection.x - after.p1.x, y: item.projection.y - after.p1.y}, now.u) : along;
         // In a corner the face can be longer than the wall. Then the drawing tells whether it still holds the device.
         const isJoined = end => Object.values(walls).some(other => other.id !== after.id && !other.child && ['p1', 'p2'].some(key => LIB.arePointsEqual(other[key], after[end], 2)));
-        if (place < -0.01 && !isJoined('p1') || place > now.length + 0.01 && !isJoined('p2')) throw new Error(`Wall "${before.id}" would end before "${item.id}" (${toolTitle(item.name)}), which hangs on it. Move or delete the device first.`);
+        // That is the drawing of the later sheets, so nothing of the original plan may get farther behind the end than it was.
+        const isFree = end => !item.plan?.a && isJoined(end);
+        if (-place > Math.max(0, -along) + 0.01 && !isFree('p1') || place - now.length > Math.max(0, along - was.length) + 0.01 && !isFree('p2')) throw new Error(`Wall "${before.id}" would end before "${item.id}" (${toolTitle(item.name)}), which hangs on it. Move or delete the device first.`);
         const beside = side ? side * after.depth / 2 : across, projection = {x: after.p1.x + place * now.u.x + beside * now.n.x, y: after.p1.y + place * now.u.y + beside * now.n.y};
         const away = {x: item.pc.x - item.projection.x, y: item.pc.y - item.projection.y};
         Object.assign(item, {
@@ -1356,7 +1373,7 @@ const agentCommands = (() => {
                 document.walls[id] = {id, plan, ...kind, depth, height, p1, p2, holes: {}};
                 return id;
             });
-            const nameOf = ({id}) => ids.includes(id) ? `new wall ${ids.indexOf(id) + 1}` : `wall "${id}"`, checkMarks = watchWalls(bridge), coveredNow = watchDevices();
+            const nameOf = ({id}) => ids.includes(id) ? `new wall ${ids.indexOf(id) + 1}` : `wall "${id}"`, checkMarks = watchWalls(bridge), coveredNow = watchDevices(), held = heldLater(bridge);
             // The core works out itself what is left of a wall that is demolished in part.
             const pairs = ids.flatMap((id, i) => Object.values(document.walls).filter(other => !other.child && !ids.slice(0, i + 1).includes(other.id)).map(other => [document.walls[id], other]));
             const checkPlaces = () => {
@@ -1383,7 +1400,7 @@ const agentCommands = (() => {
             const lost = Object.values(document.walls).find(({id, child}) => !child && !WALLS[id]);
             if (lost) throw new Error(`The editor rejected these walls: it would delete ${nameOf(lost)}.`);
             checkMarks();
-            const covered = coveredNow();
+            const still = heldLater(bridge), covered = [...new Set([...coveredNow(), ...held.filter(id => ITEMS[id] && !still.includes(id))])];
             if (covered.length) notices.push(`A new wall covers these devices or a part of them: ${covered.join(', ')}. Move them with update_objects.`);
             return {ids};
         }
@@ -1741,7 +1758,9 @@ const agentCommands = (() => {
             }
             if (edits.every(({changed, value, before}) => !Object.keys(changed).length && same(value, before))) return;
             const raised = collection === 'items' ? edits.filter(({changed}) => changed.over_floor).map(({id}) => id) : [], excess = excessOf(raised), hung = depthsOf(raised);
-            const isBuilding = ['walls', 'pillars', 'rigels'].includes(collection), checkMarks = collection === 'walls' && watchWalls(bridge), coveredNow = isBuilding && watchDevices(), held = collection === 'walls' ? heldLater(bridge) : [];
+            const isBuilding = ['walls', 'pillars', 'rigels'].includes(collection), checkMarks = collection === 'walls' && watchWalls(bridge), coveredNow = isBuilding && watchDevices();
+            if (collection === 'pillars') bridge.drawWithRooms();
+            const held = ['walls', 'pillars'].includes(collection) ? heldLater(bridge) : [];
             if (collection === 'walls') rebuildWalls(document, edits, bridge);
             else bridge.restore(document);
             if (isBuilding && collection !== 'walls') bridge.drawWithRooms();
@@ -1851,20 +1870,24 @@ const agentCommands = (() => {
         run({collection, ids}, bridge, notices) {
             const before = bridge.copy().walls, filled = collection === 'openings' ? Object.values(before).filter(({holes}) => ids.some(id => holes?.[id]?.demount)) : [];
             // A deleted wall can have hidden that the core reads the marks of its neighbour in another way.
-            const checkMarks = (filled.length || collection === 'walls') && watchWalls(bridge), drawn = drawnNow(bridge), held = collection === 'walls' ? heldLater(bridge) : [];
+            const checkMarks = (filled.length || collection === 'walls') && watchWalls(bridge), isColumn = collection === 'pillars';
+            if (isColumn) bridge.drawWithRooms();
+            const drawn = drawnNow(bridge), held = isColumn || collection === 'walls' ? heldLater(bridge) : [];
             withoutPointer(() => ids.forEach(id => {
                 // The core deletes the devices of a wall by its ID in them, and that is the first wall in this place, also when it is demolished.
                 if (collection === 'walls') for (const {props} of Object.values(ITEMS)) if (global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)) {
-                    const own = wallsOf(props, before, drawn), isElsewhere = props.plan?.a ? before[props.id_wall]?.plan !== 'a' : drawn.inRooms.has(props.id);
+                    const own = wallsOf(props, before, drawn).map(({wall}) => wall.id), isElsewhere = props.plan?.a ? before[props.id_wall]?.plan !== 'a' : drawn.inRooms.has(props.id);
                     // What a column holds stays, whatever happens to the walls beside it.
                     if (columnGap(props, drawn) !== undefined) props.id_wall = undefined;
                     else if (own.length || isElsewhere) props.id_wall = own.find(wall => !ids.includes(wall)) || own[0];
                 }
+                // The same with a column: the core counts what hangs on a wall just beside it as well.
+                if (isColumn) for (const {props} of Object.values(ITEMS)) if (props?.id_pillar === id && isPoint(props.projection) && !props.slope_side && wallsOf(props, before, drawn).length) props.id_pillar = undefined;
                 remove(collection, id);
             }));
-            if (!checkMarks) return;
+            if (!checkMarks && !isColumn) return;
             for (const {id} of filled) checkOverlaps(before, bridge.copy().walls, id);
-            checkMarks();
+            if (checkMarks) checkMarks(); else bridge.drawWithRooms();
             const still = heldLater(bridge), loose = held.filter(id => ITEMS[id] && !still.includes(id));
             if (loose.length) notices.push(`These devices stay, but on the later sheets no wall holds them any more: ${loose.join(', ')}. Move, demolish or delete them.`);
         }

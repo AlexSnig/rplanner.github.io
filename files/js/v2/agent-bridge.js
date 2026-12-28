@@ -86,6 +86,8 @@ const agentBridge = (() => {
         const each = (records, change) => Object.fromEntries(Object.entries(records || {}).map(([id, record]) => [id, change(record)]));
         drawing.items = each(drawing.items, item => item && {...item, ...(item.plan?.a && {id_room: undefined}),
             ...(Array.isArray(item.socket_group) && {socket_group: item.socket_group.map(({center, distance, ...post}) => post)})});
+        // A column keeps the ID of a room that is gone until the next reading.
+        drawing.pillars = each(drawing.pillars, pillar => pillar && {...pillar, id_room: undefined});
         drawing.cables_socket = each(drawing.cables_socket, cable => cable?.vertexes
             ? {...cable, vertexes: cable.vertexes.map(({point, ...vertex}) => vertex.type === 'node' ? {...vertex, point} : vertex)} : cable);
         return drawing;

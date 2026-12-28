@@ -151,8 +151,21 @@ test('a device on the free end of a partition or on a column does not belong to 
   await change(near, { pc: at(580, 433) }, 'items');
   assert.deepEqual(await spot(), [580, 440]);
   assert.deepEqual((await erase(...corner)).deleted, { walls: corner });
-  await call('delete_objects', { collection: 'items', ids: [near] });
+  await back();
+  // And the other way round: what is on the wall stays when the column goes, and what is on the column goes with it.
+  await change(near, { pc: at(579.7, 433) }, 'items');
+  assert.deepEqual((await call('delete_objects', { collection: 'pillars', ids: [longer] })).deleted, { pillars: [longer] });
+  await back();
+  await change(near, { pc: at(580.4, 433) }, 'items');
+  assert.deepEqual((await call('delete_objects', { collection: 'pillars', ids: [longer] })).deleted.items, [near]);
+  await back();
+  // A column does not leave its device behind, also in an open room.
+  await change(near, { pc: at(600, 433) }, 'items');
+  await erase(walls[1]);
+  await refused(() => change(longer, { pc: at(700, 460) }, 'pillars'), new RegExp(`"${near}" .*would not be on a wall of a room any more`));
+  await back();
   await call('delete_objects', { collection: 'pillars', ids: [longer] });
+  await erase(...corner);
 });
 
 test('a device in the corner of two partitions belongs to the one whose face goes on there', async () => {
@@ -185,6 +198,17 @@ test('a device in the corner of two partitions belongs to the one whose face goe
   await tooFar(); // in an open room as well
   await back();
   await erase(flat, thick, old);
+  // On the original plan the drawing of the later sheets says nothing about it.
+  const first = await add('existing', [[300, 450], [550, 450], 20], [[550, 450], [550, 650], 60]);
+  const { ids: [gone] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(570, 433) }] });
+  assert.deepEqual(await place(gone), [570, 440]);
+  await call('demolish', { items: [gone] });
+  await call('show_sheet', { sheet: 'sockets' });
+  const shift = x => call('update_objects', { collection: 'walls', changes: [{ id: first[0], set: { p2: at(x, 450) } }, { id: first[1], set: { p1: at(x, 450), p2: at(x, 650) } }] });
+  await refused(() => shift(530), new RegExp(`would end before "${gone}"`));
+  await call('update_objects', { collection: 'walls', changes: [{ id: first[0], set: { p1: at(300, 480), p2: at(550, 480) } }, { id: first[1], set: { p1: at(550, 480) } }] });
+  assert.deepEqual(await place(gone), [570, 470]);
+  assert.deepEqual((await erase(...first)).deleted.items, [gone]);
 });
 
 test('a device on an end that a demolished section has left goes along with the wall', async () => {
