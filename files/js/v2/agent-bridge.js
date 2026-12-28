@@ -234,6 +234,16 @@ const agentBridge = (() => {
         }
     }
 
+    // Clicks a button of the core that opens a sheet or reads a step of the history, and waits until that is done. The core draws a sheet on a timer
+    // of 50 ms. The signs that it is busy can go before that: a timer of 5 s from an earlier click clears one of them, and the end of a save the other.
+    // Then a command would work on a sheet that is not drawn yet, and the core would add a step of its own. Timers keep their order, so a longer one
+    // that starts after the click ends after the drawing.
+    async function press(button) {
+        button.click();
+        await pause(60);
+        await settled();
+    }
+
     function activeSheet() {
         return rename_plan(plan) || plan;
     }
@@ -264,8 +274,7 @@ const agentBridge = (() => {
         isUsersSave = false;
         isOpening = true;
         try {
-            tab.click();
-            await settled();
+            await press(tab);
         } finally {
             isOpening = false;
         }
@@ -487,5 +496,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, standing: () => standing, showSheet, activeSheet, settled};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, isAgentStep, restore, drawWithRooms, standing: () => standing, showSheet, activeSheet, press};
 })();

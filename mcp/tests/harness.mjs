@@ -19,7 +19,11 @@ export const at = (x, y) => ({ x, y });
 export const connected = page => page.waitForFunction(() =>
   window.project_loaded && document.getElementById('agent_access').getAttribute('aria-pressed') === 'true');
 export const saved = page => page.waitForFunction(() =>
-  document.getElementById('local_project').textContent === 'Сохранено локально');
+  document.getElementById('local_project').textContent === 'Сохранено локально').catch(async error => {
+  // Tells what the editor waits for, or why it does not save any more.
+  const state = await page.evaluate(() => [document.getElementById('local_project').textContent, window.drawing, window.undo_redo_process, document.getElementById('save_v2_plan').className]);
+  throw new Error(`${error.message} The editor shows ${JSON.stringify(state)}.`);
+});
 
 export async function startEditor() {
   const pageErrors = [];

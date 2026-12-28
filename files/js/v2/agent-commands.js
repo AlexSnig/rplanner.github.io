@@ -1261,8 +1261,7 @@ const agentCommands = (() => {
             while (copy_counter !== target) {
                 const button = document.querySelector('.footer_bar_tool.' + direction + '.available');
                 if (!button) throw new Error(`Nothing to ${direction}.`);
-                button.click();
-                await bridge.settled();
+                await bridge.press(button);
             }
             return {direction, sheet: bridge.activeSheet()};
         }

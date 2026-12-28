@@ -43,6 +43,31 @@ test('a change of the user on another sheet is not taken for opening the sheet',
   assert.equal(await reserve(), 0);
 });
 
+test('a sheet is open and a step is read only when the core has done it', async () => {
+  // Timers of earlier clicks and the end of a save clear the signs that the core is busy. Here that comes long before the drawing: all timers of 50 to
+  // 100 ms are ten times slower, so it does not depend on the speed of the computer.
+  await page.evaluate(() => {
+    const native = window.usualTimeout = window.setTimeout;
+    window.setTimeout = (work, ms, ...more) => native(work, ms >= 50 && ms < 100 ? ms * 10 : ms, ...more);
+    document.addEventListener('click', window.tooEarly = () => {
+      for (let ms = 5; ms < 450; ms += 20) native(() => { undo_redo_process = false; $('#planner_container').removeClass('plan_change'); $('#fog').hide(); }, ms);
+    }, true);
+  });
+  try {
+    const was = await steps(), { revision, sheet } = await call('get_overview'), other = sheet === 'sockets' ? 'create_walls' : 'sockets';
+    for (const name of ['init', other, 'floor', sheet]) assert.equal((await call('show_sheet', { sheet: name })).sheet, name);
+    assert.deepEqual(await steps(), was);
+    await refused(() => call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(550, 450) }] }), /No room wall within 60 cm/);
+    await call('set_cable_reserve', { percent: 25 });
+    await call('show_sheet', { sheet: other });
+    // The step before was made on another sheet, and the core opens that one.
+    assert.equal((await undo()).sheet, await page.evaluate(() => agentBridge.activeSheet()));
+    assert.equal((await call('get_overview')).revision, revision);
+  } finally {
+    await page.evaluate(() => { document.removeEventListener('click', tooEarly, true); window.setTimeout = usualTimeout; });
+  }
+});
+
 test('an edit that changes nothing leaves "redo" to the user', async () => {
   const sofa = await place('sofa', 450, 450), signs = value => `Object.values(ROOMS2)[0].pr_signs = ${JSON.stringify(value)}`;
   // As the menu leaves it when the user has hidden two elevations and shown one of them again.

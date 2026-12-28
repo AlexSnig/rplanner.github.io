@@ -291,6 +291,7 @@ test('devices on the reveal go with their window', async () => {
   }
   await refused(() => change({ 0: { depth: 30 } }), new RegExp(`"${id}" .*is on the reveal of opening "${window}"`));
   await refused(() => call('update_objects', { collection: 'items', changes: [{ id, set: { socket_group: [...posts, { name: 'socket', layer: 2 }] } }] }), /is on the reveal of an opening, and nobody can tell here whether it would fit/);
+  await refused(() => call('update_objects', { collection: 'items', changes: [{ id, set: { pc: at(600, 212) } }] }), /is on the reveal of an opening/);
   // Without its window the socket would be on no wall and at another height.
   const { deleted } = await erase('openings', window);
   assert.deepEqual(deleted.items, [id]);
