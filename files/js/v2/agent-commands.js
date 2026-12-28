@@ -602,22 +602,32 @@ const agentCommands = (() => {
         }));
     }
 
-    // Whether a device at this place would go through a wall: its outline, 1 cm in front of its own wall and half a centimetre smaller, crosses a face.
+    // Whether a device at this place would go through a wall: a face of a room passes through its outline, which is taken from 1 cm in front of its own
+    // wall and half a centimetre smaller.
     function isBlocked(place, rooms, {away, half, deep}) {
-        const along = into(place.angle + 90), side = Math.max(half - 0.5, 0), depths = [1, Math.max(away + deep / 2 - 0.5, 1)];
-        const corner = (depth, shift) => ({x: place.at(depth).x + shift * along.x, y: place.at(depth).y + shift * along.y});
-        const outline = [corner(depths[0], -side), corner(depths[0], side), corner(depths[1], side), corner(depths[1], -side)];
-        return Object.values(rooms).some(({edges}) => (edges || []).some(({p1, p2}) => LIB.isPointOverPolygon(p1, outline, 0) || outline.some((a, i) => isCrossing(a, outline[(i + 1) % 4], p1, p2))));
+        const out = into(place.angle), along = into(place.angle + 90), start = place.at(0), side = Math.max(half - 0.5, 0.01), limits = [[1, Math.max(away + deep / 2 - 0.5, 1.01)], [-side, side]];
+        const seen = p => [out, along].map(axis => dot({x: p.x - start.x, y: p.y - start.y}, axis));
+        return Object.values(rooms).some(({edges}) => (edges || []).some(({p1, p2}) => {
+            const a = seen(p1), b = seen(p2);
+            let from = 0, to = 1; // the part of the face that is inside
+            for (const [i, [low, high]] of limits.entries()) {
+                const step = b[i] - a[i];
+                if (Math.abs(step) < 1e-9) {
+                    if (a[i] <= low || a[i] >= high) return false;
+                    continue;
+                }
+                const ends = [(low - a[i]) / step, (high - a[i]) / step];
+                from = Math.max(from, Math.min(...ends));
+                to = Math.min(to, Math.max(...ends));
+            }
+            return to - from > 1e-9;
+        }));
     }
-    const isCrossing = (a, b, c, d) => {
-        const side = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-        return side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0;
-    };
 
     // Wall-mounted symbols touch the nearest room edge and turn to face the room. For a device that is on a wall already, "own" is its angle and its
-    // distance from the face. Its centre can be inside the wall, so a device that only slides along stays on its side, and in the middle of a partition too.
+    // distance from the face, now ("was") and after the change ("away"). Its centre can be inside the wall, so a device that only slides along stays on its side, and in the middle of a partition too.
     function snapToWall(p, rooms, own) {
-        const found = facesFrom(p, rooms).map(face => ({...face, far: own ? LIB.distance(p, face.at(own.away)) : 0}));
+        const found = facesFrom(p, rooms).map(face => ({...face, far: own ? Math.min(...[own.was, own.away].map(away => LIB.distance(p, face.at(away)))) : 0}));
         const isOwn = ({angle}) => own && turn(angle, own.angle) < 1, near = found.filter(({distance}) => distance <= 60).sort((a, b) => a.distance - b.distance);
         if (!near.length) throw new Error(`No room wall within 60 cm of (${p.x}, ${p.y}). This object has to be placed at a wall of a closed room.`);
         const alike = near.filter(({distance}) => distance - near[0].distance < 0.01), slide = near.find(place => isOwn(place) && place.far < 0.5), best = slide || alike.find(isOwn);
@@ -633,27 +643,37 @@ const agentCommands = (() => {
     // The core looks for the wall of a device of the original plan among the rooms before the renovation.
     const roomsOf = ({plan}) => plan?.a && Object.keys(ROOMS1).length ? ROOMS1 : ROOMS2;
 
+    // How wide and deep a device is drawn. The core stores another size for a frame when it has two rows or only the upper one.
+    function sizeOf({name, width, height, socket_group: posts}, item) {
+        if (name !== 'socket_group') return {width: width * (item.width_k || 1), depth: height * (item.height_k || 1)};
+        const image = socketsGroup.get_image(posts), {w, h} = image.bbox(svg);
+        image.remove();
+        return {width: w, depth: h};
+    }
+
     // The core moves an item to any place it is told. One that hangs on a wall has to stay on a wall, at its distance
     // from it, or it would vanish from the elevations. A deeper one grows into the room. "before" is its record before the change.
     function keepAtWall(item, before) {
         if (turn(item.angle, before.angle) > 0.01) throw new Error(`"${item.id}" is on a wall and turns with it, so "angle" cannot be changed. Move it by its "pc".`);
-        // The rows of a frame stand one above the other, each in the middle.
-        const widthOf = ({width, socket_group: posts}) => posts?.length ? 7 * (Math.max(...[1, 2].map(row => posts.filter(({layer}) => (layer || 1) === row).length)) + 1) : width;
-        const scale = ITEMS[item.id].height_k || 1, deeper = (item.height - before.height) * scale / 2, was = into(before.angle), from = before.projection;
-        if (item.pc.x === before.pc.x && item.pc.y === before.pc.y) {
-            if (deeper) item.pc = {x: item.pc.x + deeper * was.x, y: item.pc.y + deeper * was.y};
-            if (!from || before.slope_side || !(deeper > 0 || widthOf(item) > widthOf(before))) return;
+        const [now, old] = [item, before].map(one => sizeOf(one, ITEMS[item.id])), deeper = (now.depth - old.depth) / 2, was = into(before.angle), from = before.projection, rooms = roomsOf(item);
+        const isMoved = item.pc.x !== before.pc.x || item.pc.y !== before.pc.y, isBigger = deeper > 0.01 || now.width - old.width > 0.01;
+        if (before.slope_side && (isMoved || isBigger)) throw new Error(`"${item.id}" is on the reveal of an opening, and nobody can tell here whether it would fit. The user can change it in the editor.`);
+        const far = from && dot({x: before.pc.x - from.x, y: before.pc.y - from.y}, was);
+        if (!isMoved) {
+            if (Math.abs(deeper) > 0.01) item.pc = {x: item.pc.x + deeper * was.x, y: item.pc.y + deeper * was.y};
+            if (!from || before.slope_side) return;
+            if (rooms !== roomsOf(before) && !facesFrom(before.pc, rooms).some(({projection, angle}) => turn(angle, before.angle) < 1 && LIB.distance(projection, from) < 1)) {
+                throw new Error(`"${item.id}" hangs on a wall that is not there on the other sheets. Pass the "pc" of its new place as well.`);
+            }
             // It gets bigger where it is. One that the user has put into a corner may stay there.
-            const place = {angle: before.angle, at: away => ({x: from.x + away * was.x, y: from.y + away * was.y})}, sizeOf = (one, far) => ({away: far, half: widthOf(one) / 2, deep: one.height * scale});
-            const far = dot({x: before.pc.x - from.x, y: before.pc.y - from.y}, was), rooms = roomsOf(before);
-            if (isBlocked(place, rooms, sizeOf(item, far + deeper)) && !isBlocked(place, rooms, sizeOf(before, far))) {
-                throw new Error(`"${item.id}" would be ${round(widthOf(item))} cm wide and go through another wall: it does not fit into this corner. Pass a "pc" farther from the corner as well.`);
+            const place = {angle: before.angle, at: away => ({x: from.x + away * was.x, y: from.y + away * was.y})};
+            if (isBigger && isBlocked(place, rooms, {away: far + deeper, half: now.width / 2, deep: now.depth}) && !isBlocked(place, rooms, {away: far, half: old.width / 2, deep: old.depth})) {
+                throw new Error(`"${item.id}" would be ${round(now.width)} cm wide and ${round(now.depth)} cm deep and go through another wall. Pass a "pc" with more room as well.`);
             }
             return;
         }
-        if (before.slope_side) throw new Error(`"${item.id}" is on the reveal of an opening. Delete it and place it again.`);
-        const away = from ? (before.pc.x - from.x) * was.x + (before.pc.y - from.y) * was.y + deeper : item.height * scale / 2 - (global_tools[item.name].offset || 0);
-        const {projection, angle, id_room, at} = snapToWall(item.pc, roomsOf(before), {angle: before.angle, away, half: widthOf(item) / 2, deep: item.height * scale});
+        const away = from ? far + deeper : now.depth / 2 - (global_tools[item.name].offset || 0);
+        const {projection, angle, id_room, at} = snapToWall(item.pc, rooms, {angle: before.angle, away, was: from ? far : away, half: now.width / 2, deep: now.depth});
         Object.assign(item, {projection, angle, id_room, pc: at(away)});
         checkPlace(item.pc, 'pc');
     }
@@ -1233,10 +1253,12 @@ const agentCommands = (() => {
 
     // Where two walls lie on one line, the core finds no face of them, so no device can be put there. A demolished wall may be built again.
     function checkOverlap(wall, other, ids) {
-        const {u, length} = axesOf(other), from = p => ({x: p.x - other.p1.x, y: p.y - other.p1.y}), ends = [wall.p1, wall.p2].map(from);
-        if (other.demount || Object.keys(other.sectors || {}).length || ends.some(p => Math.abs(p.x * u.y - p.y * u.x) >= 1)) return;
-        const along = ends.map(p => dot(p, u)), common = Math.min(Math.max(...along), length) - Math.max(Math.min(...along), 0);
-        if (common <= Math.max(wall.depth, other.depth)) return;
+        const {u, length} = axesOf(other), [a, b] = [wall.p1, wall.p2].map(p => ({x: p.x - other.p1.x, y: p.y - other.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
+        const from = Math.max(Math.min(a.along, b.along), 0), to = Math.min(Math.max(a.along, b.along), length), common = to - from;
+        if (other.demount || Object.keys(other.sectors || {}).length || common <= Math.max(wall.depth, other.depth)) return;
+        // How far apart they are where they are side by side, not at the far ends.
+        const besideAt = along => a.beside + (b.beside - a.beside) * (along - a.along) / (b.along - a.along);
+        if (Math.abs(besideAt(from)) >= 1 || Math.abs(besideAt(to)) >= 1) return;
         throw new Error(ids.includes(other.id) ? `Two of these walls lie on each other for ${round(common)} cm. Pass one wall for this place.`
             : `Wall "${other.id}" is already in this place: they would lie on each other for ${round(common)} cm. Change it with update_objects, or end the new wall where that one begins.`);
     }

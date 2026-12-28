@@ -201,8 +201,10 @@ const agentBridge = (() => {
             places.forEach((place, i) => { if (place) place[0].signs[place[1]] = signs[hidden[i]]; else lost++; });
         }
         for (const {room, faces, signs, record} of rooms) {
-            if (record) room.pr_signs = JSON.parse(record);
-            else if (Object.keys(signs).length) room.pr_signs = faces.map((face, i) => signs[i] || {disable: 0});
+            // Rooms can also merge, and then hidden elevations of another room come to this one.
+            const own = record ? JSON.parse(record) : [], isWhole = record && Object.keys(signs).every(i => isHidden(own[i]));
+            if (isWhole) room.pr_signs = own;
+            else if (Object.keys(signs).length) room.pr_signs = faces.map((face, i) => signs[i] || own[i] || {disable: 0});
             else if (Object.values(room.pr_signs || {}).some(isHidden)) room.pr_signs = [];
         }
         if (plan === 'projections') project.draw({rooms: 1});
