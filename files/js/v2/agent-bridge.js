@@ -175,6 +175,22 @@ const agentBridge = (() => {
         project.draw({rooms: 1});
     }
 
+    // The walls of the original plan with the faces that the core gives them on their own sheet. On the other sheets it works out only what stands after the
+    // renovation. Its own steps run here on copies that are never drawn, so nothing in the open plan changes.
+    function originals() {
+        const kept = {WALLS, PILLARS, plan, plans}, point = ({x, y}) => ({x, y}), records = Object.values(copy().walls).filter(({plan, child}) => plan === 'a' && !child);
+        const walls = records.map(({id, plan, role, depth, p1, p2}) => Object.assign(Object.create(Wall.prototype), {id, plan, role, depth, p1: new Point(point(p1)), p2: new Point(point(p2)), demount: 0, archive: 0, sectors: {}, holes: {}, sts: {}, eds: {}, neighbors: {}}));
+        try {
+            [plan, plans] = ['a', 'ab'];
+            window.WALLS = Object.fromEntries(walls.map(wall => [wall.id, wall]));
+            window.PILLARS = Object.fromEntries(Object.values(kept.PILLARS).map(pillar => [pillar.id, Object.create(pillar, {neighbors: {value: {}}})]));
+            for (const step of ['calc_1', 'link_zones_to_nodes', 'calc_2', 'link_zones_to_edges', 'calc_3']) for (const wall of walls) wall[step]();
+        } finally {
+            [window.WALLS, window.PILLARS, plan, plans] = [kept.WALLS, kept.PILLARS, kept.plan, kept.plans];
+        }
+        return walls.map(({id, l1, l2, r1, r2}, i) => ({id, p1: records[i].p1, p2: records[i].p2, faces: [{p1: point(l1), p2: point(l2)}, {p1: point(r1), p2: point(r2)}], outline: [l1, l2, r2, r1].map(point)}));
+    }
+
     // The elevations that the user has hidden. The core keeps them by their number in the room, and counts them only on their own sheet. When a room
     // gets another corner or another elevation, it shows all of them again. Returns the signs of these rooms and where each elevation is.
     const isHidden = sign => sign?.disabled;
@@ -500,5 +516,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, assertIdle, saveUsersEdit, isAgentStep, restore, drawWithRooms, standing: () => standing, columns: () => columns, showSheet, activeSheet, press};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, assertIdle, saveUsersEdit, isAgentStep, restore, drawWithRooms, standing: () => standing, columns: () => columns, originals, showSheet, activeSheet, press};
 })();

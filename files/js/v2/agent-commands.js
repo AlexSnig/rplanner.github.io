@@ -714,8 +714,8 @@ const agentCommands = (() => {
         return places.sort((a, b) => a.gap - b.gap)[0];
     }
 
-    // What the core has drawn on the later sheets. Take it before an edit: it does not need the rooms to be closed.
-    const drawnNow = bridge => ({walls: bridge.standing(), columns: bridge.columns(), inRooms: new Set(onWalls().filter(({key, isFacing}) => isFacing && key.startsWith('c ')).map(({id}) => id))});
+    // The walls of the original plan and what the core has drawn on the later sheets. Take it before an edit: it does not need the rooms to be closed.
+    const drawnNow = bridge => ({walls: bridge.standing(), columns: bridge.columns(), originals: bridge.originals(), inRooms: new Set(onWalls().filter(({key, isFacing}) => isFacing && key.startsWith('c ')).map(({id}) => id))});
     const standingFor = (item, walls, drawn) => Object.values(walls).filter(({child}) => !child).map(wall => ({wall, place: placeOn(item, wall, drawn.walls.filter(({id}) => id === wall.id))})).filter(({place}) => place);
     // The columns whose outer side a device is on, the nearest one first. Gypsum boxes are not in the original plan, and nothing new covers a column there.
     function columnsOf(item, {columns}, isLater = !item.plan?.a) {
@@ -729,33 +729,14 @@ const agentCommands = (() => {
         }).sort((a, b) => a.gap - b.gap);
     }
 
-    // The faces of a wall of the original plan, which the core has not drawn when another sheet is open. In a corner every face ends where it meets a face of the
-    // other wall: the outer one goes on to the far face, and the inner one stops at the near face.
-    function originalFaces(wall, walls) {
-        const {length, u, n} = axesOf(wall), others = Object.values(walls).filter(other => other.id !== wall.id && other.plan === 'a' && !other.child);
-        const reach = (end, side) => {
-            const back = end === 'p1' ? u : {x: -u.x, y: -u.y};
-            const [next] = others.flatMap(other => ['p1', 'p2'].filter(key => LIB.arePointsEqual(other[key], wall[end], 2)).map(key => {
-                const {u: along} = axesOf(other), away = key === 'p1' ? along : {x: -along.x, y: -along.y}, across = dot(away, n) * side;
-                return {depth: other.depth, turned: dot(away, back), across, angle: (Math.atan2(across, dot(away, back)) + 2 * Math.PI) % (2 * Math.PI)};
-            })).sort((a, b) => a.angle - b.angle); // the first one on this side of the wall
-            if (!next || Math.abs(next.across) < 0.01) return 0;
-            // When one is thicker and they turn by less than 45 degrees, the core lets one of them end square, and the other one reach that end.
-            if (next.depth !== wall.depth && next.turned < -0.71) return Math.max(0, wall.depth / 2 * next.across / next.turned);
-            return -(next.depth + wall.depth * next.turned) / 2 / next.across;
-        };
-        const at = (along, side) => ({x: wall.p1.x + along * u.x + side * wall.depth / 2 * n.x, y: wall.p1.y + along * u.y + side * wall.depth / 2 * n.y});
-        return [1, -1].map(side => ({p1: at(-reach('p1', side), side), p2: at(length + reach('p2', side), side)}));
-    }
-
     // The walls that a device hangs on, and where. A new partition can stand in the place of a demolished wall. Then a device of the original plan belongs to the
     // old one, and any other to the new one. When it hangs on a column, it does not belong to a wall that only ends beside it.
     function wallsOf(item, walls, drawn) {
         const column = columnsOf(item, drawn)[0]?.gap, isNearer = ({place}) => column === undefined || place.gap <= column + 0.01;
-        const onWhole = (some, facesOf) => some.map(wall => ({wall, place: placeOn(item, wall, [{...wall, faces: facesOf?.(wall)}])})).filter(({place}) => place).filter(isNearer), all = Object.values(walls).filter(({child}) => !child);
-        if (item.plan?.a) return onWhole(all.filter(({plan}) => plan === 'a'), wall => originalFaces(wall, walls));
+        const onWhole = some => some.map(({id, ...drawing}) => ({wall: walls[id], place: placeOn(item, walls[id], [drawing])})).filter(({place}) => place).filter(isNearer);
+        if (item.plan?.a) return onWhole(drawn.originals.filter(({id}) => walls[id]));
         const standing = standingFor(item, walls, drawn).filter(isNearer);
-        return standing.length || (column !== undefined || drawn.inRooms.has(item.id)) ? standing : onWhole(all);
+        return standing.length || (column !== undefined || drawn.inRooms.has(item.id)) ? standing : onWhole(Object.values(walls).filter(({child}) => !child));
     }
 
     // The devices that hang on a wall or a column, once in the drawing of the original plan and once in that of the later sheets. It does not need the rooms to be closed.
@@ -763,25 +744,24 @@ const agentCommands = (() => {
         ...props.plan?.a ? [{id: props.id, props, drawing: 'a'}] : [],
         ...!props.demount && (!props.plan?.a || Object.keys(props.plan).some(sheet => sheet !== 'a' && props.plan[sheet])) ? [{id: props.id, props, drawing: 'c'}] : []
     ]);
-    const originalWalls = walls => Object.values(walls).filter(({plan, child}) => plan === 'a' && !child).map(wall => ({...wall, faces: originalFaces(wall, walls)}));
 
     // Those that a wall or a column holds now.
     function heldNow(bridge) {
-        const {walls} = bridge.copy(), drawn = drawnNow(bridge), original = originalWalls(walls);
-        return hangingItems().filter(({props, drawing}) => columnsOf(props, drawn, drawing === 'c').length || (drawing === 'a' ? original.some(wall => placeOn(props, wall, [wall])) : standingFor(props, walls, drawn).length));
+        const {walls} = bridge.copy(), drawn = drawnNow(bridge);
+        return hangingItems().filter(({props, drawing}) => columnsOf(props, drawn, drawing === 'c').length || (drawing === 'a' ? drawn.originals.some(({id, ...wall}) => placeOn(props, walls[id], [wall])) : standingFor(props, walls, drawn).length));
     }
-    // Those that are inside of a wall or a column, all or in part. The core leaves a face as it is when a wall only lies over it, and in a room that is not closed nothing else tells.
+    // How much of the place of each of them is inside of a wall or a column, which is 0 for one that is free. The core leaves a face as it is when a wall only lies
+    // over it, and in a room that is not closed nothing else tells.
     function coveredNow(bridge) {
-        const {walls} = bridge.copy(), columns = bridge.columns(), corners = ({sides}) => sides.map(({p1}) => p1);
-        const bodies = {
-            a: [...originalWalls(walls).map(({faces: [one, two]}) => [one.p1, one.p2, two.p2, two.p1]), ...columns.filter(({role}) => role === 'pillar').map(corners)],
-            c: [...bridge.standing().map(({outline}) => outline), ...columns.map(corners)]
-        };
+        const columns = bridge.columns(), corners = ({sides}) => sides.map(({p1}) => p1), outlines = walls => walls.map(({outline}) => outline);
+        const bodies = {a: [...outlines(bridge.originals()), ...columns.filter(({role}) => role === 'pillar').map(corners)], c: [...outlines(bridge.standing()), ...columns.map(corners)]};
         const edges = Object.fromEntries(Object.entries(bodies).map(([drawing, some]) => [drawing, {all: {edges: some.flatMap(body => body.map((p, i) => ({p1: p, p2: body[(i + 1) % body.length]})))}}]));
-        return hangingItems().flatMap(({id, drawing}) => {
-            const [place, size] = spaceOf(ITEMS[id]), isInside = bodies[drawing].some(body => LIB.isPointOverPolygon(place.at(1.01), body, 0));
-            return [...isInside ? [{id, key: `${drawing} inside ${id}`}] : [], ...isInside || isBlocked(place, edges[drawing], size) ? [{id, key: `${drawing} ${id}`}] : []];
-        });
+        return new Map(hangingItems().map(({id, props, drawing}) => {
+            const [place, size] = spaceOf(ITEMS[id]), across = into(props.angle + 90), side = Math.max(size.half - 0.5, 0.01), near = [-0.01, 0.01]; // a point on an outline is not inside
+            const isInside = ({x, y}) => bodies[drawing].some(body => near.every(dx => near.every(dy => LIB.isPointOverPolygon({x: x + dx, y: y + dy}, body, 0))));
+            const points = [1.1, Math.max(size.away + size.deep / 2 - 0.6, 1.1)].flatMap(away => [-0.9, -0.3, 0.3, 0.9].map(part => ({x: place.at(away).x + part * side * across.x, y: place.at(away).y + part * side * across.y})));
+            return [`${drawing} ${id}`, points.filter(isInside).length + (isBlocked(place, edges[drawing], size) ? 0.5 : 0)];
+        }));
     }
     // The devices that were held and are still there, but that nothing holds any more.
     function looseSince(held, bridge) {
@@ -897,10 +877,11 @@ const agentCommands = (() => {
 
     // Call it before an edit and the result after it, both times just after drawWithRooms: the devices that were free at their wall and are not any more.
     function watchDevices(bridge) {
-        const hanging = onWalls(), held = heldNow(bridge), tight = () => [...inWalls().map(({id, key}) => ({id, key: `room ${key}`})), ...coveredNow(bridge)], cramped = new Set(tight().map(({key}) => key));
+        const hanging = onWalls(), held = heldNow(bridge), covered = coveredNow(bridge), cramped = new Set(inWalls().map(({key}) => key));
         return () => {
             const still = new Map(onWalls().map(({key, isFacing}) => [key, isFacing]));
-            return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...tight().filter(({key}) => !cramped.has(key))].map(({id}) => id))];
+            const buried = [...coveredNow(bridge)].filter(([key, much]) => much > (covered.get(key) || 0)).map(([key]) => ({id: key.slice(2)}));
+            return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls().filter(({key}) => !cramped.has(key)), ...buried].map(({id}) => id))];
         };
     }
 
@@ -1915,20 +1896,20 @@ const agentCommands = (() => {
             const checkMarks = (filled.length || collection === 'walls') && watchWalls(bridge), isColumn = collection === 'pillars';
             if (isColumn) bridge.drawWithRooms();
             const drawn = drawnNow(bridge), held = isColumn || collection === 'walls' ? heldNow(bridge) : [];
+            // The core deletes the devices of a wall or a column by its ID in them, and that is the first one within half a centimetre, also a demolished one. A device
+            // belongs to the nearest one, and among equal ones to one that stays. What a column holds stays whatever happens to the walls beside it, and the other way round.
+            const owners = isColumn || collection === 'walls' ? Object.values(ITEMS).map(({props}) => props).filter(props => global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)).flatMap(props => {
+                const ownerOf = some => {
+                    const least = Math.min(...some.map(({gap}) => gap)), near = some.filter(({gap}) => gap <= least + 0.01).map(({id}) => id);
+                    return near.find(id => !ids.includes(id)) || near[0];
+                };
+                const columns = columnsOf(props, drawn), walls = wallsOf(props, before, drawn).map(({wall, place}) => ({id: wall.id, gap: place.gap}));
+                if (isColumn) return [[props, 'id_pillar', walls.length ? undefined : ownerOf(columns) || props.id_pillar]];
+                const isElsewhere = props.plan?.a ? before[props.id_wall]?.plan !== 'a' : drawn.inRooms.has(props.id);
+                return columns.length || walls.length || isElsewhere ? [[props, 'id_wall', columns.length ? undefined : ownerOf(walls)]] : [];
+            }) : [];
             withoutPointer(() => ids.forEach(id => {
-                // The core deletes the devices of a wall by its ID in them, and that is the first wall in this place, also when it is demolished.
-                if (collection === 'walls') for (const {props} of Object.values(ITEMS)) if (global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)) {
-                    const own = wallsOf(props, before, drawn).map(({wall}) => wall.id), isElsewhere = props.plan?.a ? before[props.id_wall]?.plan !== 'a' : drawn.inRooms.has(props.id);
-                    // What a column holds stays, whatever happens to the walls beside it.
-                    if (columnsOf(props, drawn).length) props.id_wall = undefined;
-                    else if (own.length || isElsewhere) props.id_wall = own.find(wall => !ids.includes(wall)) || own[0];
-                }
-                // The same with a column: the core counts what hangs on a wall or on another column just beside it as well.
-                if (isColumn) for (const {props} of Object.values(ITEMS)) if (props?.id_pillar === id && isPoint(props.projection) && !props.slope_side) {
-                    const all = columnsOf(props, drawn), nearest = all.filter(({gap}) => gap <= all[0].gap + 0.01).map(({id}) => id);
-                    if (wallsOf(props, before, drawn).length) props.id_pillar = undefined;
-                    else if (nearest.length) props.id_pillar = nearest.find(column => !ids.includes(column)) || nearest[0];
-                }
+                for (const [props, key, owner] of owners) props[key] = owner; // again before each one, because the core looks for them anew
                 remove(collection, id);
             }));
             if (!checkMarks && !isColumn) return;

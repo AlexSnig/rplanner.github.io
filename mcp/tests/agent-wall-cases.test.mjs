@@ -228,7 +228,18 @@ test('a socket stays on the box that holds it when the box beside it is deleted'
   assert.deepEqual((await drop(first)).deleted, { pillars: [first], items: [own] });
   await call('history', { direction: 'undo' });
   await call('get_overview');
-  assert.deepEqual((await drop(first, second)).deleted.items.sort(), [socket, between, own].sort());
+  for (const order of [[second, first], [first, second]]) {
+    const { deleted, notices } = await drop(...order);
+    assert.deepEqual([deleted.items.sort(), notices], [[socket, between, own].sort(), undefined]);
+    if (order[0] === first) break;
+    await call('history', { direction: 'undo' });
+    await call('get_overview');
+  }
+  // A board of the original plan does not hang on a box, although the box is as near as its wall.
+  const [old] = await add('existing', [[300, 450], [540, 450], 20]), { ids: [board] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(539.8, 433) }] });
+  const beside = await box(560);
+  assert.deepEqual((await drop(beside)).deleted, { pillars: [beside] });
+  assert.deepEqual((await erase(old)).deleted.items, [board]);
   // A box that moves over its socket holds it no longer, although its other side is there then.
   const only = await box(600), front = await socketAt(600), over = () => refused(() => change(only, { pc: at(600, 420) }, 'pillars'), new RegExp(`"${front}" .*would not be on a wall of a room any more`));
   await over();
@@ -264,6 +275,20 @@ test('a device does not stay in a corner where the face ends before it', async (
   await undo();
   assert.equal((await boxAt(640)).notices, undefined);
   await undo();
+  // Half a centimetre at its side is allowed, like in a closed room.
+  for (const [y, isCovered] of [[476.2, true], [476.8, false]]) {
+    assert.equal(Boolean((await call('add_pillar', { type: 'gypsum_box', point: at(622, y), width: 40, height: 40 })).notices), isCovered);
+    await undo();
+  }
+  // One that covers a half of the socket may stay, but not bury it. It is the same from either side.
+  for (const y of [430, 470]) {
+    const { id: half } = await call('add_pillar', { type: 'gypsum_box', point: at(622, y), width: 40, height: 40 });
+    await refused(() => change(half, { pc: at(622, 450) }, 'pillars'), lost(last));
+    await change(half, { pc: at(622, y < 450 ? 425 : 475) }, 'pillars');
+    await undo();
+    if (y < 450) await undo();
+  }
+  await undo();
   await undo();
   await erase(stub, moving);
   // The same on the original plan, which the editor does not draw on the other sheets.
@@ -272,8 +297,21 @@ test('a device does not stay in a corner where the face ends before it', async (
   await call('show_sheet', { sheet: 'sockets' });
   await erase(walls[1]);
   await refused(() => many([low, { p1: at(300, 480), p2: at(550, 480) }], [side, { p1: at(550, 480), depth: 20 }]), lost(board));
+  // The editor joins ends up to 2 cm apart, and the face ends where the lines of the faces meet.
+  await refused(() => many([side, { p1: at(548, 450), p2: at(548, 650), depth: 40 }]), lost(board));
+  await many([side, { p1: at(552, 450), p2: at(552, 650), depth: 36 }]);
+  await undo();
   await many([low, { p1: at(300, 480), p2: at(550, 480) }], [side, { p1: at(550, 480), depth: 44 }]);
   await undo();
+  await undo();
+  // Another wall of the original plan may not come over the board, but a new partition is not in its way.
+  const [other] = await add('existing', [[750, 400], [750, 300], 20]);
+  await call('show_sheet', { sheet: 'sockets' });
+  await erase(walls[1]);
+  await refused(() => change(other, { p1: at(570, 435), p2: at(570, 300) }), lost(board));
+  await undo();
+  await erase(other);
+  assert.equal((await add('new', [[570, 435], [570, 300], 20])).length, 1);
   await undo();
   await erase(low, side);
   // At a sharp corner the inner face ends early, so this board hangs on the thin wall only.
@@ -282,6 +320,12 @@ test('a device does not stay in a corner where the face ends before it', async (
   await call('demolish', { items: [below] });
   assert.deepEqual((await erase(thin)).deleted.items, [below]);
   await erase(wide, turned);
+  const [upper, , beside] = await add('existing', [[300, 450], [550, 450], 20], [[552, 450], [562, 650], 40], [[571.8, 445], [800, 445], 10]);
+  const { ids: [between] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(570.9, 433) }] });
+  await call('demolish', { items: [between] });
+  assert.equal((await erase(beside)).deleted.items, undefined);
+  assert.deepEqual((await erase(upper)).deleted.items, [between]);
+  await erase(...Object.keys((await page.evaluate(() => agentBridge.copy())).walls).filter(id => !walls.includes(id)));
 });
 
 test('a device on an end that a demolished section has left goes along with the wall', async () => {
