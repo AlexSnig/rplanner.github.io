@@ -56,7 +56,7 @@ test('there is one wall in one place', async () => {
   // Nor does a nearly parallel wall cut off a part of the one that is there.
   const { ids: [whole] } = await add('new', [[300, 560], [580, 560]]);
   await refused(() => add('new', [[290, 560], [350, 560.9]]), new RegExp(`wall "${whole}" would lie on each other`));
-  await refused(() => add('new', [[290, 562], [308, 562.9]]), new RegExp(`The end of wall "${whole}" is inside new wall 1, and they meet at too sharp an angle`));
+  await refused(() => add('new', [[290, 562], [308, 562.9]]), new RegExp(`wall "${whole}" would lie on each other for 8\\.13 cm`));
   await refused(() => add('new', [[290, 560], [570, 566]]), new RegExp(`wall "${whole}" would lie on each other for 2\\d\\d`));
   await refused(() => add('new', [[300, 561], [580, 561]]), new RegExp(`wall "${whole}" would lie on each other for 280 cm`)); // one centimetre aside
   assert.deepEqual((({ p1, p2 }) => [p1.x, p2.x])(await record(whole, 'walls')), [300, 580]);

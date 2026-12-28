@@ -166,7 +166,7 @@ const agentBridge = (() => {
             // Only here the core has the pieces that stay of the walls that are demolished in part.
             const point = ({x, y}) => ({x, y}), linesOf = edges => (edges || []).map(({p1, p2}) => ({p1: point(p1), p2: point(p2)}));
             standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []])}));
-            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({id, edges}) => ({id, faces: linesOf(Object.values(edges || {}).flat())}));
+            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({role, edges}) => ({role, faces: linesOf(Object.values(edges || {}).flat())}));
         } finally {
             [plan, plans] = sheet;
         }
