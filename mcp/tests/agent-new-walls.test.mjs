@@ -107,7 +107,7 @@ test('a new wall leaves the older ones and their openings where they are', async
   await call('demolish', { section: { wall: gone, from: 100, to: 200 } });
   const { ids: [inGap] } = await add([[450, 450], [450, 600]]), { ids: [onRest] } = await add([[350, 450], [350, 600]]);
   assert.deepEqual([await ends(inGap), await ends(onRest)], [[[450, 450], [450, 600]], [[350, 455], [350, 600]]]);
-  await refused(() => add([[300, 350], [300, 550]]), new RegExp(`The end of wall "${gone}", which is demolished in part, would be inside new wall 1`));
+  await refused(() => add([[300, 350], [300, 550]]), new RegExp(`The end of wall "${gone}" would be 5 cm inside new wall 1`));
   await erase('walls', inGap, onRest);
   // A moved wall is compared by what is left of it.
   const { ids: [beside] } = await add([[320, 500], [380, 500]]);

@@ -23,6 +23,8 @@ test('new walls that nearly meet', async () => {
   // Side by side, and nearer than they are thick.
   await refused(() => add('new', [[350, 604], [680, 604]]), new RegExp(`wall "${host}" would lie on each other for 250 cm`));
   await erase(host);
+  // An end that two walls cut is joined to the last one only.
+  await refused(() => add('new', [[300, 500], [600, 600]], [[220, 450], [580, 570], 20], [[100, 500], [370, 500], 40], [[360, 510], [360, 650]]), /Two walls would cut the same end of new wall 1/);
   // What is left between two thick walls can be inside one of them.
   await refused(() => add('new', [[500, 300], [500, 600], 40], [[515, 450], [700, 450], 40], [[500, 450], [524, 450]]), /new wall 2 and new wall 3 would lie on each other for 4 cm/);
 });
@@ -51,6 +53,52 @@ test('a wall that is demolished in part does not lie on its own pieces', async (
   await change(wall, { p2: at(700, 500) });
   assert.equal((await record(wall, 'walls')).p2.x, at(700, 500).x);
   await erase(wall);
+});
+
+test('the original plan does not change for a new partition', async () => {
+  const [stub] = await add('existing', [[550, 205], [550, 450]]), rooms = async () => (await call('get_overview')).rooms.length, ends = async id => (({ p1, p2 }) => [p1, p2].map(p => Math.round(p.y - at(0, 0).y)))(await record(id, 'walls'));
+  await refused(() => add('new', [[205, 450], [895, 450], 40]), new RegExp(`The end of wall "${stub}" would be 20 cm inside new wall 1.*move the partition by 20 cm`));
+  const [across] = await add('new', [[205, 470], [895, 470], 40]);
+  assert.deepEqual([await ends(stub), await rooms()], [[205, 450], 3]);
+  await refused(() => add('existing', [[400, 470], [400, 205]]), new RegExp(`The end of new wall 1 is 20 cm inside wall "${across}", which is not in the original plan`));
+  await erase(across, stub);
+  // A partition in the place of a demolished wall does not take the board of that wall along.
+  const [old] = await add('existing', [[600, 205], [600, 695]]), { ids: [board] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(589, 300) }] });
+  await call('demolish', { walls: [old] });
+  const [instead] = await add('new', [[600, 205], [600, 695]]), places = { p1: at(700, 205), p2: at(700, 695) };
+  for (const sheet of ['init', 'sockets', 'create_walls']) {
+    await call('show_sheet', { sheet });
+    await refused(() => change(instead, places), new RegExp(`"${board}" .*would not be on a wall of a room any more`));
+  }
+  // When the board is demolished too, it is on the original plan only and in the way of nothing.
+  await call('demolish', { items: [board] });
+  await change(instead, places);
+  assert.equal(Math.round((await record(board)).projection.x), at(595, 0).x);
+  const { notices = [] } = await call('add_walls', { stage: 'new', walls: [{ p1: at(300, 300), p2: at(594, 300) }] });
+  assert.deepEqual(notices, []);
+  await call('history', { direction: 'undo' });
+  await call('delete_objects', { collection: 'items', ids: [board] });
+  await erase(instead, old);
+});
+
+test('a wall that hides a gap in its neighbour cannot be deleted alone', async () => {
+  const [marked, corner] = await add('existing', [[300, 450], [600, 450]], [[300, 450], [300, 650], 40]);
+  await call('demolish', { walls: [corner] });
+  const [cover] = await add('new', [[300, 435], [300, 650], 40]);
+  await call('demolish', { section: { wall: marked, from: 20, to: 100 } });
+  await refused(() => erase(cover), new RegExp(`would not show wall "${marked}" as it is marked for demolition: 20 cm`));
+  await erase(cover, marked, corner);
+});
+
+test('a short partition is not buried in a thick wall that comes back', async () => {
+  const [thick] = await add('existing', [[300, 450], [600, 450], 80]);
+  await call('demolish', { section: { wall: thick, from: 100, to: 200 } });
+  for (const [x, y1, y2, length] of [[450, 420, 480, 60], [450.5, 420, 480, 60], [450, 410, 490, 80]]) {
+    const [short] = await add('new', [[450, y1], [x, y2]]);
+    await refused(() => call('demolish', { section: { wall: thick, from: 100, to: 200 }, undo: true }), new RegExp(`for ${length} cm`));
+    await erase(short);
+  }
+  await erase(thick);
 });
 
 test('when two rooms become one, the hidden elevations of both stay hidden', async () => {

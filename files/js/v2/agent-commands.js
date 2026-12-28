@@ -693,7 +693,8 @@ const agentCommands = (() => {
     function moveWithWalls(items, moved) {
         return Object.values(items).filter(item => {
             if (global_tools[item.name]?.anchor !== 'wall' || !isPoint(item.projection) || !isPoint(item.pc)) return false;
-            const isMoved = moved.some(([before, after]) => item.slope_side ? moveOnReveal(item, before, after) : moveOnFace(item, before, after));
+            // A device of the original plan stays where its wall was, also when a new partition stands there now.
+            const isMoved = moved.some(([before, after]) => item.plan?.a && before.plan !== 'a' ? false : item.slope_side ? moveOnReveal(item, before, after) : moveOnFace(item, before, after));
             if (isMoved) delete item.center3d;
             return isMoved;
         }).map(({id}) => id);
@@ -768,7 +769,7 @@ const agentCommands = (() => {
         return Object.values(ITEMS).filter(({props}) => global_tools[props?.name]?.anchor === 'wall' && !props.slope_side && isPoint(props.projection)).flatMap(({props}) => {
             const drawings = [];
             if (props.plan?.a && plan === 'a') drawings.push(['a', ROOMS1]);
-            if (!props.plan?.a || Object.keys(props.plan).some(sheet => sheet !== 'a' && props.plan[sheet])) drawings.push(['c', ROOMS2]);
+            if (!props.demount && (!props.plan?.a || Object.keys(props.plan).some(sheet => sheet !== 'a' && props.plan[sheet]))) drawings.push(['c', ROOMS2]);
             return drawings.filter(([, rooms]) => Object.values(rooms).some(({edges}) => (edges || []).some(edge => touches(props.projection, edge)))).map(([drawing, rooms]) => ({id: props.id, key: `${drawing} ${props.id}`, rooms}));
         });
     }
@@ -1259,9 +1260,10 @@ const agentCommands = (() => {
                 throw new Error(`Nothing was changed: the step to ${direction} was not made by an agent in this tab, so it may be the work of the user. Ask the user, then pass "users_step": true.`);
             }
             while (copy_counter !== target) {
-                const button = document.querySelector('.footer_bar_tool.' + direction + '.available');
+                const button = document.querySelector('.footer_bar_tool.' + direction + '.available'), next = copy_counter + delta, step = storage[next];
                 if (!button) throw new Error(`Nothing to ${direction}.`);
                 await bridge.press(button);
+                if (copy_counter !== next || storage[next] !== step) throw new Error('The user has changed the drawing meanwhile, so the rest was left as it is. Read the project again.');
             }
             return {direction, sheet: bridge.activeSheet()};
         }
@@ -1347,9 +1349,11 @@ const agentCommands = (() => {
         // Measured from either wall, or the answer could depend on which of them comes first.
         const common = (one, base) => {
             const {u, length} = axesOf(base), [a, b] = [one.p1, one.p2].map(p => ({x: p.x - base.p1.x, y: p.y - base.p1.y})).map(p => ({along: dot(p, u), beside: p.x * u.y - p.y * u.x}));
+            // A whole wall can be inside in any direction. What is left of a demolished one at a corner may be inside of the other wall there.
+            const isInside = [wall, other].includes(one) && [a, b].every(({along, beside}) => along > -0.01 && along < length + 0.01 && Math.abs(beside) < base.depth / 2 + 0.01) && Math.abs(a.beside + b.beside) < base.depth - 0.02;
+            if (isInside) return LIB.distance(one.p1, one.p2);
             const side = [Math.max(Math.min(a.along, b.along), 0), Math.min(Math.max(a.along, b.along), length)], slope = (b.beside - a.beside) / (b.along - a.along);
             if (!(side[1] - side[0] > 1e-6)) return 0;
-            if ([a, b].every(({along, beside}) => along > -0.01 && along < length + 0.01 && Math.abs(beside) < base.depth / 2 - 0.01)) return side[1] - side[0]; // all of it is inside
             // The stretch where the middle of the thinner wall is inside the thicker one. Walls that cross or meet at an angle share a little, and so do the ends of two in one line.
             const near = Math.abs(slope) < 1e-9 ? (Math.abs(a.beside) < depth / 2 ? side : [0, 0]) : [-1, 1].map(sign => a.along + (sign * depth / 2 - a.beside) / slope).sort((a, b) => a - b);
             const shared = Math.min(side[1], near[1]) - Math.max(side[0], near[0]), isWhole = shared > side[1] - side[0] - 1e-6;
@@ -1380,14 +1384,18 @@ const agentCommands = (() => {
             for (const [end, other] of [['p1', 'p2'], ['p2', 'p1']]) {
                 const p = wall[end], q = wall[other], {along, beside} = seen(p), far = seen(q).beside;
                 if (Math.abs(beside) >= edge || along <= edge || along >= length - edge || Math.abs(far) <= edge) continue;
-                const parts = partsFor(wall, crossed);
-                if (!parts.some(part => LIB.distance(part[end], p) < 0.01)) continue; // this end is demolished
+                if (!partsFor(wall, crossed).some(part => LIB.distance(part[end], p) < 0.01)) continue; // this end is demolished
+                // The original plan does not change for a partition that comes later, and with an end inside of it the core does not divide the room.
+                if (wall.plan === 'a' && crossed.plan !== 'a') {
+                    const inside = round(Math.abs(Math.sign(far) * edge - beside));
+                    throw new Error(isOlder ? `The end of ${nameOf(wall)} would be ${inside} cm inside ${nameOf(crossed)}. A wall of the original plan does not get shorter for a new partition: move the partition by ${inside} cm or make it thinner, so that its face is at this end.`
+                        : `The end of ${nameOf(wall)} is ${inside} cm inside ${nameOf(crossed)}, which is not in the original plan. End it at the face of that partition.`);
+                }
                 const share = (Math.sign(far) * edge - beside) / (far - beside), cut = share * LIB.distance(p, q), landing = along + share * (seen(q).along - along);
                 if (cut > 2 * host.depth || landing < 0 || landing > length) throw new Error(`The end of ${nameOf(wall)} is inside ${nameOf(crossed)}, and they meet at too sharp an angle or too near its end to be joined. End it at the face of that wall.`);
-                if (parts[0] !== wall) throw new Error(`The end of ${nameOf(wall)}, which is demolished in part, would be inside ${nameOf(crossed)}. End the new wall at its face.`);
                 wall[end] = {x: p.x + share * (q.x - p.x), y: p.y + share * (q.y - p.y)};
                 const joint = `${wall.id} ${end}`;
-                if (isOlder && joints.has(joint)) throw new Error(`Two of the new walls would cut the same end of ${nameOf(wall)}. Add them one after another.`);
+                if (joints.has(joint)) throw new Error(isOlder ? `Two of the new walls would cut the same end of ${nameOf(wall)}. Add them one after another.` : `Two walls would cut the same end of ${nameOf(wall)}, and it could be joined to one of them only. End it at the face of that one.`);
                 joints.set(joint, {wall, end, crossed});
                 if (LIB.distance(wall.p1, wall.p2) <= 3) throw new Error(`Nothing would be left of ${nameOf(wall)}: it is hardly longer than ${nameOf(crossed)} is thick.`);
                 // Openings and demolished sections are measured from the first end, and they stay where they are.
@@ -1770,9 +1778,10 @@ const agentCommands = (() => {
         required: ['collection', 'ids'],
         run({collection, ids}, bridge) {
             const before = bridge.copy().walls, filled = collection === 'openings' ? Object.values(before).filter(({holes}) => ids.some(id => holes?.[id]?.demount)) : [];
-            const checkMarks = filled.length && watchWalls(bridge);
+            // A deleted wall can have hidden that the core reads the marks of its neighbour in another way.
+            const checkMarks = (filled.length || collection === 'walls') && watchWalls(bridge);
             withoutPointer(() => ids.forEach(id => remove(collection, id)));
-            if (!filled.length) return;
+            if (!checkMarks) return;
             for (const {id} of filled) checkOverlaps(before, bridge.copy().walls, id);
             checkMarks();
         }

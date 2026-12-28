@@ -68,6 +68,22 @@ test('a sheet is open and a step is read only when the core has done it', async 
   }
 });
 
+test('what the user does while a step is undone is not undone as well', async () => {
+  for (const percent of [20, 25]) await call('set_cable_reserve', { percent });
+  const was = await steps(), meanwhile = change => page.evaluate(change => document.querySelector('.footer_bar_tool.undo').addEventListener('click', () => setTimeout(() => { eval(change); project.localSave(); }, 40), { once: true }), change);
+  await meanwhile('wiringLayers.reserve = 35');
+  await assert.rejects(undo(), /The user has changed the drawing meanwhile/);
+  assert.deepEqual([await reserve(), await steps()], [35, was]);
+  await call('get_overview');
+  await refused(() => undo(), /was not made by an agent/);
+  // Here the user goes one more step back and changes something there, so the number of the step is the expected one.
+  await meanwhile('copy_counter--; wiringLayers.reserve = 45');
+  await assert.rejects(undo({ users_step: true }), /The user has changed the drawing meanwhile/);
+  assert.equal(await reserve(), 45);
+  await call('get_overview');
+  await undo({ users_step: true });
+});
+
 test('an edit that changes nothing leaves "redo" to the user', async () => {
   const sofa = await place('sofa', 450, 450), signs = value => `Object.values(ROOMS2)[0].pr_signs = ${JSON.stringify(value)}`;
   // As the menu leaves it when the user has hidden two elevations and shown one of them again.
