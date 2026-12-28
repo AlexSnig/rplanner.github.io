@@ -157,14 +157,16 @@ const agentBridge = (() => {
 
     // Rooms and their heights are worked out on the sheet of new walls. The core does this on every save, about
     // a second after an edit. Do it at once, or the revision given to the agent would go stale by itself.
-    let standing = [];
+    let standing = [], columns = [];
     function drawWithRooms() {
         const sheet = [plan, plans];
         try {
             [plan, plans] = ['c', 'cd'];
             project.draw({for3d: 1, rooms: 1});
             // Only here the core has the pieces that stay of the walls that are demolished in part.
-            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2}) => ({id: child || id, depth, p1: {x: p1.x, y: p1.y}, p2: {x: p2.x, y: p2.y}}));
+            const point = ({x, y}) => ({x, y}), linesOf = edges => (edges || []).map(({p1, p2}) => ({p1: point(p1), p2: point(p2)}));
+            standing = Object.values(WALLS).filter(wall => wall.isAvailable()).map(({id, child, depth, p1, p2, edges}) => ({id: child || id, depth, p1: point(p1), p2: point(p2), faces: linesOf([...edges?.l || [], ...edges?.r || []])}));
+            columns = Object.values(PILLARS).filter(({role}) => ['pillar', 'gypsum'].includes(role)).map(({id, edges}) => ({id, faces: linesOf(Object.values(edges || {}).flat())}));
         } finally {
             [plan, plans] = sheet;
         }
@@ -496,5 +498,5 @@ const agentBridge = (() => {
         if (localStorage.getItem(STORAGE_KEY) === 'off') disconnect(); else connect();
     });
 
-    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, assertIdle, saveUsersEdit, isAgentStep, restore, drawWithRooms, standing: () => standing, showSheet, activeSheet, press};
+    return {copy, revisionOf, revisionOfStep, isDerived, assertCurrent, assertIdle, saveUsersEdit, isAgentStep, restore, drawWithRooms, standing: () => standing, columns: () => columns, showSheet, activeSheet, press};
 })();
