@@ -352,3 +352,31 @@ test('the save after an undo or a reload does not move the corners of a room', a
   }
   await erase(wall);
 });
+
+test('a step on another sheet is read as it was saved', async () => {
+  // Of this wall two pieces stay, and only the sheets after the demolition have them. A new wall ends at one of them.
+  const [wall] = await add('existing', [[250, 600], [500, 600]]), { id: note } = await call('add_note', { text: 'a', point: at(300, 300) });
+  await call('demolish', { section: { wall, from: 100, to: 200 } });
+  await add('new', [[320, 600], [320, 700]]);
+  const state = () => page.evaluate(() => {
+    const walls = Object.values(WALLS);
+    return [plan, plans, walls.filter(({ child }) => child).length, walls.filter(({ archive }) => archive).length, agentBridge.revisionOf(agentBridge.copy())];
+  });
+  const pieces = new Set();
+  for (const [from, to] of [['break_walls', 'sockets'], ['sockets', 'init'], ['init', 'create_walls'], ['light', 'break_walls']]) {
+    const steps = [];
+    for (const sheet of [from, to]) {
+      await call('show_sheet', { sheet });
+      await change(note, { text: `${from} ${to} ${sheet}` }, 'comments');
+      steps.push(await state());
+      pieces.add(steps.at(-1).slice(1, 4).join());
+    }
+    for (const [direction, expected] of [['undo', steps[0]], ['redo', steps[1]], ['undo', steps[0]]]) {
+      await call('history', { direction });
+      assert.deepEqual(await state(), expected, `${direction} between ${from} and ${to}`);
+      await page.evaluate(() => agentBridge.drawWithRooms()); // what every save does
+      assert.deepEqual(await state(), expected, `the save after ${direction} between ${from} and ${to}`);
+    }
+  }
+  assert.deepEqual([...pieces].sort(), ['ab,0,0', 'cd,2,1']);
+});
