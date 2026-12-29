@@ -446,12 +446,23 @@
 
 	// boards-ui.js passes its own columns and file name.
 	window.downloadCsv = downloadCsv;
-	function downloadCsv(rows, header, name) {
+	function csvFile(rows, header, name) {
 		var csv = '\ufeff' + [header || ['Раздел', 'Наименование', 'Количество']].concat(rows).map(function (row) {
 			return row.map(csvCell).join(';');
 		}).join('\r\n');
 		var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-		var filename = (name || 'Комплектация розеток и выключателей') + ' ' + exportDate() + '.csv';
+		return { text: csv, file: blob, name: (name || 'Комплектация розеток и выключателей') + ' ' + exportDate() + '.csv' };
+	}
+	// agent-commands.js hands the same files over to agents.
+	window.csvFile = csvFile;
+	window.equipmentCsv = function () {
+		return csvFile(equipmentExportRows());
+	};
+
+	function downloadCsv(rows, header, name) {
+		var made = csvFile(rows, header, name);
+		var blob = made.file;
+		var filename = made.name;
 		if (window.navigator && navigator.msSaveOrOpenBlob) {
 			navigator.msSaveOrOpenBlob(blob, filename);
 			return;
@@ -459,7 +470,7 @@
 		var urlApi = window.URL || window.webkitURL;
 		var url = urlApi && urlApi.createObjectURL ?
 			urlApi.createObjectURL(blob) :
-			'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+			'data:text/csv;charset=utf-8,' + encodeURIComponent(made.text);
 		var link = document.createElement('a');
 		link.href = url;
 		link.download = filename;

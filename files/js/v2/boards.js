@@ -371,11 +371,24 @@ const boards = (() => {
 
     // For the core, which gives new IDs to the parts of a divided cable and drops one ID when it joins two cables:
     // the cable "to" comes in place of "from" and takes its line, unless it has one.
+    let clashes = null;
     function follow(from, to) {
-        const lines = all().flatMap(board => board.lines), line = lines.find(({cables}) => cables.includes(from));
-        if (!line || lines.some(({cables}) => cables.includes(to))) return;
+        const lines = all().flatMap(board => board.lines), [line, other] = [from, to].map(cable => lines.find(({cables}) => cables.includes(cable)));
+        if (line && other && line !== other) clashes?.push([line, other]);
+        if (!line || other) return;
         line.cables.push(to);
         changed();
+    }
+
+    // Does the work and returns the pairs of lines whose cables the core has joined meanwhile: the first one has lost its cable to the second one.
+    function clashesIn(work) {
+        const found = clashes = [];
+        try {
+            work();
+        } finally {
+            clashes = null;
+        }
+        return found;
     }
 
     // Removes a board, a device or a line. What a removed device fed moves up to its own source; its lines stay without a device.
@@ -660,7 +673,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, remove, survey, outgoing, placeOf, itemsOf, reached, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, survey, outgoing, placeOf, itemsOf, reached, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

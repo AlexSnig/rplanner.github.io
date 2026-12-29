@@ -137,7 +137,7 @@ const boardsUi = (() => {
             el('p', {className: missing || unplaced ? 'boards_warning' : '', textContent: space}),
             el('div', {className: 'boards_actions'},
                 button('pdf', 'Скачать PDF', () => savePdf(board), {disabled: !board.devices.length && !board.lines.length}),
-                button('csv', 'Скачать CSV', () => window.downloadCsv(boards.csvRows(board, boards.survey(), wiringLayers.withReserve), boards.CSV_HEADER, board.name || 'Щит')),
+                button('csv', 'Скачать CSV', () => window.downloadCsv(...csvOf(board))),
                 button('delete', 'Удалить щит', () => {
                     if ((board.devices.length || board.lines.length) && !confirm(`Удалить «${board.name}» вместе с аппаратами и линиями? Кабели на плане останутся.`)) return;
                     commit(() => boards.remove(board.id));
@@ -297,9 +297,8 @@ const boardsUi = (() => {
         el('p', {className: 'boards_hint', textContent: board.lines.length ? 'Строка на каждую линию с пустыми клетками: заполните их от руки после измерений.' : 'В щите пока нет линий.'}),
         el('div', {className: 'boards_actions'}, button('protocol_pdf', 'Скачать бланк (PDF)', () => savePdf(board, 'protocol'), {disabled: !board.lines.length}))));
 
-    async function savePdf(board, set = 'diagram') {
+    async function makePdf(board, set) {
         const points = 72 / 25.4, stage = el('div', {className: 'boards_stage'});
-        message = '';
         dialog.append(stage);
         try {
             const pdf = new jsPDF('l', 'pt', [boardDiagram.WIDTH * points, boardDiagram.HEIGHT * points]);
@@ -308,18 +307,39 @@ const boardsUi = (() => {
                 stage.replaceChildren(drawing(svg));
                 await svg2pdf(stage.querySelector('svg'), pdf, {xOffset: 0, yOffset: 0, scale: points});
             }
-            pdf.save(`${(board.name || 'Щит').replace(/[\\/:*?"<>|]/g, '-')}${FILES[set] || ''} ${new Date().toLocaleDateString('sv')}.pdf`);
+            return {pdf, name: `${(board.name || 'Щит').replace(/[\\/:*?"<>|]/g, '-')}${FILES[set] || ''} ${new Date().toLocaleDateString('sv')}.pdf`};
+        } finally {
+            stage.remove();
+        }
+    }
+
+    async function savePdf(board, set = 'diagram') {
+        message = '';
+        try {
+            const {pdf, name} = await makePdf(board, set);
+            pdf.save(name);
         } catch (error) {
             message = 'Не получилось сохранить PDF: ' + error.message;
         }
-        stage.remove();
         schedule();
     }
+
+    const csvOf = board => [boards.csvRows(board, boards.survey(), wiringLayers.withReserve), boards.CSV_HEADER, board.name || 'Щит'];
+
+    // For agents: the files of the buttons "Скачать", handed over instead of being downloaded.
+    async function file(board, set) {
+        if (set === 'csv') return window.csvFile(...csvOf(board));
+        if (!sheetsOf(board, set).length) throw new Error(NOTHING(set));
+        const {pdf, name} = await makePdf(board, set);
+        return {file: pdf.output('blob'), name};
+    }
+
+    const NOTHING = set => set === 'protocol' ? 'This board has no lines yet.' : 'This board has neither devices nor lines yet.';
 
     // A sheet as PNG for agents.
     async function picture(board, number = 1, pixels = 1600, set = 'diagram') {
         const list = sheetsOf(board, set), chosen = list[number - 1];
-        if (!list.length) throw new Error(set === 'protocol' ? 'This board has no lines yet.' : 'This board has neither devices nor lines yet.');
+        if (!list.length) throw new Error(NOTHING(set));
         if (!chosen) throw new Error(`"sheet" must be a number from 1 to ${list.length}.`);
         const image = new Image();
         image.src = URL.createObjectURL(new Blob([chosen.svg.replace('>', `><style>${fontRule()}</style>`)], {type: 'image/svg+xml'}));
@@ -452,5 +472,5 @@ const boardsUi = (() => {
         }
     });
 
-    return {open, boardMenu, cableMenu, cableNote, renderSummary, picture};
+    return {open, boardMenu, cableMenu, cableNote, renderSummary, picture, file};
 })();

@@ -61,12 +61,13 @@ const wallElevations = (() => {
 
     // The walls of a room with their devices, without touching an elevation that is open on the screen or the plan itself:
     // the core clears the signs of the walls, keeps the result in the room and writes a distance into every post of a frame.
+    // "line" is the wall on the plan from its left corner to the right one.
     function survey(room) {
         const view = Object.create(room, {SIGNS: {value: {clear() {}}}, prs_draw_signs: {value() {}}});
         const posts = Object.values(ITEMS).flatMap(({props}) => props?.socket_group || []), before = posts.map(({distance}) => distance);
         view.prs_get({force: true});
         posts.forEach((post, i) => before[i] === undefined ? delete post.distance : post.distance = before[i]);
-        return (view.prs || []).map(wall => ({length: wall.length, devices: devices(wall, room)}));
+        return (view.prs || []).map(wall => ({length: wall.length, devices: devices(wall, room), get line() { return onPlan(wall); }}));
     }
 
     // Numbers of close devices move apart, and none crosses into the next wall. On a wall too short for one row they take several in turn.

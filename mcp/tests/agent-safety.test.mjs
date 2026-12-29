@@ -258,5 +258,5 @@ test('reading the plan again leaves its revision as it was', async () => {
 test('clients are told which tools can lose work', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.filter(({ annotations }) => annotations.destructiveHint).map(({ name }) => name).sort(),
-    ['delete_from_boards', 'delete_objects', 'export_plan', 'history', 'import_plan', 'remove_finish', 'update_objects']);
+    ['delete_from_boards', 'delete_objects', 'edit_line', 'export_document', 'export_plan', 'history', 'import_plan', 'remove_finish', 'update_objects']);
 });

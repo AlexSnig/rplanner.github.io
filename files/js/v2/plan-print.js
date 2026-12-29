@@ -6,12 +6,15 @@
 const planPrint = (() => {
     const {say} = printLanguage;
 
+    const titled = name => name.replace(/^Plan #\S* /, 'План ');
+
     function saveFile(file, name) {
-        const link = Object.assign(document.createElement('a'), {href: URL.createObjectURL(file), download: name.replace(/^Plan #\S* /, 'План ')});
+        const link = Object.assign(document.createElement('a'), {href: URL.createObjectURL(file), download: titled(name)});
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     }
-    window.saveAs ||= saveFile; // the core calls it, but its library is not on the page
+    let receive = saveFile; // who gets the PDF of the core
+    window.saveAs ||= (file, name) => receive(file, name); // the core calls it, but its library is not on the page
 
     const OWN = '\u2060'; // an invisible sign before a text that a person has typed, only while the drawing goes into the PDF
 
@@ -83,30 +86,47 @@ const planPrint = (() => {
         };
     }]);
 
-    // All sheets that have something on them.
-    function save() {
-        if (!WALLS.length() && !PILLARS.length()) return warning.show('yellow', l10n.pdf_project_empty); // print3() would stay in its printing mode
+    const isEmpty = () => !WALLS.length() && !PILLARS.length(); // print3() would stay in its printing mode
+
+    // All sheets that have something on them. "file" may be missing or not complete when "failed" is set.
+    const make = () => new Promise(resolve => {
         const {x, y, width, height, zoom} = svg.viewbox(), sheet = plan, message = document.getElementById('fog_message');
-        let failed = false, seen = '', quiet = 0;
+        let failed = false, seen = '', quiet = 0, late = 0, made = {}, watch = null;
         const fail = () => { failed = true; };
         window.addEventListener('error', fail);
         // print3() draws every sheet in a timer of its own and puts the editor back in the last one. An error in a timer skips a
         // sheet, an error in the last one leaves the editor covered. "quiet" = seconds without a new sheet after an error.
-        const watch = setInterval(() => {
+        const check = () => {
             quiet = failed && message.textContent === seen ? quiet + 1 : 0;
             seen = message.textContent;
             if (project.print_mode && quiet < 5) return;
-            clearInterval(watch);
+            if (!made.file && !failed && late++ < 5) return;
+            if (!watch) return;
+            watch = clearInterval(watch);
             window.removeEventListener('error', fail);
+            receive = saveFile;
             if (project.print_mode) recover({x, y, width, height}, zoom, sheet);
-            if (failed) warning.show('red', 'Не удалось подготовить PDF полностью. Чертёж не изменился, попробуйте ещё раз.', 8000);
-        }, 1000);
+            resolve({...made, failed: failed || !made.file});
+        };
+        watch = setInterval(check, 1000);
+        // The browser wakes an interval of a tab in the background once a minute, so the file itself says that it is ready.
+        receive = (file, name) => {
+            made = {file, name};
+            setTimeout(check);
+        };
         try {
             print3('l', '', new Date().toLocaleDateString('uk-UA'), [0], undefined, 1);
         } catch (error) {
             failed = true;
             console.error(error);
         }
+    });
+
+    async function save() {
+        if (isEmpty()) return warning.show('yellow', l10n.pdf_project_empty);
+        const {file, name, failed} = await make();
+        if (file) saveFile(file, name);
+        if (failed) warning.show('red', 'Не удалось подготовить PDF полностью. Чертёж не изменился, попробуйте ещё раз.', 8000);
     }
 
     // What print3() does at its end.
@@ -166,5 +186,13 @@ const planPrint = (() => {
         document.getElementById('save_pdf').onclick = save;
     });
 
-    return {save, sheet};
+    // For agents: the same file, handed over instead of being downloaded.
+    async function file() {
+        if (isEmpty()) throw new Error('The plan has no walls yet, so there is nothing to print.');
+        const {file, name, failed} = await make();
+        if (failed) throw new Error('The PDF is not complete. The drawing has not changed, try again.');
+        return {file, name: titled(name)};
+    }
+
+    return {save, sheet, file};
 })();
