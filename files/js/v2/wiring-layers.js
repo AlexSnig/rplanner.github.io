@@ -61,6 +61,7 @@ const wiringLayers = (() => {
             const isLoose = ({id, type, point}) => type === 'node' ? line.getConnectedVertexes(id).length !== 2 && !boards.placeOf(id, type, point) : !ITEMS[id.split('|s|')[0]];
             return boards.itemsOf(line).filter(id => ITEMS[id]).length === 2 && !line.vertexes.some(isLoose);
         },
+        isOneWall: (first, last) => isOneWall(first, last),
         // Is there a door, or a window at the height of the cable, on the way along the wall from one device to the other?
         isBlocked(first, last) {
             const ends = [first, last].map(({props}) => props.projection), heights = [first, last].map(heightOf);

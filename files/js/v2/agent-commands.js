@@ -10,6 +10,7 @@
 const agentCommands = (() => {
     const commands = new Map();
     const boardModel = typeof boards === 'undefined' ? require('./boards.js') : boards;
+    const wayfinder = typeof cableRoutes === 'undefined' ? require('./cable-routes.js') : cableRoutes;
 
     // Record collections of a plan, schema 3. Every one is an object keyed by record ID.
     const LINES = ['cables', 'cables_socket', 'cables_conditioner', 'cables_warm_floor', 'led_strips', 'line_strips',
@@ -2758,6 +2759,282 @@ const agentCommands = (() => {
         run({board, lines}) {
             for (const id of lines.flatMap(({cables}) => cables || [])) record('cables_socket', id);
             return {lines: lines.map(line => boardModel.setLine(board, line).id)};
+        }
+    });
+
+    // ---- a whole wiring at once ----
+
+    const drawingOf = ({type, matrix, items}) => JSON.stringify([type, matrix, items]);
+
+    // What a change must not take from the user: every cable and light group on the plan with all that follows from its surroundings.
+    function wiringNow() {
+        const {owner, conflicts} = boardModel.survey(); // it also brings the lengths up to date
+        const cables = Object.values(CABLES_SOCKET).map(cable => [`cables_socket ${cable.id}`, {
+            id: cable.id, drawing: drawingOf(cable), boxes: JSON.stringify([...boardModel.reached(cable)].sort()), line: conflicts.has(cable.id) ? [...conflicts.get(cable.id)].sort().join(', ') : owner.get(cable.id)?.line,
+            metres: round((cable.length_cables || 0) + (cable.length_lifting || 0))
+        }]);
+        return new Map([...cables, ...Object.values(CABLES).map(group => [`cables ${group.id}`, {id: group.id, drawing: drawingOf(group), keys: JSON.stringify([group.control_keys, group.color_custom])}])]);
+    }
+
+    const wiringOf = item => String(item?.props.electric_direction?.value) === DIRECTIONS.ceiling ? 'ceiling' : 'floor';
+    // The board that decides for the whole plan, see set_devices.
+    const decidingBoard = () => Object.values(CABLES_SOCKET)[0]?.getElectricShield() || Object.values(ITEMS).find(({props}) => ['electric_shield', 'electric_shield_internal'].includes(props.name));
+    const isSwitchPost = ({name}) => cabling_socket.switches.includes(name); // as the power cables of the core see it, with the master switch
+
+    // The post that a cable to this device goes to. In a frame of sockets, or of switches, it is the first one.
+    function postFor(lining, id) {
+        const posts = ITEMS[id]?.props.socket_group;
+        return resolveEnd(lining, {id: posts?.length > 1 && new Set(posts.map(isSwitchPost)).size === 1 ? `${id}|s|${posts[0].id}` : id}).id;
+    }
+    const postOf = id => {
+        const [item, post] = id.split('|s|');
+        return ITEMS[item]?.props.socket_group?.find(({id}) => id === post);
+    };
+    // All switches of one frame are one place for a cable, and so are all its sockets.
+    const placeOf = id => postOf(id) ? `${id.split('|s|')[0]} ${isSwitchPost(postOf(id)) ? 'switches' : 'sockets'}` : id;
+
+    // Finds the ways of cables on this plan. cable-routes.js knows only geometry, so everything about the editor is here.
+    function planRoutes({along, in_walls: mayStayInWalls = true, avoid}, lining, lights, addBox) {
+        const itemOf = id => ITEMS[id.split('|s|')[0]], unwanted = new Set(avoid || [...boardChecks.bathrooms()].map(({id}) => id));
+        for (const id of avoid || []) record('rooms2', id);
+        const columns = Object.values(PILLARS).filter(({role, polygon}) => ['pillar', 'gypsum'].includes(role) && polygon?.length > 2), isFree = ({inRoom}) => Number(inRoom) === 1;
+        const walls = Object.values(WALLS).filter(({archive, demount}) => Number(archive) !== 1 && Number(demount) !== 1);
+        const islands = [...walls, ...columns].filter(({polygon}) => polygon?.length > 2).filter(isFree).map(({polygon}) => ({polygon: polygon.map(position), pc: LIB.center(polygon[0], polygon[2])}));
+        const rooms = Object.values(ROOMS2).filter(({polygon}) => polygon?.length > 2).map(({id, polygon}) => ({
+            id, polygon: polygon.map(position), avoid: unwanted.has(id), islands: islands.filter(({pc}) => wayfinder.isInside(pc, polygon)).map(island => island.polygon)
+        }));
+        const holes = walls.flatMap(({p1, p2, holes}) => Object.values(holes || {}).filter(({type, demount}) => type !== 'ventHole' && !demount).map(({type, group, p1d, width, height, door_height, floor_height}) => {
+            const length = LIB.distance(p1, p2), sill = Number(floor_height) || 0, lintel = Number(params.total_height) - sill - Number(height ?? door_height);
+            return {width, point: {x: p1.x + (p2.x - p1.x) * p1d / length, y: p1.y + (p2.y - p1.y) * p1d / length}, isTall: lintel < 10, isShut: lintel >= 1 || /^french|glass/.test(type),
+                isDoor: !(group === 'windows' || /window|windoor/.test(type)) || /^french/.test(type) && sill < 5};
+        }));
+        const doors = holes.filter(({isDoor}) => isDoor), windows = holes.filter(({isDoor}) => !isDoor);
+        const groups = [...Object.values(CABLES).map(({items}) => Object.entries(items)).map(items => ({switches: items.filter(([, type]) => type === 'switch').map(([id]) => id), lamps: items.filter(([, type]) => type !== 'switch').map(([id]) => id)})),
+            ...lights.map(({switches, lamps}) => ({switches: switches.map(id => postFor(lining, id)), lamps}))];
+        const isBoard = ({props}) => boardModel.SYMBOLS.includes(props.name) || /^electric_box/.test(props.name);
+        const taken = Object.values(ITEMS).filter(isBoard).map(({props}) => props.pc), ZONES = [[15, 45], [100, 130]]; // ДБН В.2.5-23:2025, Е.2.1: where a cable may go along a wall from one device to the next
+
+        return ({from, to, scheme}, way) => {
+            const twice = [from, ...to].find((id, i, all) => all.indexOf(id) !== i);
+            if (twice) throw new Error(`"${twice}" is there twice.`);
+            const places = new Map([from, ...to].map(id => postFor(lining, id)).reverse().map(id => [placeOf(id), id])); // of two posts in one place the first counts
+            const [start, ...targets] = [...places.values()].reverse(), ends = [start, ...targets], nets = new Map();
+            if (!targets.length) throw new Error('"from" and "to" are one place.');
+            const crossed = new Set(groups.flatMap(({switches}) => switches).filter(id => /_cross/.test(postOf(id)?.name)).map(placeOf)); // any post of the frame that is used
+            const own = groups.map(({switches, lamps}) => ({switches: [...new Set(switches.map(id => places.get(placeOf(id))))].filter(id => targets.includes(id)), lamps: lamps.filter(id => targets.includes(id))}))
+                .filter(({switches, lamps}) => switches.length && lamps.length);
+            // A lamp in two groups hangs on one switch.
+            own.forEach((group, i) => { group.lamps = group.lamps.filter(id => !own.slice(0, i).some(({lamps}) => lamps.includes(id))); });
+            const net = isUp => {
+                if (!nets.has(isUp)) nets.set(isUp, wayfinder.network({
+                    rooms, doors, windows, solids: columns.map(({polygon}) => polygon), devices: ends.map(id => ({id, point: lining.get_point('', itemOf(id), id), room: itemOf(id).props.id_room})),
+                    blocks: Object.values(ITEMS).filter(item => item.polygon?.length && isBoard(item)).map(({polygon}) => polygon),
+                    spots: isUp ? Object.values(ITEMS).filter(item => mountingHeights.hangsOnCeiling(item) || item.props.name === 'electric_box').map(({props}) => props.pc) : []
+                }, {way: isUp ? 'ceiling' : 'floor', along}));
+                return nets.get(isUp);
+            };
+            return wayfinder.plan({from: start, to: targets, scheme}, {
+                net, groups: own.filter(({lamps}) => lamps.length), openings: holes, taken,
+                isUp: ids => way === 'ceiling' || ids.some(id => mountingHeights.needsCeiling(itemOf(id))),
+                isEnd: id => isBoard(itemOf(id)),
+                isCross: id => crossed.has(placeOf(id)),
+                rise: (id, isUp) => mountingHeights.hangsOnCeiling(itemOf(id)) ? 0 : mountingHeights.rise(itemOf(id), isUp),
+                inWall(a, b) {
+                    const items = [a, b].map(itemOf), heights = items.map(mountingHeights.heightOf), [p, q] = items.map(({props}) => props.projection), [one, other] = [a, b].map(id => net(true).ends.get(id).wall);
+                    if (!mayStayInWalls || !one || one !== other || items.some(({props}) => props.name !== 'socket_group') || !ZONES.some(([low, high]) => heights.every(height => height >= low && height <= high))) return null;
+                    const isBetween = pc => { // a box or a board, whose symbol would take in the bend
+                        const t = ((pc.x - p.x) * (q.x - p.x) + (pc.y - p.y) * (q.y - p.y)) / LIB.distance(p, q) ** 2;
+                        return t > 0 && t < 1 && LIB.distance(pc, {x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t}) < 20;
+                    };
+                    if (!p || !q || LIB.distance(p, q) < 2 * APART || taken.some(isBetween) || !wiringLayers.isOneWall(...items) || wiringLayers.isBlocked(...items)) return null;
+                    return {points: [{x: (p.x + q.x) / 2 - one.n.x, y: (p.y + q.y) / 2 - one.n.y}], length: LIB.distance(p, q) + Math.abs(heights[0] - heights[1])};
+                },
+                addBox(point) {
+                    const id = addBox(point);
+                    taken.push(point);
+                    ends.push(id);
+                    nets.clear();
+                    return id;
+                }
+            });
+        };
+    }
+
+    const inputsOf = name => commands.get(name).inputSchema.properties, itemsOf = (name, field) => inputsOf(name)[field].items.properties;
+    const KEY = text('Any name for it, so that other entries of this call can use it instead of an ID');
+    define('draw_wiring', {
+        kind: 'edit',
+        sheet: 'cables',
+        preview: true,
+        destructive: true, // "may_extend", and an entry of "lines" or "devices" with "id"
+        description: 'Draw the wiring of many devices as one undo step: junction boxes, power cables, light groups, and the devices and lines of one board. Either all of it is drawn or nothing. '
+            + 'Cables and light groups that are on the plan already stay exactly as they are: a path that would join one is refused, unless "may_extend" names it. '
+            + 'With "preview": true nothing stays on the plan, and the reply tells the metres and what check_boards would find: compare variants this way and show them to the user before drawing. '
+            + 'Cables that meet at a socket or a lamp become one cable; at a board or a junction box each stays a cable of its own.',
+        input: {
+            boxes: list(object({key: KEY, name: {enum: ['electric_box_wall', 'electric_box'], description: 'electric_box_wall = in a wall (default), electric_box = free, on the ceiling or the floor'},
+                x: {type: 'number'}, y: {type: 'number'}, height: number('Mounting height in cm. A box in a wall hangs 30 cm below the ceiling unless set.', {minimum: 0})}, ['key', 'x', 'y']), 'New junction boxes'),
+            cables: list(object({key: KEY, type: text('Type of a cable of this sheet from search_catalog, e.g. "wire_3_25"'),
+                path: {...inputsOf('connect').path, description: 'As in connect: two or more ends and bends. "id" may be the key of a box of this call.'}}, ['type', 'path']), 'Cables in the order of drawing'),
+            routes: list(object({key: KEY, type: text('Type of a power cable, e.g. "wire_3_25"'), from: text('Where it starts: a board symbol, a junction box or the key of one. Default: the symbol of "board".'),
+                to: list(text('Device ID'), 'Sockets, switches, lamps and other devices, in any order. A lamp gets its cable from the switch of its light group, on the plan or in "lights", if that switch is in "to" as well.'),
+                scheme: {enum: Object.keys(wayfinder.SCHEMES), description: Object.entries(wayfinder.SCHEMES).map(([name, title]) => `${name} = ${title}`).join('; ') + '. Boxes hang 30 cm below the ceiling, so these cables run along it.'}
+            }, ['key', 'type', 'to', 'scheme']), 'Cables whose ways are found here, instead of drawing them point by point in "cables". One entry for one line of the board. Compare schemes with "preview".'),
+            way: {enum: Object.keys(DIRECTIONS), description: 'Whether "routes" run along the floor or the ceiling. Default: as the plan says now. It counts for the whole plan. Cables to lamps always run along the ceiling. On the floor they go through doorways; where there is none, through the wall, and "notices" says so.'},
+            along: {enum: ['walls', 'straight'], description: 'walls = parallel to the walls, in the zones of ДБН В.2.5-23:2025, annex Е (default); straight = the shortest way over the slab, as ПУЕ:2026 2.1.14 allows'},
+            in_walls: {type: 'boolean', description: 'Lead a chain straight through the wall between neighbours on it that hang 15 to 45 or 100 to 130 cm high. Default true.'},
+            avoid: {type: 'array', items: text('Room ID'), maxItems: 100, description: 'Rooms that cables to other rooms go round, unless that takes more than about 20 m. Junction boxes for their devices hang outside of them. Default: bathrooms; [] = none.'},
+            lights: list(object({switches: list(text('Post ID of a switch'), 'One switch, or all two-way switches of the group', {maxItems: 20}), lamps: list(text('Lamp ID'), 'Lamps that they turn on together'),
+                key: {...inputsOf('set_light_group').key, description: 'Key of the first switch'}, color: inputsOf('set_light_group').color}, ['switches', 'lamps']), 'Which switch turns on which lamps. This is no cable: draw the cable to the switch and to the lamps in "cables" too.'),
+            board: object(Object.fromEntries(Object.entries(inputsOf('set_board')).filter(([name]) => name !== 'revision')), [], 'The board for "devices" and "lines", as in set_board: {"id"} of one that exists, or the fields of a new one, e.g. {"item": symbol ID}'),
+            devices: {...inputsOf('set_board_devices').devices, description: 'As in set_board_devices. An entry with "id" changes a device that is there.'},
+            lines: list(object({...itemsOf('set_board_lines', 'lines'), device: nullable(text('ID or key of a device')),
+                cables: {...itemsOf('set_board_lines', 'lines').cables, description: 'IDs of cables or keys of this call. Cables behind a junction box need not be listed.'}}), 'As in set_board_lines. An entry with "id" changes a line that is there.'),
+            may_extend: list(text('ID'), 'Cables and light groups on the plan that the user allows to change'),
+            preview: {type: 'boolean', description: 'true = only calculate. Default false.'}
+        },
+        run({boxes = [], cables: given = [], routes = [], way, lights = [], board, devices = [], lines = [], may_extend: open = [], preview = false, ...settings}, bridge, notices) {
+            if (![boxes, given, routes, lights, devices, lines].some(({length}) => length)) throw new Error('Nothing to draw. Give "routes", "boxes", "cables", "lights", "devices" or "lines".');
+            if ((devices.length || lines.length) && !board) throw new Error('"devices" and "lines" need "board": {"id"} of a board, or the fields of a new one.');
+            for (const [name, entries, isTaken] of [['boxes', boxes, key => ITEMS[key]], ['cables', [...given, ...routes], key => CABLES_SOCKET[key]], ['devices', devices, boardModel.findDevice]]) {
+                const keys = entries.map(({key}) => key).filter(Boolean), twice = keys.find((key, i) => keys.indexOf(key) !== i), taken = keys.find(isTaken);
+                if (twice) throw new Error(`Two "${name}" have the key "${twice}". Give each its own.`);
+                if (taken) throw new Error(`"${taken}" is an ID on the plan already. Choose another key for "${name}".`);
+            }
+            for (const id of open) if (!CABLES_SOCKET[id] && !CABLES[id]) throw new Error(`No cable or light group "${id}" for "may_extend".`);
+
+            const labelled = (label, work) => {
+                try {
+                    return work();
+                } catch (error) {
+                    error.message = `${label}: ${error.message}`;
+                    throw error;
+                }
+            };
+            const standing = wiringNow(), cablesOf = new Map(), placed = new Map();
+            // Draws one path and returns the IDs that it is made of now. An earlier cable of this call may have grown or have become a part of another.
+            const draw = (label, collection, type, path) => labelled(label, () => {
+                const records = () => new Map(Object.values(storages()[collection]).map(line => [line.id, drawingOf(line)])), before = records(), itemsOf = new Map(Object.values(storages()[collection]).map(({id, items}) => [id, Object.keys(items)]));
+                drawLine(type, path, notices);
+                const now = records(), own = [...now.keys()].filter(id => now.get(id) !== before.get(id));
+                const joined = [...before.keys()].find(id => now.get(id) !== before.get(id) && standing.has(`${collection} ${id}`) && !open.includes(id));
+                if (joined) {
+                    throw new Error(`this path would join "${joined}", which is on the plan already, and that would change. Start from a board, a junction box or a device without a cable. If the user wants to change it, name it in "may_extend".`);
+                }
+                const survivor = id => now.has(id) ? id : own.find(other => itemsOf.get(id).every(item => item in storages()[collection][other].items));
+                if (collection === 'cables_socket') for (const [key, ids] of cablesOf) cablesOf.set(key, [...new Set(ids.map(survivor))]);
+                return own;
+            });
+
+            boxes.forEach(({key, name = 'electric_box_wall', x, y, height}) => labelled(`Box "${key}"`, () => {
+                placed.set(key, createItem({name, x, y, ...(height !== undefined && {props: {over_floor: {value: height}}})}));
+                try {
+                    checkHeights([placed.get(key)]);
+                } catch (error) {
+                    throw new Error(error.message.replace(/Pass \{"over_floor".*?with at most/, 'Pass "height" of at most'));
+                }
+            }));
+            const [power] = lineTools().filter(({name}) => name === 'wire_3_25').map(({lining}) => lining), endOf = end => 'id' in end && placed.has(end.id) ? {...end, id: placed.get(end.id)} : end;
+            const cables = [...given], ways = [], symbol = board?.item || (board?.id && boardModel.get(board.id).item);
+            // The first wire_3_25 at a board tells which board decides. On a plan without cables it comes with this call, else the cables there keep their way.
+            const isBoard = id => ['electric_shield', 'electric_shield_internal'].includes(ITEMS[id]?.props.name), isFirst = ({type}) => type === 'wire_3_25';
+            const feeding = !Object.keys(CABLES_SOCKET).length && [...given.filter(isFirst).flatMap(({path}) => path.map(({id}) => id)), ...routes.filter(isFirst).map(({from}) => from || symbol)].find(isBoard), wiring = way || wiringOf(ITEMS[feeding] || decidingBoard());
+            if (routes.length) {
+                let name, count;
+                const find = planRoutes(settings, power, lights, point => {
+                    const id = createItem({name: 'electric_box_wall', ...point});
+                    do {
+                        count++;
+                    } while (placed.has(`${name}: box ${count}`));
+                    placed.set(`${name}: box ${count}`, id);
+                    checkHeights([id]); // where it hangs decides whether its cables lie on the floor or on the ceiling
+                    return id;
+                });
+                for (const {key, type, from = symbol, to, scheme} of routes) labelled(`Route "${key}"`, () => {
+                    [name, count] = [key, 0];
+                    if (!from) throw new Error('give "from", or a "board" that has a symbol on the plan.');
+                    const legs = find({from: endOf({id: from}).id, to: to.map(id => endOf({id}).id), scheme}, wiring), holes = [];
+                    for (const {point, depth, isUp} of legs.flatMap(({passages, isUp}) => passages.filter(({isDoor}) => !isDoor).map(passage => ({...passage, isUp})))) {
+                        const same = holes.find(hole => hole.isUp === isUp && LIB.distance(hole.point, point) < 1);
+                        if (same) same.cables++;
+                        else holes.push({point, depth, isUp, cables: 1});
+                    }
+                    cables.push(...legs.map(leg => ({key, type, isUp: leg.isUp, path: [{id: leg.from}, ...leg.points, {id: leg.to}]})));
+                    ways.push({key, way: legs.every(({isUp}) => isUp) ? 'ceiling' : legs.some(({isUp}) => isUp) ? 'both' : 'floor', order: legs.map(({to}) => [...placed].find(([, id]) => id === to)?.[0] || to), holes_in_walls: holes.map(({point, depth, cables: through}) => ({...position(point), depth: round(depth), cables: through}))});
+                    const low = holes.filter(({isUp}) => !isUp);
+                    if (low.length) notices.push(`Route "${key}" has to go through a wall at the floor, because no doorway leads there: ${low.map(({point}) => `x ${round(point.x)}, y ${round(point.y)}`).join('; ')}.`);
+                });
+            }
+            checkHeights([...placed.values()]);
+            refuseLoops(power, () => cables.forEach(({key, type, path}, i) => {
+                const label = key ? `Cable "${key}"` : `cables[${i}]`, tool = lineTools().find(({name}) => name === type);
+                if (tool?.lining !== power) throw new Error(`${label}: "${type}" is not a cable of the sheet "cables".` + suggest(type, other => lineTools().some(({name, lining}) => name === other && lining === power)));
+                const drawn = draw(label, 'cables_socket', type, path.map(endOf)); // it can change the IDs that belong to the key
+                cablesOf.set(key ?? i, [...new Set([...cablesOf.get(key ?? i) || [], ...drawn])]);
+            }));
+            for (const {key, isUp, path} of cables.filter(cable => 'isUp' in cable)) {
+                const ends = [path[0].id, path.at(-1).id], cable = cablesOf.get(key).map(id => CABLES_SOCKET[id]).find(({items}) => ends.every(id => id in items));
+                const high = !isUp && wiring === 'floor' && Object.keys(cable?.items || {}).map(id => ITEMS[id.split('|s|')[0]]).find(item => item && mountingHeights.needsCeiling(item));
+                if (high) throw new Error(`Route "${key}" was found along the floor, but it meets another cable, and both are one with "${high.props.id}" at the ceiling. The editor counts all of it along the ceiling. Put that device into "to" of the route instead of drawing its cable apart, or pass "way": "ceiling".`);
+            }
+            const main = decidingBoard();
+            if ((way || routes.length) && wiringOf(main) !== wiring) {
+                if (!main) throw new Error('Without the symbol of a board the editor counts every cable along the floor. Put the symbol on the plan first, or pass "way": "floor".');
+                if (!way) throw new Error(`With these cables the board "${main.props.id}" decides whether all cables lie along the floor or the ceiling, and it says ${wiringOf(main)}. Pass "way": "${wiring}" to keep it as it is, or the other one.`);
+                commands.get('set_devices').run({changes: [{ids: [main.props.id], wiring}]}, bridge);
+            }
+            const groups = lights.map(({switches: [first, ...others], lamps, key, color}, i) => {
+                const label = `lights[${i}]`;
+                let ids = draw(label, 'cables', 'cable', [first, ...lamps].map(id => ({id})));
+                for (const id of others) ids = draw(label, 'cables', 'cable', [{id}, {id: lamps.at(-1)}]);
+                const [group] = ids, post = resolveEnd(CABLES[group].getLining(), {id: first}).id;
+                if (key || color) labelled(label, () => commands.get('set_light_group').run({group, color, ...(key && {switch: post, key})}));
+                return group;
+            });
+            const swallowed = groups.findIndex((id, i) => !CABLES[id] || groups.indexOf(id) !== i);
+            if (swallowed >= 0) throw new Error(`lights[${swallowed}] has a lamp or a switch in common with another entry, so both would be one group. Put them into one entry.`);
+
+            const idsOf = id => cablesOf.get(id) || [id], used = lines.map(({cables = []}) => new Set(cables.flatMap(idsOf)));
+            used.forEach((ids, i) => {
+                const other = used.findIndex((others, j) => j > i && [...ids].some(id => others.has(id)));
+                if (other >= 0) throw new Error(`lines[${i}] and lines[${other}] would share a cable, because their paths meet at a device. A cable belongs to one line: start each line at the board or at a junction box.`);
+            });
+            const result = {boxes: Object.fromEntries(placed), light_groups: groups};
+            if (board) {
+                result.board = board.id && Object.keys(board).length === 1 ? boardModel.get(board.id).id : commands.get('set_board').run(board).board;
+                const made = devices.length ? commands.get('set_board_devices').run({board: result.board, devices}).devices : [], deviceOf = new Map(devices.map(({key}, i) => [key, made[i]]));
+                Object.assign(result, {devices: made, lines: lines.length ? commands.get('set_board_lines').run({board: result.board, lines: lines.map(({device, cables, ...line}, i) => ({
+                    ...line, ...(device !== undefined && {device: deviceOf.get(device) ?? device}), ...(cables && {cables: [...used[i]]})
+                }))}).lines : []});
+            }
+
+            manager_lining.project_update_length(); // the core counts only what it draws on the open sheet
+            const now = wiringNow(), named = new Set(lines.flatMap(({cables = []}) => cables)), changed = new Set(lines.filter(({cables}) => cables).map(({id}) => id)); // the agent names what moves to another line
+            for (const [key, {id, ...was}] of standing) {
+                const is = now.get(key), ask = ` If the user wants that, name "${id}" in "may_extend".`;
+                if (open.includes(id)) continue;
+                if (is.boxes !== was.boxes) throw new Error(`A new box would lie on the end of "${id}", which is on the plan already, and that cable would go into the box. Move the box.` + ask);
+                if (was.line && is.line !== was.line && !named.has(id) && !changed.has(was.line)) throw new Error(`"${id}" belongs to line "${was.line}" of a board. In a junction box it would meet another line, and be of neither. Use a box of its own for every line.` + ask);
+                if (!was.line && is.line && !named.has(id)) notices.push(`"${id}", which is on the plan already, hangs on a junction box that has got a feed, so it belongs to line "${is.line}" now.`);
+                if (is.keys !== was.keys) throw new Error(`The light group "${id}" has this key of the switch already. Take another key.` + ask);
+                if (is.metres !== was.metres) throw new Error(`"${id}", which is on the plan already, would get another length: ${is.metres} m instead of ${was.metres} m, because the plan has one setting for all cables, along the floor or the ceiling, and it would change. Pass "way": "${way === 'floor' ? 'ceiling' : way ? 'floor' : wiring}".` + ask);
+            }
+            // Two ways between the same boards and boxes make a ring. The core refuses one only within a single cable.
+            const joined = new Map(), rootOf = id => joined.has(id) ? rootOf(joined.get(id)) : id;
+            const isOld = ({id}) => standing.get(`cables_socket ${id}`)?.boxes === now.get(`cables_socket ${id}`).boxes;
+            for (const cable of Object.values(CABLES_SOCKET).sort((one, other) => isOld(other) - isOld(one))) {
+                const [first, ...others] = [...boardModel.reached(cable).keys()];
+                for (const other of others) {
+                    if (rootOf(first) !== rootOf(other)) joined.set(rootOf(other), rootOf(first));
+                    else if (!isOld(cable)) notices.push(`There are two ways between "${first}" and "${other}" now. One line must not make a ring, and two lines need a box each or partitions in it (ПУЕ:2026, 2.1.59).`);
+                }
+            }
+            const own = [...now].filter(([key, is]) => key.startsWith('cables_socket ') && JSON.stringify(is) !== JSON.stringify(standing.get(key))).map(([, {id}]) => id), metresOf = id => now.get(`cables_socket ${id}`).metres;
+            const keysFor = id => [...cablesOf].flatMap(([key, ids]) => ids.includes(id) && typeof key === 'string' ? [key] : []), totals = {};
+            for (const id of own) totals[CABLES_SOCKET[id].type] = round((totals[CABLES_SOCKET[id].type] || 0) + metresOf(id));
+            const report = {...(ways.length && {routes: ways}), cables: own.map(id => ({...(!preview && {id}), keys: keysFor(id), type: CABLES_SOCKET[id].type, length_with_lifting_m: metresOf(id)})), metres_by_type: totals};
+            if (board) report.findings = boardChecks.check().filter(finding => finding.board === result.board).map(({level, rule, clause, text, line}) => ({level, rule, clause, text, ...(!preview && line && {line})}));
+            return preview ? {preview: 'Nothing has been drawn. Repeat the call without "preview" to draw it.', boxes: Object.fromEntries([...placed].map(([key, id]) => [key, position(ITEMS[id].props.pc)])), ...report} : {...result, ...report};
         }
     });
 

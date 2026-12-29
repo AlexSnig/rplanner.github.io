@@ -27,6 +27,7 @@
 | Українські назви для друку й словник кімнат | [print-language.js](../files/js/v2/print-language.js) |
 | Автозбереження, Ctrl+S та індикатор стану | [local-project.js](../files/js/v2/local-project.js) |
 | Перетворення планів 22.5 на `v: 3` | [legacy-plan.js](../files/js/v2/legacy-plan.js) |
+| Пошук шляхів кабелів: смуги вздовж стін, отвори, двері, порядок шлейфу, місця коробок | [cable-routes.js](../files/js/v2/cable-routes.js) |
 | Реєстр команд і виконання дій у вкладці | [agent-commands.js](../files/js/v2/agent-commands.js) |
 | Пошук у каталозі та схожі назви для агентів | [agent-search.js](../files/js/v2/agent-search.js) |
 | Кнопка «Агент», ревізії, транзакції та відкат | [agent-bridge.js](../files/js/v2/agent-bridge.js) |
