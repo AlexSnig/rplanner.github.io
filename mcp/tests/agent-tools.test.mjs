@@ -115,10 +115,18 @@ test('a device moves along its own wall, also next to a corner, and takes its ca
   await set(shield, { from_left: place0.from_left + 40 });
   assert.deepEqual([(await seen(shield)).wall, (await seen(shield)).from_left, await depth()], [place0.wall, place0.from_left + 40, into]);
   await set(shield, { from_left: place0.from_left });
+  // Its caption goes with it.
+  const caption = async () => { const { p, pc } = (await call('list_objects', { collection: 'comments' })).objects.length ? await page.evaluate(id => { const { p, pc } = Object.values(COMMENTS).find(one => one.id_item === id); return { p, pc }; }, shield) : {}; return [p.x, p.y, pc.x, pc.y].map(value => +value.toFixed(2)); };
+  const [first, centre] = [await caption(), (await record(shield)).pc];
+  await set(shield, { from_left: place0.from_left + 40 });
+  const [second, moved] = [await caption(), (await record(shield)).pc], step = [moved.x - centre.x, moved.y - centre.y];
+  assert.deepEqual(second.map((value, i) => +(value - first[i]).toFixed(1)), [...step, ...step].map(value => +value.toFixed(1)));
+  await set(shield, { from_left: place0.from_left });
   await refused(() => set(single, { from_left: 3 }), /14 cm wide.*from 7 to 483/);
   await refused(() => set(single, { from_left: 484 }), /from 7 to 483/);
   await refused(() => set([single, frame], { from_left: 100 }), /one device/);
   await refused(() => set(sofa, { from_left: 100 }), /not on the elevations/);
+  await refused(() => call('set_devices', { changes: [150, 200].map(from_left => ({ ids: [single], from_left })) }), /gets "from_left" twice/);
   // A partition that ends just before this wall leaves no room for it, and the original plan has walls of its own.
   const { ids: partition } = await call('add_walls', { stage: 'new', walls: [{ p1: at(700, 450), p2: at(885, 450) }] });
   await refused(() => set(single, { from_left: 245 }), /would go through another wall/);
@@ -141,6 +149,10 @@ test('the wiring of a board along the ceiling changes the lengths', async () => 
   assert(high > low, `${high} > ${low}`);
   await set(shield, { wiring: 'floor' });
   assert.equal(await length(), low);
+  // One board decides for the whole plan.
+  const second = await place('electric_shield', 600, 690);
+  await refused(() => set(second, { wiring: 'ceiling' }), new RegExp(`as board "${shield}" says`));
+  await call('delete_objects', { collection: 'items', ids: [second] });
   await call('delete_objects', { collection: 'cables_socket', ids: [cable] });
 });
 
@@ -214,6 +226,43 @@ test('a line led to a device of another line joins it, unless that makes a loop'
   assert.equal((await lines()).some(({ points }) => points.filter(({ id }) => id === shield).length === 2), true);
   const apart = await wire(at(300, 300), at(400, 300)), { segments: [pair] } = (await lines()).find(({ id }) => id === apart);
   await edit(apart, { action: 'reconnect', segment: pair, to: at(400, 350) });
+  await clear();
+});
+
+test('a cable is not cut off, joined or led in a ring by a wrong end', async () => {
+  const [one, other, third] = [await post(frame), await post(single), await post(far)];
+  // The end is led back to where the segment comes from.
+  const id = await wire(one, at(600, 500), other), bend = (await lines())[0].points.find(({ type }) => type === 'node').id;
+  await refused(() => edit(id, { action: 'reconnect', segment: [bend, other], to: { id: one } }), /joined already/);
+  // A ring through three devices has none of them twice.
+  await wire(other, third);
+  await refused(() => wire(third, one), /loop/);
+  await clear();
+  // Cables of two lines of the board stay two cables, with one end or with both.
+  const [left, right] = [await wire(at(300, 300), one), await wire(at(300, 600), other)], node = (await lines()).find(line => line.id === left).points.find(({ type }) => type === 'node');
+  await call('set_board_lines', { board, lines: [{ name: 'Кухня', cables: [left] }, { name: 'Спальня', cables: [right] }] });
+  await refused(() => edit(left, { action: 'reconnect', segment: [one, node.id], to: { id: other } }), /two lines of a board, .*"Кухня".*"Спальня"/);
+  await refused(() => wire(one, other), /two lines of a board/);
+  // A loose end that is there already changes nothing, and what the user has undone can still be redone.
+  await call('add_note', { text: 'x', point: at(500, 500) });
+  await saved(page);
+  await call('history', { direction: 'undo' });
+  const was = await revision();
+  await edit(left, { action: 'reconnect', segment: [one, node.id], to: at(node.point.x, node.point.y) });
+  assert.equal(await revision(), was);
+  await call('history', { direction: 'redo' });
+  const { lines: [moved] } = await edit(left, { action: 'reconnect', segment: [one, node.id], to: at(320, 320) });
+  assert.deepEqual(moved.points.find(point => point.id === node.id).point, { x: 320, y: 320 });
+  await clear();
+  // The frame with one socket is named without its post, and the reply has the cable.
+  const loose = await wire(at(300, 300), one), start = (await lines())[0].points.find(({ type }) => type === 'node').id;
+  await wire(at(300, 600), other);
+  const { lines: [joinedNow], lines_note } = await edit(loose, { action: 'reconnect', segment: [one, start], to: { id: single } });
+  assert.deepEqual([joins(joinedNow, one, other), lines_note], [true, undefined]);
+  await clear();
+  // Without the bend its neighbours would be 5 cm apart.
+  const sharp = await wire(at(300, 300), at(400, 300), at(300, 305)), tip = (await lines())[0].points.find(({ point }) => point.x === 400).id;
+  await refused(() => edit(sharp, { action: 'remove_bend', bend: tip }), /at least 10 cm apart/);
   await clear();
 });
 
@@ -292,6 +341,11 @@ test('quantities of each room add up to those of the plan', async () => {
   }
   assert.equal(rooms.every(one => one.room === room), true);
   assert.equal(rooms.length, 2, 'the zones of a divided room are counted apart');
+  // A zone without a name does not take that of its neighbour.
+  const [{ zone }] = rooms;
+  await page.evaluate(([room, zone]) => { ROOMS2[room].zones.find(({ id }) => id === zone).name = 'Кухня'; project.localSave(); }, [room, zone]);
+  await call('get_overview');
+  assert.deepEqual((await call('get_quantities', { by_room: true })).rooms.map(({ zone: id, name }) => [id, name]).sort(), rooms.map(({ zone: id }) => [id, id === zone ? 'Кухня' : '']).sort());
 });
 
 test('finished documents are saved next to the plans', async () => {
@@ -319,6 +373,10 @@ test('a plan is printed in a tab in the background, and a failed one is not pass
   await page.evaluate(() => { window.setInterval = often; window.whole = print3; window.print3 = (...args) => { setTimeout(() => { throw new Error('test: a sheet is lost'); }); return whole(...args); }; });
   await assert.rejects(call('export_document', { document: 'plan_pdf', name: 'зламаний.pdf' }), /not complete/);
   await page.evaluate(() => { window.print3 = whole; });
+  // The server takes no answers above 32 MB, and that is said at once.
+  await page.evaluate(() => { window.file = planPrint.file; planPrint.file = async () => ({ name: 'x.pdf', file: new Blob([new Uint8Array(25 * 1024 * 1024)]) }); });
+  await assert.rejects(call('export_document', { document: 'plan_pdf', name: 'великий.pdf' }), /takes 34 MB.*32 at most/);
+  await page.evaluate(() => { planPrint.file = window.file; });
   assert.deepEqual(editor.errors.splice(0), ['test: a sheet is lost']);
   assert.equal((await readdir((await call('list_plan_files')).directory)).includes('зламаний.pdf'), false);
   await call('export_document', { document: 'plan_pdf', name: 'знову.pdf' });

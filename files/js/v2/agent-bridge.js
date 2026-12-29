@@ -470,10 +470,11 @@ const agentBridge = (() => {
         return command.kind === 'view' ? {...result, revision: revisionOf(copy())} : result;
     }
 
-    function post(body) {
-        return fetch('/agent/result', {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({tab, ...body})
-        });
+    const MAX_BODY = 32 * 1024 * 1024; // as in tools/server.mjs
+    async function post(answer) {
+        const body = new Blob([JSON.stringify({tab, ...answer})]);
+        if (body.size > MAX_BODY) throw new Error(`The answer takes ${Math.ceil(body.size / 1024 / 1024)} MB, and the server of the editor takes 32 at most. Ask the user to save a document of this size with the button of the editor.`);
+        return fetch('/agent/result', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
     }
 
     function label(text, on) {

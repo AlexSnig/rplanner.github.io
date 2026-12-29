@@ -1128,13 +1128,34 @@ const agentCommands = (() => {
         return {target, id: end.id};
     }
 
-    // Two lines from the same box that meet at another point too would become one line with this box in it twice.
-    // The core refuses that only for a cable that starts in the middle of a line.
+    // Two lines from the same box that meet at another point too would become one line with this box in it twice, or a ring of cables. The core refuses that only for a
+    // cable that starts in the middle of a line. It also joins the cables of two lines of a board, and then one of them loses its cable without a word.
     function refuseLoops(lining, work) {
-        const loops = () => Object.values(lining.get_trees_from_storage()).flatMap(({id, vertexes}) =>
-            vertexes.filter((vertex, i) => vertexes.findIndex(other => other.id === vertex.id) !== i).map(vertex => ({line: id, point: vertex.id})));
-        const known = loops().map(({line}) => line), result = work(), made = loops().find(({line}) => !known.includes(line));
-        if (made) throw new Error(`This would make a loop: the line would go to "${made.point}" twice. Lead it to a device that is not fed from there yet.`);
+        const linesNow = () => Object.values(lining.get_trees_from_storage()), twiceIn = ({vertexes}) => vertexes.filter((vertex, i) => vertexes.findIndex(other => other.id === vertex.id) !== i).map(({id}) => id);
+        // How many segments of a power line could go and leave all of its points joined.
+        const ringsIn = line => {
+            if (!line.type?.startsWith('wire_')) return 0;
+            const group = new Map(line.vertexes.map(({id}) => [id, id])), top = id => group.get(id) === id ? id : top(group.get(id));
+            return segmentsOf(line).filter(pair => {
+                const [a, b] = pair.map(index => top(line.vertexes[index].id));
+                group.set(a, b);
+                return a === b;
+            }).length;
+        };
+        // A loop that the user has drawn stays, but no other one may come to it.
+        const count = many => linesNow().reduce((sum, line) => sum + many(line), 0), repeats = line => twiceIn(line).length, before = [count(repeats), count(ringsIn)];
+        const known = new Set(linesNow().flatMap(line => twiceIn(line).map(id => line.id + ' ' + id)));
+        let result;
+        const [clash] = boards.clashesIn(() => { result = work(); });
+        if (count(repeats) > before[0]) {
+            const twice = linesNow().flatMap(line => twiceIn(line).filter(id => !known.has(line.id + ' ' + id)))[0];
+            throw new Error(`This would make a loop: the line would go to ${twice ? `"${twice}"` : 'one of its points'} twice. Lead it to a device that is not fed from there yet.`);
+        }
+        if (count(ringsIn) > before[1]) throw new Error('This would make a loop: its ends are joined by this line already. Lead it to a device that is not fed from there yet.');
+        if (clash) {
+            const [one, other] = clash.map(({number, name}) => `${number}${name ? ` "${name}"` : ''}`);
+            throw new Error(`This would join the cables of two lines of a board, ${one} and ${other}, and they would become one cable. If that is meant, take one of them out of its line with set_board_lines first.`);
+        }
         return result;
     }
 
@@ -1369,7 +1390,7 @@ const agentCommands = (() => {
         return [...places].map(([key, items]) => {
             const {id_room, id_room_zone} = items[0].props, room = ROOMS2[id_room], zone = room?.zones?.find(({id}) => id === id_room_zone);
             const {sockets = {}, switches = {}, frames = {}} = equipment[key] || {};
-            const name = zone?.name && zone.name !== 'none' ? zone.name : room && roomName(room);
+            const isDivided = zone && room.zones.length > 1, name = zone?.name && zone.name !== 'none' ? zone.name : room && !isDivided && roomName(room);
             return {room: id_room || null, ...(id_room_zone && {zone: id_room_zone}), name: name || '', items: countItems(items), sockets, switches, frames};
         });
     }
@@ -2000,18 +2021,22 @@ const agentCommands = (() => {
                 model: {enum: ['main', 'technical', 'premium'], description: 'Series of sockets and switches. The user may have given them names of their own.'},
                 color: {enum: ['default', 'white_glossy', 'white_matte', 'cashmere', 'silk', 'steel', 'titanium', 'graphite', 'black_matte', 'denim', 'cotton', 'cappuccino', 'gray'], description: 'default = the colour the user has chosen for the model.'},
                 shutters: {type: 'boolean', description: 'Sockets with protective shutters'},
-                wiring: {enum: Object.keys(DIRECTIONS), description: 'Only for a board: whether its cables run along the floor or the ceiling. Changes their lengths.'}
+                wiring: {enum: Object.keys(DIRECTIONS), description: 'Only for a board: whether the cables run along the floor or the ceiling. Changes their lengths. One board decides for all cables of the plan, and the reply for another one names it.'}
             }, ['ids']), 'Changes, applied together', {maxItems: 50})
         },
         required: ['changes'],
         run({changes}, bridge) {
-            const document = bridge.copy(), raised = [];
+            const document = bridge.copy(), raised = [], given = new Set(), places = Object.fromEntries(Object.values(document.items).map(({id, pc}) => [id, pc]));
             for (const {ids, ...settings} of changes) {
                 if (!Object.keys(settings).length) throw new Error(`Nothing to change for ${ids.join(', ')}. Pass "height", "from_left", "color" or another setting.`);
                 if ('height' in settings && 'below_ceiling' in settings) throw new Error('Pass either "height" or "below_ceiling".');
                 if ('from_left' in settings && ids.length > 1) throw new Error('"from_left" is the place of one device. Use an entry for each.');
                 for (const id of ids) {
                     if (id.includes('|s|')) throw new Error(`"${id}" is a post. These settings belong to the whole frame: use "${id.split('|s|')[0]}".`);
+                    for (const name of Object.keys(settings).map(name => name === 'below_ceiling' ? 'height' : name)) {
+                        if (given.has(name + ' ' + id)) throw new Error(`"${id}" gets "${name}" twice. Give it each setting once.`);
+                        given.add(name + ' ' + id);
+                    }
                     setDevice(record('items', id), document.items[id], settings);
                     if ('height' in settings || 'below_ceiling' in settings) raised.push(id);
                 }
@@ -2019,6 +2044,7 @@ const agentCommands = (() => {
             const excess = excessOf(raised);
             bridge.restore(document);
             checkHeights(raised, excess);
+            moveComments(places, true);
             window.refreshEquipment?.();
         }
     });
@@ -2052,6 +2078,9 @@ const agentCommands = (() => {
         if (wiring) {
             const direction = global_tools[props.name].custom_options?.electric_direction;
             if (!direction) throw new Error(`${what} is not a board. The cables of other devices are laid as the sheet of wiring says.`);
+            // The core lays the cables of the whole plan as one board says: the first one with a cable for sockets.
+            const main = Object.values(CABLES_SOCKET)[0]?.getElectricShield()?.props.id;
+            if (main && main !== props.id) throw new Error(`${what} does not decide about the wiring: all cables of the plan run as board "${main}" says. Set it there, and it counts for every board.`);
             setOption('electric_direction', Object.values(direction.options), DIRECTIONS[wiring]);
         }
         if (from_left !== undefined) slide(item, props, from_left, what);
@@ -2106,6 +2135,7 @@ const agentCommands = (() => {
                 throw new Error(`"${bend}" is not a bend of this line. ${bends.length ? 'Its bends: ' + bends.join(', ') : 'It has none'}.`);
             }
             if (action !== 'reconnect' && to && !('x' in to)) throw new Error(`"${action}" takes a free point as "to": {"x": number, "y": number}.`);
+            let reached;
             if (action === 'remove_segment') line.deleteByLine(segment.join(':'));
             else if (action === 'add_bend') checkApart(to, beside(line, addBend(line, segment, to)));
             else if (action === 'move_bend') {
@@ -2114,10 +2144,12 @@ const agentCommands = (() => {
             } else if (action === 'remove_bend') {
                 const count = segments.filter(pair => pair.includes(bend)).length;
                 if (count !== 2) throw new Error(count === 1 ? `"${bend}" is a loose end. Use "remove_segment" to shorten the line or "reconnect" to join it.` : `${count} segments meet at "${bend}", so it cannot be straightened.`);
+                const [one, other] = beside(line, bend);
+                checkApart(one, [other]);
                 line.unionLine(bend);
                 line.draw();
-            } else refuseLoops(lining, () => reconnect(line, segment, to, notices));
-            const now = Object.values(storages()[collection]).filter(one => one.id === id || !known.has(one.id) || (action === 'reconnect' && joined(one, segment[0], to.id)));
+            } else reached = refuseLoops(lining, () => reconnect(line, segment, to, notices));
+            const now = Object.values(storages()[collection]).filter(one => one.id === id || !known.has(one.id) || (reached && joined(one, segment[0], reached)));
             return {lines: now.map(one => describe(collection, one)), ...(!now.length && {lines_note: 'It was the only segment, so the line is gone.'})};
         }
     });
@@ -2151,25 +2183,33 @@ const agentCommands = (() => {
 
     const joined = (line, from, to) => segmentsOf(line).some(pair => pair.some(index => line.vertexes[index].id === from) && pair.some(index => line.vertexes[index].id === to));
 
+    // Returns the ID of the point where the segment ends now.
     // The mouse moves only free ends. So a new bend divides the segment, the piece behind it goes, and what is left is a free end at
     // the new place. It is dropped on the object there as by the mouse, and the core joins the two lines when the object has one.
     function reconnect(line, [stays, leaves], to, notices) {
         const lining = line.getLining(), lines = () => Object.values(lining.get_trees_from_storage());
         const end = resolveEnd(lining, to), place = end.id;
         if (place === stays || place === leaves) throw new Error(`The segment ends at "${place}" already.`);
+        if (place && joined(line, stays, place)) throw new Error(`"${stays}" and "${place}" are joined already. Use "remove_segment" to take the other segment out.`);
         checkVisible(line.type, end);
         const from = line.vertexes.find(({id}) => id === stays).point;
         const goal = end.point || (takesOutline(lining, end) ? outlineAnchor(lining, end, from).point : lining.get_point(line.type, end.target, place));
         checkApart(goal, [from]);
+        // A loose end only moves, and at its own place nothing changes at all.
+        if (end.point && line.items[leaves] === 'node' && beside(line, leaves).length === 1) {
+            moveBend(line, leaves, goal);
+            return leaves;
+        }
         const free = addBend(line, [stays, leaves], goal);
         line.deleteByLine(free + ':' + leaves);
-        if (end.point) return;
+        if (end.point) return free;
         const rest = lines().find(one => joined(one, stays, free)), node = rest.getItem(free);
         lining.set_source_node(node);
         lining.target_connect = takesOutline(lining, end) ? outlineAnchor(lining, end, from).anchor : null;
         lining.union_node(end.target, place, end.node || null);
         lining.unselect_source_item();
-        if (!lines().some(one => joined(one, stays, place))) throw new Error(`Cannot lead this line to "${place}": ${notices.at(-1) || 'the editor does not join them. They may be connected already'}.`);
+        if (!lines().some(one => joined(one, stays, place)) || lines().some(({vertexes}) => vertexes.some(({id}) => id === free))) throw new Error(`Cannot lead this line to "${place}": ${notices.at(-1) || 'the editor does not join them. They may be connected already'}.`);
+        return place;
     }
 
     // Stored end points of an opening have to agree with its distance and width.
