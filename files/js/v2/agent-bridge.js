@@ -184,7 +184,7 @@ const agentBridge = (() => {
     function originals() {
         const kept = {WALLS, PILLARS, plan, plans};
         const records = Object.values(copy().walls).filter(({plan, child}) => plan === 'a' && !child).map(wall => ({...wall, p1: point(wall.p1.bak || wall.p1), p2: point(wall.p2.bak || wall.p2)}));
-        const walls = records.map(({id, plan, role, depth, p1, p2}) => Object.assign(Object.create(Wall.prototype), {id, plan, role, depth, p1: new Point(p1), p2: new Point(p2), demount: 0, archive: 0, sectors: {}, holes: {}, sts: {}, eds: {}, neighbors: {}}));
+        const walls = records.map(({id, plan, role, depth, p1, p2}) => Object.assign(Object.create(Wall.prototype), {id, type: 'wall', plan, role, depth, p1: new Point(p1), p2: new Point(p2), demount: 0, archive: 0, sectors: {}, holes: {}, sts: {}, eds: {}, neighbors: {}}));
         const pillars = Object.values(PILLARS).map(pillar => Object.create(pillar, {neighbors: {value: {}}})), corners = ({l1, l2, r1, r2}) => [l1, l2, r2, r1].map(point);
         try {
             [plan, plans] = ['a', 'ab'];

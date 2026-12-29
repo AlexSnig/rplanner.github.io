@@ -728,8 +728,10 @@ const agentCommands = (() => {
             if (gap !== undefined) return [{along, across: side * wall.depth / 2, side, gap}];
             const at = !isAtEnd ? undefined : dot(out, u) <= -0.9 && Math.abs(along - from) <= 1 ? from : dot(out, u) >= 0.9 && Math.abs(along - to) <= 1 ? to : undefined;
             if (at === undefined) return [];
-            const isHere = ({p1, p2}) => Math.abs((seen(p1) + seen(p2)) / 2 - at) <= 2, far = Math.hypot(along - at, Math.max(0, Math.abs(across) - wall.depth / 2));
-            return [{along, across, end: Math.abs(at) < 0.01 ? 'p1' : Math.abs(at - length) < 0.01 ? 'p2' : undefined, gap: (ends && gapToSurface(item.projection, ends.filter(isHere), tips.filter(isHere))) ?? far}];
+            // In a corner the end goes across at an angle, or there is none. Only a record that is not drawn has a square one.
+            const isHere = ({p1, p2}) => Math.abs((seen(p1) + seen(p2)) / 2 - at) <= 2;
+            const far = ends ? gapToSurface(item.projection, ends.filter(isHere), tips.filter(isHere)) : Math.hypot(along - at, Math.max(0, Math.abs(across) - wall.depth / 2));
+            return far === undefined ? [] : [{along, across, end: Math.abs(at) < 0.01 ? 'p1' : Math.abs(at - length) < 0.01 ? 'p2' : undefined, gap: far}];
         });
         return places.sort((a, b) => a.gap - b.gap)[0];
     }
@@ -770,8 +772,8 @@ const agentCommands = (() => {
         const {walls} = bridge.copy(), drawn = drawnNow(bridge);
         return hangingItems().filter(({props, drawing}) => columnsOf(props, drawn, drawing === 'c').length || (drawing === 'a' ? drawn.originals.walls.some(({id, ...wall}) => placeOn(props, walls[id], [wall])) : standingFor(props, walls, drawn).length));
     }
-    // What walls and columns cover of the space of each of them ("inside") and just around it. The core leaves a face as it is when a wall only lies over it, and in
-    // a room that is not closed nothing else tells.
+    // What walls and columns cover of the space of each of them ("inside") and just around it, and the area of a strip
+    // as wide as SLACK along its outline. The core leaves a face as it is when a wall only lies over it, and in a room that is not closed nothing else tells.
     function coveredNow(bridge) {
         const corners = ({sides}) => sides.map(({p1}) => p1), outlines = walls => walls.map(({outline}) => outline), first = bridge.originals();
         const bodies = {a: [...outlines(first.walls), ...first.columns.map(corners)], c: [...outlines(bridge.standing()), ...bridge.columns().map(corners)]};
@@ -780,7 +782,8 @@ const agentCommands = (() => {
                 const [place, size] = spaceOf(ITEMS[id], slack);
                 return bodies[drawing].map(body => cutTo(body, place, size)).filter(shape => shape.length > 2);
             });
-            return [`${drawing} ${id}`, {inside, around}];
+            const [[near, far], [left, right]] = spaceLimits(spaceOf(ITEMS[id])[1]);
+            return [`${drawing} ${id}`, {inside, around, strip: SLACK * 2 * (far - near + right - left)}];
         }));
     }
     // How many square centimetres "now" covers that "before" did not, apart from a strip as wide as coordinates can move by themselves.
@@ -943,12 +946,13 @@ const agentCommands = (() => {
         const hanging = onWalls(), held = heldNow(bridge), covered = coveredNow(bridge), cramped = new Set(inWalls().map(({key}) => key));
         return () => {
             const still = new Map(onWalls().map(({key, isFacing}) => [key, isFacing]));
-            // More of it than before: what is covered anew counts against what has become free.
+            // More of it than before: what is covered anew counts against what has become free. When something has, the strips that do not count can be longer on one side.
             const buried = [...coveredNow(bridge)].filter(([key, now]) => {
-                const before = covered.get(key) || {inside: [], around: []};
-                return newlyCovered(before, now) > newlyCovered(now, before) + 1e-4;
+                const before = covered.get(key) || {inside: [], around: []}, freed = newlyCovered(now, before);
+                return newlyCovered(before, now) > freed + (freed > 1e-4 ? now.strip : 1e-4);
             }).map(([key]) => ({id: key.slice(2)}));
-            return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls(SLACK).filter(({key}) => !cramped.has(key)), ...buried].map(({id}) => id))];
+            // For a device that was covered in part already only the area counts.
+            return [...new Set([...hanging.filter(({key, isFacing}) => !still.has(key) || isFacing && !still.get(key)), ...looseSince(held, bridge), ...inWalls(SLACK).filter(({key}) => !cramped.has(key) && !covered.get(key)?.inside.length), ...buried].map(({id}) => id))];
         };
     }
 

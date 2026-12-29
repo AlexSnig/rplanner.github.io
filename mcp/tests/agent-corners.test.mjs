@@ -95,6 +95,14 @@ test('a socket stays on the box that holds it when the box beside it is deleted'
   assert.deepEqual((await erase(ancient)).deleted.items, [leaning]);
   await drop(column);
   await call('show_sheet', { sheet: 'sockets' });
+  // Two walls that meet have no square end there, and the socket on the box beside them is only on the box.
+  const joined = await box(580, 430), { ids: [upon] } = await call('add_items', { items: [{ name: 'socket', ...at(607, 450.4) }] });
+  const [level, upright] = await add('new', [[300, 470], [600, 470], 40], [[600, 470], [600, 650], 20]);
+  assert.deepEqual((await erase(level)).deleted, { walls: [level] });
+  await call('history', { direction: 'undo' });
+  await call('get_overview');
+  assert.deepEqual((await drop(joined)).deleted.items, [upon]);
+  await erase(level, upright);
   // A socket that is a little off both of them, as after a small move of the box: the end of the wall is where it is drawn, and that is as near as the box.
   const [askew] = await add('new', [[300, 400], [368.47, 414.554], 40]), { id: turned } = await call('add_pillar', { type: 'gypsum_box', point: at(310.977, 442.869), width: 40, height: 40, angle: 192 });
   const { ids: [off] } = await call('add_items', { items: [{ name: 'socket', ...at(600, 212) }] });
@@ -166,6 +174,10 @@ test('a device does not stay in a corner where the face ends before it', async (
   await refused(() => change(coming, { pc: at(633, 476) }, 'pillars'), lost(last));
   await undo();
   await undo();
+  // As much as before in another shape may stay, in either direction, and less as well.
+  const { id: wandering } = await call('add_pillar', { type: 'gypsum_box', point: at(629, 426), width: 40, height: 40 });
+  for (const [x, y] of [[626, 425], [629, 426], [626.005, 425]]) await change(wandering, { pc: at(x, y) }, 'pillars');
+  for (let i = 0; i < 4; i++) await undo();
   // One millimetre more than is allowed is refused, whether the box has touched the space of the socket before or not.
   for (const x of [266.5, 266.4]) {
     const { id: touching } = await call('add_pillar', { type: 'gypsum_box', point: at(x, 423.6), width: 40, height: 40 });
@@ -265,4 +277,44 @@ test('an edit far away does not touch a device that is covered in part', async (
   }
   await call('delete_objects', { collection: 'pillars', ids: [far] });
   await erase(slope);
+});
+
+test('a device that has nothing to lose does not stop an edit', async () => {
+  // As after a careless drag in the editor.
+  const put = (id, angle, x, y) => page.evaluate(([id, angle, x, y]) => {
+    const doc = agentBridge.copy(), item = doc.items[id], out = { x: Math.sin(angle * Math.PI / 180), y: -Math.cos(angle * Math.PI / 180) }, away = Math.hypot(item.pc.x - item.projection.x, item.pc.y - item.projection.y);
+    Object.assign(item, { angle, projection: { x, y }, pc: { x: x + away * out.x, y: y + away * out.y } });
+    agentBridge.restore(doc);
+    agentBridge.drawWithRooms();
+    project.localSave();
+  }, [id, angle, x, y]);
+  const tryMoves = async (id, ...places) => {
+    for (const [x, y] of places) {
+      await change(id, { pc: at(x, y) }, 'pillars');
+      await call('history', { direction: 'undo' });
+      await call('get_overview');
+    }
+  };
+  // The socket is a little beside every face, and the box that moves to it does not cover more of it.
+  const { ids: [astray] } = await call('add_items', { items: [{ name: 'socket', ...at(600, 212) }] });
+  const own = await add('new', [[380, 380], [490, 380], 40], [[380, 380], [380, 490], 20], [[380, 380], [270, 380], 20]);
+  const { id: moving } = await call('add_pillar', { type: 'gypsum_box', point: at(410, 370), width: 40, height: 40 });
+  await put(astray, 270, 380, 360);
+  await call('get_overview');
+  await tryMoves(moving, [400, 365], [400, 373], [405, 380]);
+  await call('delete_objects', { collection: 'pillars', ids: [moving] });
+  await erase(...own);
+  // Half of the board is in a wall already, and that stays so.
+  const old = await add('existing', [[650, 380], [540, 380], 40], [[540, 380], [540, 270], 20], [[540, 490], [540, 380], 20]), { ids: [board] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(600, 212) }] });
+  await call('show_sheet', { sheet: 'init' });
+  // Where two of them meet the editor draws no end, and the copies of the original plan have none either.
+  const ends = await page.evaluate(ids => {
+    const list = lines => lines.map(({ p1, p2 }) => [p1.x, p1.y, p2.x, p2.y].map(value => Math.round(value * 100) / 100).join()).sort(), { walls } = agentBridge.originals();
+    return ids.map(id => [list(walls.find(wall => wall.id === id).ends), list([...WALLS[id].edges.s, ...WALLS[id].edges.e])]);
+  }, old);
+  for (const [worked, drawn] of ends) assert.deepEqual(worked, drawn);
+  const { id: column } = await call('add_pillar', { point: at(540, 370), width: 20, height: 40 });
+  await put(board, 0, 530, 380);
+  await call('show_sheet', { sheet: 'sockets' });
+  await tryMoves(column, [540, 350], [541, 367], [560, 370]);
 });
