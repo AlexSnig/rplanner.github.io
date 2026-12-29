@@ -7715,6 +7715,11 @@ a.pointer {
 #boards_content label > span, #boards_content th, .boards_hint { font-size: 12px; font-weight: 400; }
 .boards_settings { display: grid; grid-template-columns: 1fr 1.4fr 1.4fr 90px 90px; gap: 8px 12px; }
 #boards_content .boards_settings p { grid-column: 1 / 3; align-self: center; margin: 0; }
+.boards_supply { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; margin-bottom: 8px; }
+.boards_supply > :nth-child(5) { grid-column: span 2; }
+.boards_calculation .boards_table td { white-space: nowrap; }
+#boards_content .boards_calculation p { margin: 0 0 8px; }
+#boards_dialog .boards_calculation .boards_number { width: 84px; }
 .boards_actions { display: flex; grid-column: 3 / 6; justify-content: flex-end; gap: 8px; }
 #boards_content .boards_warning { color: #a02d23; }
 .boards_checks { border: 1px solid #dfe5e8; border-radius: 4px; padding: 8px 12px; }
@@ -7751,7 +7756,7 @@ a.pointer {
 .boards_table td select { width: 100%; max-width: 230px; }
 #boards_dialog .boards_number { width: 56px; }
 @media (max-width: 640px) {
-  .boards_settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .boards_settings, .boards_supply { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #boards_content .boards_settings p, .boards_actions { grid-column: 1 / 3; }
   .boards_actions { justify-content: flex-start; }
   .boards_device { flex-wrap: wrap; }

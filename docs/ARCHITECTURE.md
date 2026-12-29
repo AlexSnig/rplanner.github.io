@@ -17,6 +17,7 @@
 | Висоти приміщення та виробів, стяжка, опуск або підйом кабелю, межі прорізів | [mounting-heights.js](../files/js/v2/mounting-heights.js) |
 | Щити, живлення апаратів, лінії, кабелі ліній, модулі та CSV | [boards.js](../files/js/v2/boards.js) |
 | Перевірки щита за ДБН і ПУЕ | [board-checks.js](../files/js/v2/board-checks.js) |
+| Струм, втрата напруги, коротке замикання й потужність вводу | [circuit-calc.js](../files/js/v2/circuit-calc.js) |
 | Однолінійна схема, DIN-рейка, символи й поділ на аркуші | [board-diagram.js](../files/js/v2/board-diagram.js) |
 | Наліпки 1:1, перелік ліній на дверцята та бирки кабелів | [board-labels.js](../files/js/v2/board-labels.js) |
 | Бланк вимірювань | [board-protocol.js](../files/js/v2/board-protocol.js) |

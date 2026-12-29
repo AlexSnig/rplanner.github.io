@@ -47,8 +47,8 @@ test('every clause of the norms is complete', () => {
 
 test('the clauses that remarks cite are in the index word for word', () => {
   const cited = {
-    dbn_2_5_23_2025: ['7.22', '7.23', '7.24', '7.25', '7.26', '7.27', '8.4', '8.6', '8.7', 'Таблиця 8.1', '13.1', '14.6', 'Д.3.2', 'Д.3.5', 'Д.3.6', 'И.2', 'И.8', 'И.9'],
-    pue_2026: ['1.1.13', '1.7.69', '3.1.32'], napb_2014: ['IV.1.12', 'IV.1.16', 'IV.1.17'],
+    dbn_2_5_23_2025: ['5.11', 'Таблиця 6.1', '6.1.9', 'Таблиця 6.2', '6.1.11', 'Таблиця 6.5', '7.22', '7.23', '7.24', '7.25', '7.26', '7.27', '8.4', '8.5', '8.6', '8.7', 'Таблиця 8.1', '13.1', '14.6', 'Д.3.2', 'Д.3.5', 'Д.3.6', 'И.2', 'И.8', 'И.9'],
+    pue_2026: ['1.1.13', '1.7.62', '1.7.69', '1.7.81', '1.7.82', 'Таблиця 2.1.16', '3.1.11', '3.1.12', '3.1.17', '3.1.32', '6.2.10'], napb_2014: ['IV.1.12', 'IV.1.16', 'IV.1.17'],
   };
   for (const [doc, clauses] of Object.entries(cited)) for (const clause of clauses) {
     assert.equal(norms.clauses.find(entry => entry.doc === doc && entry.clause === clause)?.verbatim, true, `${doc} ${clause}`);
@@ -80,9 +80,12 @@ test('search does not depend on the form of a word', () => {
   assert.equal(first('НАПБ А.01.001-2014 IV.1.12'), 'napb_2014 IV.1.12');
   // The way remarks cite clauses.
   for (const [query, clauses] of [['п. 8.7, ПУЕ:2026 п. 3.1.32', ['dbn_2_5_23_2025 8.7', 'pue_2026 3.1.32']], ['п. 7.27, ПУЕ:2026 п. 1.1.13', ['dbn_2_5_23_2025 7.27', 'pue_2026 1.1.13']],
-    ['НАПБ А.01.001-2014 п. IV.1.12, IV.1.17', ['napb_2014 IV.1.12', 'napb_2014 IV.1.17']], ['п. 7.49 ДБН В.2.2-15, п. 3.1.32 ПУЕ', ['dbn_2_2_15_2019 7.49', 'pue_2026 3.1.32']]]) {
+    ['НАПБ А.01.001-2014 п. IV.1.12, IV.1.17', ['napb_2014 IV.1.12', 'napb_2014 IV.1.17']], ['п. 7.49 ДБН В.2.2-15, п. 3.1.32 ПУЕ', ['dbn_2_2_15_2019 7.49', 'pue_2026 3.1.32']],
+    ['п. 5.11, ПУЕ:2026 табл. 2.1.16', ['dbn_2_5_23_2025 5.11', 'pue_2026 Таблиця 2.1.16']], ['п. 8.5, табл. 6.1', ['dbn_2_5_23_2025 8.5', 'dbn_2_5_23_2025 Таблиця 6.1']]]) {
     assert.deepEqual(norms.search(query, 2).map(({ clause }) => `${clause.doc} ${clause.clause}`).sort(), clauses, query);
   }
+  // A table names stoves in every row, but the rule for their line is in 7.23.
+  for (const query of ['плита', 'переріз для плити', 'електрична плита']) assert.equal(found(query)[0], '7.23', query);
   assert.notEqual(found('плита 7.2 кВт')[0], '7.2', 'a power is not a number of a clause');
   assert.deepEqual(found('цемент щебінь'), []);
   assert.deepEqual(synonyms.filter(word => !norms.has(word)), [], 'words that the norms do not use');

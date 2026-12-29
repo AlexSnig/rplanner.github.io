@@ -40,7 +40,8 @@ const place = async (name, x, y) => (await call('add_items', { items: [{ name, .
 const cable = async (type, ...path) => (await call('connect', { type, path: path.map(end => typeof end === 'string' ? { id: end } : end) })).created.cables_socket[0];
 const savedPlan = async () => openPlan(JSON.parse(await readFile((await call('export_plan', { name: `norms-${++saves}.plan` })).path, 'utf8')));
 const same = async () => {
-  const { findings } = await call('check_boards'), saved = await savedPlan();
+  // A saved plan has no lengths with rises and drops, so nothing is calculated for it.
+  const findings = (await call('check_boards')).findings.filter(({ source }) => source !== 'calculation'), saved = await savedPlan();
   assert.deepEqual(saved.findings, findings);
   const kinds = await page.evaluate(() => {
     const consumers = boardChecks.drawn(), { lines } = boards.survey();

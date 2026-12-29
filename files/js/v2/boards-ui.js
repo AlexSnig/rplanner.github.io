@@ -115,7 +115,7 @@ const boardsUi = (() => {
         const survey = boards.survey();
         return [
             el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
-            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), sheets(board, survey), parts(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
+            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), calculation(board, survey), sheets(board, survey), parts(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
         ];
     }
 
@@ -147,7 +147,7 @@ const boardsUi = (() => {
     // Remarks of board-checks.js about this board.
     function checks(board, survey) {
         if (!board.devices.length && !board.lines.length) return '';
-        const found = boardChecks.check(survey).filter(remark => remark.board === board.id);
+        const found = [...boardChecks.check(survey), ...circuitCalc.check(survey)].filter(remark => remark.board === board.id);
         const groups = Object.entries({must: 'Замечания', advice: 'Рекомендации', unknown: 'Не проверено'})
             .map(([level, title]) => ({level, title, remarks: found.filter(remark => remark.level === level)})).filter(({remarks}) => remarks.length);
         const details = el('details', {open: checksOpen},
@@ -157,7 +157,7 @@ const boardsUi = (() => {
                 el('h4', {textContent: title}),
                 el('ul', {className: 'boards_' + level}, ...remarks.map(({text, clause}) => el('li', {}, text + ' ', clause && el('small', {textContent: clause}))))
             ]),
-            el('p', {className: 'boards_hint', textContent: 'Проверяется только то, что внесено в щит и начерчено на плане. Нагрузка, токи короткого замыкания и падение напряжения не рассчитываются. Если нагруженные кабели лежат пучком или в жарком месте, номинал автомата должен быть меньше.'}));
+            el('p', {className: 'boards_hint', textContent: 'Проверяется только то, что внесено в щит и начерчено на плане. Если нагруженные кабели лежат пучком или в жарком месте, номинал автомата должен быть меньше.'}));
         details.ontoggle = () => { checksOpen = details.open; };
         return el('section', {className: 'boards_checks'}, details);
     }
@@ -243,6 +243,45 @@ const boardsUi = (() => {
                 el('thead', {}, el('tr', {}, ...head.map(textContent => el('th', {textContent})))),
                 el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map(cell => el('td', {}, cell))))))) : '',
             button('add_line', '＋ Линия', () => commit(() => boards.setLine(board.id, {}))));
+    }
+
+    // ---- the calculation ----
+
+    // Loads and the measured loop are typed in here, next to what they decide. An empty cell of a result says what is missing.
+    function calculation(board, survey) {
+        if (!board.lines.length) return '';
+        const reach = circuitCalc.reaches(survey), supply = circuitCalc.supply(board), inlet = circuitCalc.inletOf(board, reach);
+        const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
+        const known = (value, digits, unit) => value === null ? '—' : value.toFixed(digits).replace('.', ',') + unit;
+        const pick = (field, first) => labelled(boards.SUPPLY[field].title, choice(field, [['', first], ...Object.entries(boards.SUPPLY[field].values)], board[field], value => set({[field]: value})));
+        const head = ['Линия', 'Нагрузка, Вт', 'cos φ', 'Ток', 'Путь', 'Потеря', 'КЗ L–PE', 'КЗ L–N', 'Нужно автомату', 'Петля не больше'];
+        const measured = (field, title, above) => labelled(title, number(field, board[field], value => set({[field]: value}), {min: 0.01, max: 2000, placeholder: board[field] || !above ? 'измерьте' : known(above, 2, '')}));
+        const rows = circuitCalc.results(survey, reach).filter(result => result.board === board).map(({line, current, basis, metres: way, drop, why, fault, faultN, trip, highestLoop}) => {
+            const put = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));
+            return [
+                boards.lineTitle(line),
+                number('load:' + line.id, line.load, load => put({load}), {min: 1, max: 1000000, className: 'boards_number', ariaLabel: 'Нагрузка линии ' + line.number}),
+                number('cos:' + line.id, line.cos, cos => put({cos}), {min: 0.1, max: 1, className: 'boards_number', placeholder: '1', ariaLabel: 'cos φ линии ' + line.number}),
+                known(current, 1, ' А') + (basis === 'breaker' ? ' (автомат)' : ''), known(way, 1, ' м'), (drop !== null && why.length ? 'до ' : '') + known(drop, 1, ' %'),
+                known(fault, 0, ' А'), known(faultN, 0, ' А'), known(trip, 0, ' А'), highestLoop === null ? '—' : highestLoop > 0 ? known(Math.floor(highestLoop * 100) / 100, 2, ' Ом') : 'линия слишком длинная'
+            ];
+        });
+        const power = supply && (supply.power ? `Расчётная мощность ввода ${known(supply.power, 1, ' кВт')}` + (supply.current ? `, ток ${known(supply.current, 1, ' А')}${supply.phases === 3 ? ' на фазу' : ''} при cos φ ${known(supply.cos, 2, '')}.` : '.')
+            : '');
+        const greatest = circuitCalc.greatestFault(board, inlet);
+        return el('section', {className: 'boards_calculation'}, el('h3', {textContent: 'Расчёт линий'}),
+            el('div', {className: 'boards_supply'},
+                pick('earthing', board.fed_by ? 'Как в щите выше' : 'Не указано'),
+                measured('loop', 'Петля L–PE, Ом', inlet.loop), measured('loop_n', 'Петля L–N, Ом', inlet.loopN),
+                !board.fed_by && labelled('Разрешено, кВт', number('allowed', board.allowed, allowed => set({allowed}), {min: 0.1, max: 10000})),
+                !board.fed_by && pick('dwelling', 'Не указано'),
+                supply?.isHouse && labelled('Все приборы, кВт', number('declared', board.declared, declared => set({declared}), {min: 0.1, max: 10000}))),
+            power ? el('p', {textContent: power}) : '',
+            greatest ? el('p', {textContent: `Наибольший ток короткого замыкания у щита около ${known(Math.ceil(greatest / 100) / 10, 1, ' кА')}.`}) : '',
+            el('div', {className: 'boards_table'}, el('table', {},
+                el('thead', {}, el('tr', {}, ...head.map(textContent => el('th', {textContent})))),
+                el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map(cell => el('td', {}, cell))))))),
+            el('p', {className: 'boards_hint', textContent: 'Пока нагрузка не указана, линия считается нагруженной на весь автомат. Путь — до самой дальней точки со всеми подъёмами, для света ещё и к выключателю. Потеря напряжения считается от ввода, для тёплых жил. Токи короткого замыкания (КЗ) — в конце линии, с запасом на нагрев жил. Расчёт не заменяет измерений после монтажа.'}));
     }
 
     // ---- the diagram and the rail ----

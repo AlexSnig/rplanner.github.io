@@ -7,7 +7,7 @@
 //            "unknown" = something is not filled in, so a rule could not be checked
 //     clause = where the rule comes from, ДБН unless named. The only rule without one is OWNER: nothing here is made up.
 //
-// It knows only what is on the plan. Load, short-circuit currents and voltage drop are not calculated.
+// It knows only what is on the plan. circuit-calc.js calculates load, short-circuit currents and voltage drop.
 const boardChecks = (() => {
     const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
 
@@ -290,6 +290,6 @@ const boardChecks = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {highest, check, sectionOf, hasRcd, bathrooms, drawn};
+    return {highest, check, sectionOf, hasBreaker, hasRcd, bathrooms, drawn};
 })();
 if (typeof module !== 'undefined') module.exports = boardChecks;
