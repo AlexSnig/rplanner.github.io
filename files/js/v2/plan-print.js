@@ -33,17 +33,53 @@ const planPrint = (() => {
         }
     };
 
+    const isPageNumber = text => typeof text === 'string' && text.startsWith(l10n.pdf_title_page + ' ') && /^\d+$/.test(text.slice(l10n.pdf_title_page.length + 1));
+
+    // The core draws the elevations of the walls after all sheets. They belong behind the sheet that shows where these walls are.
+    function bringElevations(pdf, labels) {
+        const isElevation = label => label?.sheet === 'projections', sheet = labels.findIndex(isElevation);
+        let place = sheet;
+        for (let page = sheet + 1; sheet > 0 && page < labels.length; page++) {
+            if (!isElevation(labels[page]) || page === ++place) continue;
+            pdf.movePage(page, place);
+            for (const list of [labels, pdf.annotationPlugin.annotations]) list.splice(place, 0, ...list.splice(page, 1)); // the library leaves the links behind
+        }
+    }
+
+    // The core prints the sheets in the order of its list, people know the order of the tabs.
+    function followTabs() {
+        const tabs = [...document.querySelectorAll('#groups_navi .groups_navi_item')].map(tab => rename_plan(tab.dataset.plan));
+        const place = ({sys}) => tabs.includes(sys) ? tabs.indexOf(sys) : tabs.length;
+        plan_names.sort((a, b) => place(a) - place(b));
+    }
+
     // Every PDF of the core goes through text(x, y, text, …), the drawing too: there a matrix follows.
     jsPDF.API.events.push(['initialized', function() {
-        const write = this.text;
+        const write = this.text, output = this.output, labels = []; // labels[page] = the number of the page, to be written later
         this.text = function(x, y, text, ...rest) {
             if (typeof text === 'string' && text.includes(OWN)) return write.call(this, x, y, text.replaceAll(OWN, ''), ...rest);
+            if (typeof project !== 'undefined' && project.print_mode && isPageNumber(text)) {
+                labels[this.internal.getCurrentPageInfo().pageNumber] = {sheet: plan, place: [x, y], rest};
+                return this;
+            }
             const own = typeof project !== 'undefined' && project.print_mode && typeof text === 'string' ? say(text) : text;
             if (own !== text && typeof rest[1] === 'object' && rest[1]) {
                 const width = value => this.getStringUnitWidth(value) * this.internal.getFontSize();
                 x += (width(text) - width(own)) / 2; // a caption stays in the middle of its place
             }
             return write.call(this, x, y, own, ...rest);
+        };
+        this.output = function(...args) {
+            if (labels.length) {
+                bringElevations(this, labels);
+                this.setFont('Isocpeur').setFontSize(16).setTextColor('#ffffff'); // as in the core
+                labels.forEach(({place, rest}, page) => {
+                    this.setPage(page);
+                    write.call(this, ...place, say(`${l10n.pdf_title_page} ${page}`), ...rest);
+                });
+                labels.length = 0;
+            }
+            return output.apply(this, args);
         };
     }]);
 
@@ -124,6 +160,7 @@ const planPrint = (() => {
     }
 
     $(() => {
+        followTabs();
         PDFUploader.prototype.isCompatible = () => true;
         PDFUploader.prototype.upload = function() { this.callback_error(); }; // the core saves the file itself then
         document.getElementById('save_pdf').onclick = save;

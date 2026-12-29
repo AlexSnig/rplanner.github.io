@@ -62,6 +62,39 @@ test('all sheets are saved as one Ukrainian PDF, and the plan stays as it was', 
   await call('add_items', { items: [{ name: 'socket', ...at(500, 690) }] });
 });
 
+test('the PDF follows the order of the tabs, with the elevations of walls behind their sheet', async () => {
+  await call('show_sheet', { sheet: 'styazhka' }); // the last tab
+  await call('add_note', { text: 'Примітка', point: at(400, 300) });
+  await page.evaluate(() => {
+    Object.values(COMMENTS).find(({ text }) => text === 'Примітка').url = 'https://example.com/note';
+    window.texts = [];
+    jsPDF.API.events.push(['initialized', function() {
+      const { text: write, movePage } = this;
+      this.text = function(...args) { texts.push({ page: this.internal.getCurrentPageInfo().pageNumber, text: args[2] }); return write.apply(this, args); };
+      this.movePage = function(from, to) {
+        for (const one of texts) one.page = one.page === from ? to : one.page >= to && one.page < from ? one.page + 1 : one.page;
+        return movePage.call(this, from, to);
+      };
+    }]);
+  });
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20000 }), page.locator('#save_pdf').click()]);
+  const file = (await readFile(await download.path())).toString('latin1');
+  const links = file.match(/\/Type \/Page\b[^]*?endobj/g).map(record => record.includes('https://example.com/note'));
+  const { texts, tabs } = await page.evaluate(() => ({
+    texts, tabs: [...new Set([...document.querySelectorAll('#groups_navi .groups_navi_item')].map(tab => printLanguage.say(tab.textContent.trim())))],
+  }));
+  const pages = links.map((_, i) => texts.filter(one => one.page === i + 1).map(({ text }) => text));
+  const isElevation = text => String(text).startsWith('Розгортки стін. '), titles = pages.map(list => list.find(text => tabs.includes(text) || isElevation(text)));
+  const sheets = titles.filter(title => !isElevation(title)), place = titles.indexOf('Розгортки стін'), count = titles.length - sheets.length;
+  assert.deepEqual(sheets, tabs.filter(tab => sheets.includes(tab)));
+  assert(count > 0 && place > 0 && place + count < titles.length - 1, 'there are elevations and sheets behind them: ' + titles);
+  assert(titles.slice(place + 1, place + 1 + count).every(isElevation), String(titles));
+  assert.deepEqual(pages.map(list => list.filter(text => /^Аркуш \d+$/.test(text))), pages.map((_, i) => [`Аркуш ${i + 1}`]));
+  assert.deepEqual(titles.filter((_, i) => links[i]), [tabs.at(-1)]);
+  await page.waitForFunction(() => !project.print_mode && $('#fog').is(':hidden'));
+  await call('get_overview');
+});
+
 test('the sheet on the screen is printed in Ukrainian and shown in Russian', async () => {
   await call('show_sheet', { sheet: 'sockets' });
   const captions = () => page.evaluate(() => [...document.querySelectorAll('#main_svg text')].map(node => node.textContent).filter(text => /щиток/.test(text)));
