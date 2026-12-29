@@ -152,8 +152,9 @@ test('the wiring of a board along the ceiling changes the lengths', async () => 
   // One board decides for the whole plan.
   const second = await place('electric_shield', 600, 690);
   await refused(() => set(second, { wiring: 'ceiling' }), new RegExp(`as board "${shield}" says`));
-  await call('delete_objects', { collection: 'items', ids: [second] });
   await call('delete_objects', { collection: 'cables_socket', ids: [cable] });
+  await refused(() => set(second, { wiring: 'ceiling' }), new RegExp(`as board "${shield}" says`));
+  await call('delete_objects', { collection: 'items', ids: [second] });
 });
 
 test('set_devices says what a device does not have', async () => {
@@ -224,6 +225,9 @@ test('a line led to a device of another line joins it, unless that makes a loop'
   }, [third, one]);
   await saved(page);
   assert.equal((await lines()).some(({ points }) => points.filter(({ id }) => id === shield).length === 2), true);
+  // But no other loop may take its place.
+  const ring = (await lines()).find(({ points }) => points.filter(({ id }) => id === shield).length === 2), closing = ring.segments.find(pair => pair.includes(shield) && pair.includes(third) || pair.includes(shield) && pair.includes(bend));
+  await refused(() => edit(ring.id, { action: 'reconnect', segment: [closing.find(id => id !== shield), shield], to: { id: other } }), /loop|Cannot lead this line/);
   const apart = await wire(at(300, 300), at(400, 300)), { segments: [pair] } = (await lines()).find(({ id }) => id === apart);
   await edit(apart, { action: 'reconnect', segment: pair, to: at(400, 350) });
   await clear();
@@ -260,6 +264,19 @@ test('a cable is not cut off, joined or led in a ring by a wrong end', async () 
   const { lines: [joinedNow], lines_note } = await edit(loose, { action: 'reconnect', segment: [one, start], to: { id: single } });
   assert.deepEqual([joins(joinedNow, one, other), lines_note], [true, undefined]);
   await clear();
+  // The reply leaves out a cable of another type between the same two points.
+  await call('connect', { type: 'wire_earth_3_15', path: [{ id: shield }, { id: other }] });
+  const own = await wire(shield, at(300, 300)), tail = (await lines()).find(line => line.id === own).points.find(({ type }) => type === 'node').id;
+  assert.deepEqual((await edit(own, { action: 'reconnect', segment: [shield, tail], to: { id: single } })).lines.map(({ type }) => type), ['wire_3_25']);
+  await clear();
+  // Two sockets above each other are joined straight.
+  const { from_left } = await seen(single), high = await place('socket', 886, 300);
+  await set(high, { from_left: from_left + 6, height: 110 });
+  const upright = await wire(other, at(700, 450), await post(high)), middle = (await lines())[0].points.find(({ type }) => type === 'node').id;
+  const { lines: [direct] } = await edit(upright, { action: 'remove_bend', bend: middle });
+  assert(joins(direct, other, await post(high)) && direct.points.length === 2, JSON.stringify(direct));
+  await clear();
+  await call('delete_objects', { collection: 'items', ids: [high] });
   // Without the bend its neighbours would be 5 cm apart.
   const sharp = await wire(at(300, 300), at(400, 300), at(300, 305)), tip = (await lines())[0].points.find(({ point }) => point.x === 400).id;
   await refused(() => edit(sharp, { action: 'remove_bend', bend: tip }), /at least 10 cm apart/);

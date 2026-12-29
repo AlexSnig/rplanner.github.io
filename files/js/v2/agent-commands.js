@@ -2078,8 +2078,9 @@ const agentCommands = (() => {
         if (wiring) {
             const direction = global_tools[props.name].custom_options?.electric_direction;
             if (!direction) throw new Error(`${what} is not a board. The cables of other devices are laid as the sheet of wiring says.`);
-            // The core lays the cables of the whole plan as one board says: the first one with a cable for sockets.
-            const main = Object.values(CABLES_SOCKET)[0]?.getElectricShield()?.props.id;
+            // The core lays the cables of the whole plan as one board says: the first one with a cable for sockets, or the first one.
+            const all = Object.values(ITEMS), [cable] = Object.values(CABLES_SOCKET), isNew = ({props}) => ['electric_shield', 'electric_shield_internal'].includes(props.name);
+            const main = (cable ? cable.getElectricShield() : all.find(isNew) || item)?.props.id;
             if (main && main !== props.id) throw new Error(`${what} does not decide about the wiring: all cables of the plan run as board "${main}" says. Set it there, and it counts for every board.`);
             setOption('electric_direction', Object.values(direction.options), DIRECTIONS[wiring]);
         }
@@ -2122,7 +2123,7 @@ const agentCommands = (() => {
             return sheet ? rename_plan(sheet) || sheet : bridge.activeSheet();
         },
         run({collection, id, action, segment, bend, to}, bridge, notices) {
-            const line = record(collection, id), lining = line.getLining(), known = new Set(Object.keys(storages()[collection]));
+            const line = record(collection, id), lining = line.getLining(), shown = one => JSON.stringify(describe(collection, one)), before = new Map(Object.values(storages()[collection]).map(one => [one.id, shown(one)]));
             const needs = {reconnect: ['segment', 'to'], remove_segment: ['segment'], add_bend: ['segment', 'to'], move_bend: ['bend', 'to'], remove_bend: ['bend']}[action];
             const given = {segment, bend, to}, missing = needs.filter(name => !given[name]), extra = Object.keys(given).filter(name => given[name] && !needs.includes(name));
             if (missing.length || extra.length) throw new Error(`"${action}" takes ${needs.map(name => `"${name}"`).join(' and ')}${extra.length ? `, not "${extra[0]}"` : ''}.`);
@@ -2135,7 +2136,6 @@ const agentCommands = (() => {
                 throw new Error(`"${bend}" is not a bend of this line. ${bends.length ? 'Its bends: ' + bends.join(', ') : 'It has none'}.`);
             }
             if (action !== 'reconnect' && to && !('x' in to)) throw new Error(`"${action}" takes a free point as "to": {"x": number, "y": number}.`);
-            let reached;
             if (action === 'remove_segment') line.deleteByLine(segment.join(':'));
             else if (action === 'add_bend') checkApart(to, beside(line, addBend(line, segment, to)));
             else if (action === 'move_bend') {
@@ -2144,12 +2144,12 @@ const agentCommands = (() => {
             } else if (action === 'remove_bend') {
                 const count = segments.filter(pair => pair.includes(bend)).length;
                 if (count !== 2) throw new Error(count === 1 ? `"${bend}" is a loose end. Use "remove_segment" to shorten the line or "reconnect" to join it.` : `${count} segments meet at "${bend}", so it cannot be straightened.`);
-                const [one, other] = beside(line, bend);
-                checkApart(one, [other]);
+                const [one, other] = ends(line, bend);
+                if ([one, other].some(({type}) => type === 'node')) checkApart(one.point, [other.point]); // two devices can hang above each other
                 line.unionLine(bend);
                 line.draw();
-            } else reached = refuseLoops(lining, () => reconnect(line, segment, to, notices));
-            const now = Object.values(storages()[collection]).filter(one => one.id === id || !known.has(one.id) || (reached && joined(one, segment[0], reached)));
+            } else reconnect(line, segment, to, notices);
+            const now = Object.values(storages()[collection]).filter(one => one.id === id || shown(one) !== before.get(one.id));
             return {lines: now.map(one => describe(collection, one)), ...(!now.length && {lines_note: 'It was the only segment, so the line is gone.'})};
         }
     });
@@ -2159,9 +2159,9 @@ const agentCommands = (() => {
         if (points.some(other => LIB.distance(p, other) < APART)) throw new Error(`Points of a line must be at least ${APART} cm apart.`);
     }
 
-    // Where the points beside this one are.
-    const beside = (line, id) => segmentsOf(line).map(pair => pair.map(index => line.vertexes[index])).filter(pair => pair.some(vertex => vertex.id === id))
-        .map(([from, to]) => (from.id === id ? to : from).point);
+    // The points beside this one, and where they are.
+    const ends = (line, id) => segmentsOf(line).map(pair => pair.map(index => line.vertexes[index])).filter(pair => pair.some(vertex => vertex.id === id)).map(([from, to]) => from.id === id ? to : from);
+    const beside = (line, id) => ends(line, id).map(({point}) => point);
 
     function moveBend(line, id, to) {
         const node = line.getItem(id);
@@ -2183,7 +2183,6 @@ const agentCommands = (() => {
 
     const joined = (line, from, to) => segmentsOf(line).some(pair => pair.some(index => line.vertexes[index].id === from) && pair.some(index => line.vertexes[index].id === to));
 
-    // Returns the ID of the point where the segment ends now.
     // The mouse moves only free ends. So a new bend divides the segment, the piece behind it goes, and what is left is a free end at
     // the new place. It is dropped on the object there as by the mouse, and the core joins the two lines when the object has one.
     function reconnect(line, [stays, leaves], to, notices) {
@@ -2198,18 +2197,17 @@ const agentCommands = (() => {
         // A loose end only moves, and at its own place nothing changes at all.
         if (end.point && line.items[leaves] === 'node' && beside(line, leaves).length === 1) {
             moveBend(line, leaves, goal);
-            return leaves;
+            return;
         }
         const free = addBend(line, [stays, leaves], goal);
         line.deleteByLine(free + ':' + leaves);
-        if (end.point) return free;
+        if (end.point) return;
         const rest = lines().find(one => joined(one, stays, free)), node = rest.getItem(free);
         lining.set_source_node(node);
         lining.target_connect = takesOutline(lining, end) ? outlineAnchor(lining, end, from).anchor : null;
-        lining.union_node(end.target, place, end.node || null);
+        refuseLoops(lining, () => lining.union_node(end.target, place, end.node || null)); // counted after the cut: another loop may not take the place of one that it has opened
         lining.unselect_source_item();
         if (!lines().some(one => joined(one, stays, place)) || lines().some(({vertexes}) => vertexes.some(({id}) => id === free))) throw new Error(`Cannot lead this line to "${place}": ${notices.at(-1) || 'the editor does not join them. They may be connected already'}.`);
-        return place;
     }
 
     // Stored end points of an opening have to agree with its distance and width.
