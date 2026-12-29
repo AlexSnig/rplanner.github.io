@@ -1,7 +1,7 @@
 // Sockets and boards in corners, on the ends of walls and beside boxes: which object holds them, and what may cover them.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { at, startEditor } from './harness.mjs';
+import { at, connected, saved, startEditor } from './harness.mjs';
 
 const editor = await startEditor(), { call, refused } = editor;
 after(editor.close);
@@ -317,4 +317,38 @@ test('a device that has nothing to lose does not stop an edit', async () => {
   await put(board, 0, 530, 380);
   await call('show_sheet', { sheet: 'sockets' });
   await tryMoves(column, [540, 350], [541, 367], [560, 370]);
+});
+
+test('the save after an undo or a reload does not move the corners of a room', async () => {
+  // The corner of this box draws the end of the wall to itself, and with it a corner of the room, from 780 to 779 cm.
+  const [wall] = await add('existing', [[750, 440], [750, 650], 60]), { id: box } = await call('add_pillar', { type: 'gypsum_box', point: at(799, 459.7), width: 40, height: 40 });
+  const revision = async () => (await call('get_overview')).revision, corners = () => page.evaluate(() => Object.values(ROOMS2).flatMap(({ edges }) => edges.map(({ p1 }) => Math.round(p1.x))));
+  const save = async () => {
+    await page.evaluate(() => localProject.schedule());
+    await saved(page);
+  };
+  // A step remembers its sheet, and the editor builds the rooms only on the sheet of new walls.
+  await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(300, 212) }] });
+  const was = await revision();
+  assert((await corners()).includes(779));
+  await call('delete_objects', { collection: 'pillars', ids: [box] });
+  const without = await revision();
+  assert(!(await corners()).includes(779));
+  for (const [direction, expected] of [['undo', was], ['redo', without], ['undo', was]]) {
+    await call('history', { direction });
+    assert.equal(await revision(), expected, direction);
+    await save();
+    assert.equal(await revision(), expected, `the save after ${direction}`);
+  }
+  for (const sheet of ['init', 'break_walls']) {
+    await call('show_sheet', { sheet });
+    await save();
+    await page.reload();
+    await connected(page);
+    assert.equal((await call('get_overview')).sheet, sheet);
+    assert.equal(await revision(), was, `a reload on ${sheet}`);
+    await save();
+    assert.equal(await revision(), was, `the save after a reload on ${sheet}`);
+  }
+  await erase(wall);
 });

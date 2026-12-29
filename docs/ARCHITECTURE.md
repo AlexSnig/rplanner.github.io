@@ -92,4 +92,4 @@ git log --oneline HEAD..upstream/v2
 - `files/css/planner_ui.css` містить стилі форку.
 - `files/js/equipment.js` відкриває `window.downloadCsv` для `boards-ui.js`.
 
-Якщо upstream замінив файл ядра, перенесіть виклики `lightingControls`, `wiringLayers`, `mountingHeights`, `boards`, `boardsUi`, `localProject`, `wallElevations` та `upgradePlannerPlan`. Звірте зі змінами у diff, перевірте шлях до нового файлу в `index.html` і виконайте [повну перевірку](TESTING.md).
+Якщо upstream замінив файл ядра, перенесіть виклики `lightingControls`, `wiringLayers`, `mountingHeights`, `boards`, `boardsUi`, `localProject`, `wallElevations` та `upgradePlannerPlan`. Перенесіть і умову в `project.restore`, яка на аркушах `init` і `break_walls` спершу малює аркуш нових стін: лише там ядро будує кімнати, і без неї перше автозбереження після скасування чи відкриття плану зсуває їхні кути. Звірте зі змінами у diff, перевірте шлях до нового файлу в `index.html` і виконайте [повну перевірку](TESTING.md).
