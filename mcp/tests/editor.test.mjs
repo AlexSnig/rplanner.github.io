@@ -54,7 +54,7 @@ test('places items, snaps them to walls and rolls back bad ones', async () => {
   const count = objects.length;
   await assert.rejects(call('add_items', { items: [{ name: 'socket', ...at(300, 225) }, { name: 'socket', ...at(400, 350) }] }), /No room wall/);
   assert.equal((await call('list_objects', { collection: 'items' })).total, count);
-  await assert.rejects(call('update_objects', { collection: 'items', changes: [{ id: lamps[0], set: { pc: null } }] }), /rejected|failed/);
+  await assert.rejects(call('update_objects', { collection: 'items', changes: [{ id: lamps[0], set: { plan: { light: null } } }] }), /on one sheet at least/);
   assert.equal((await call('list_objects', { collection: 'items' })).total, count);
 });
 
@@ -99,11 +99,17 @@ test('edits, deletes and annotates', async () => {
   assert.equal(deleted.cables.length, 1, 'its light group goes too');
 });
 
-test('rounding errors of the core do not make a revision stale', async () => {
-  const [exact, noise, edited] = await page.evaluate(() => [402.3371, 402.33710000005805, 402.3381]
+test('what the core rewrites by itself does not make a revision stale', async () => {
+  // The core cuts coordinates to 0.001 cm, and 512.04 becomes 512.039 with the next reading. The user moves things by 0.01 cm at least.
+  const [exact, noise, edited, whole, cut] = await page.evaluate(() => [402.3371, 402.33710000005805, 402.3471, 512.04, 512.039]
     .map(y => agentBridge.revisionOf({ borders_init: [{ y }] })));
   assert.equal(noise, exact);
   assert.notEqual(edited, exact);
+  assert.equal(cut, whole);
+  const [first, reread, hidden] = await page.evaluate(() => [[{ a: '', b: '' }, true], [{ b: '' }, 1], [{ a: '', b: '' }, false]]
+    .map(([neighbors, display]) => agentBridge.revisionOf({ walls: { w: { neighbors } }, items: { i: { dimensions: { display } } } })));
+  assert.equal(reread, first, 'the core works out the neighbours again and writes this flag as a number after reading a plan');
+  assert.notEqual(hidden, first);
 });
 
 test('undo and redo step over sheet changes', async () => {

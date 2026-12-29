@@ -60,8 +60,7 @@ const mountingHeights = (() => {
 
     // over_floor.from_ceiling = {distance, height}: the device hangs at a distance from the ceiling and moves with it. "height" is the height
     // it got from that. When the height is another one now, somebody has set it by hand, and then it stays where it is.
-    // Runs before every save, so it does not matter what has changed: the ceiling, the screed or the room of the device.
-    function follow() {
+    function settle() {
         for (const item of Object.values(ITEMS)) {
             const place = item.props?.over_floor, mark = place?.from_ceiling;
             if (!mark) continue;
@@ -75,6 +74,11 @@ const mountingHeights = (() => {
             item.drawLegendOverFloor();
             item.paint();
         }
+    }
+
+    // Runs before every save, so it does not matter what has changed: the ceiling, the screed or the room of the device.
+    function follow() {
+        settle();
         warn();
         if ($('#cm-furniture').is(':visible') && selected.item?.props) fillMenu(selected.item);
     }
@@ -94,8 +98,16 @@ const mountingHeights = (() => {
     }
 
     // Boards and lamps are measured to their lower edge, sockets and boxes to the middle.
-    const topOf = item => heightOf(item) + (item.props.plan?.cables || item.props.plan?.light ? Number(item.props.self_height) || 0 : 0);
-    const aboveCeiling = () => Object.values(ITEMS).filter(item => item.props?.over_floor && topOf(item) > clearHeight(item));
+    // A board stays as high as it is when it is taken off a sheet, so this follows from the catalogue. The sheets of a frame follow from its devices.
+    const ownHeight = ({props}) => {
+        const sheets = props.name !== 'socket_group' && global_tools[props.name]?.plan || props.plan;
+        return sheets?.cables || sheets?.light ? Number(props.self_height) || 0 : 0;
+    };
+    // The largest over_floor.value under the ceiling. It is negative when the device itself is too high for the room.
+    const highest = item => clearHeight(item) - ownHeight(item) - sillUnder(item);
+    // Centimetres above the ceiling, negative below it.
+    const excess = item => heightOf(item) + ownHeight(item) - clearHeight(item);
+    const aboveCeiling = () => Object.values(ITEMS).filter(item => item.props?.over_floor && excess(item) > 0);
 
     // Says it once for each device.
     function warn() {
@@ -139,5 +151,5 @@ const mountingHeights = (() => {
         project.localSave();
     }));
 
-    return {follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, fitOpenings, typeRoomHeight, fillMenu};
+    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, clearHeight, hangsOnCeiling, isBoxUnderCeiling, aboveCeiling, highest, excess, fitOpenings, typeRoomHeight, fillMenu};
 })();

@@ -28,6 +28,7 @@
 | Автозбереження, Ctrl+S та індикатор стану | [local-project.js](../files/js/v2/local-project.js) |
 | Перетворення планів 22.5 на `v: 3` | [legacy-plan.js](../files/js/v2/legacy-plan.js) |
 | Реєстр команд і виконання дій у вкладці | [agent-commands.js](../files/js/v2/agent-commands.js) |
+| Пошук у каталозі та схожі назви для агентів | [agent-search.js](../files/js/v2/agent-search.js) |
 | Кнопка «Агент», ревізії, транзакції та відкат | [agent-bridge.js](../files/js/v2/agent-bridge.js) |
 
 Пошук у нормах і перевірка збереженого плану без браузера лежать у [tools/norms/](../tools/norms/). Вони виконують `boards.js`, `board-checks.js` і каталог редактора в окремому контексті Node.js. Якщо ці модулі почнуть читати нову глобальну змінну ядра, додайте її в [saved-plan.mjs](../tools/norms/saved-plan.mjs). Подробиці є в [довідці з норм](NORMS.md).
@@ -38,7 +39,7 @@
 
 `index.html` підключає модулі форку як звичайні скрипти перед [ядром редактора](../files/js/v2/app/app.3.0___82___1723808709.min.js). Зберігайте порядок залежностей. Наприклад, `board-parts.js` читає `boards`, `boardChecks`, `boardDiagram` і `printLanguage` вже під час завантаження. До `project`, `plan`, `CABLES`, `ITEMS` та `cabling` звертайтеся лише у функціях, які виконуються після завантаження ядра.
 
-`legacy-plan.js`, `boards.js`, модулі `board-*.js`, `print-language.js` і `agent-commands.js` також працюють у Node.js через `module.exports`. Залиште їх сумісними із CommonJS. Не додавайте до них `import` або `export`, а в корінь репозиторію — `package.json` із `"type": "module"`.
+`legacy-plan.js`, `boards.js`, модулі `board-*.js`, `print-language.js`, `agent-search.js` і `agent-commands.js` також працюють у Node.js через `module.exports`. Залиште їх сумісними із CommonJS. Не додавайте до них `import` або `export`, а в корінь репозиторію — `package.json` із `"type": "module"`.
 
 Попри суфікс `.min.js`, ядро можна редагувати точково. Шукайте `class Cable`, `class Cabling`, `class CablesSocket`, `project.copy`, `project.restore` або `project.save`. Окремі рядки дуже довгі, тому обмежуйте вивід.
 

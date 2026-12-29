@@ -19,7 +19,11 @@ export const at = (x, y) => ({ x, y });
 export const connected = page => page.waitForFunction(() =>
   window.project_loaded && document.getElementById('agent_access').getAttribute('aria-pressed') === 'true');
 export const saved = page => page.waitForFunction(() =>
-  document.getElementById('local_project').textContent === 'Сохранено локально');
+  document.getElementById('local_project').textContent === 'Сохранено локально').catch(async error => {
+  // Tells what the editor waits for, or why it does not save any more.
+  const state = await page.evaluate(() => [document.getElementById('local_project').textContent, window.drawing, window.undo_redo_process, document.getElementById('save_v2_plan').className]);
+  throw new Error(`${error.message} The editor shows ${JSON.stringify(state)}.`);
+});
 
 export async function startEditor() {
   const pageErrors = [];
@@ -59,7 +63,7 @@ export async function startEditor() {
 
       // Passes the latest revision along, as the instructions tell agents to.
       async call(name, args = {}) {
-        const needsRevision = name === 'import_plan' || commands.get(name)?.kind === 'edit';
+        const needsRevision = name === 'import_plan' || commands.get(name)?.inputSchema.required.includes('revision');
         const result = await editor.raw(name, needsRevision ? { revision: editor.revision, ...args } : args);
         editor.revision = result.revision ?? editor.revision;
         return result;
@@ -73,7 +77,17 @@ export async function startEditor() {
         await page.context().addCookies([{ name: 'planner_show_help', value: 'off', url: base }]);
         await page.goto(base);
         await connected(page);
+        editor.page = page;
         return page;
+      },
+
+      // The command fails with this message, and the plan, the open sheet and the history of the user stay as they were.
+      async refused(work, message) {
+        const state = async () => [(await editor.call('get_overview')).revision, ...await editor.page.evaluate(() => [plan, copy_counter, copy_counter_max_value, JSON.stringify(storage)])];
+        const was = await state();
+        await assert.rejects(work(), message);
+        const now = await state();
+        assert.deepEqual(now.map((value, i) => value === was[i]), [true, true, true, true, true], 'nothing has changed: revision, sheet, step, last step, history');
       },
 
       // A closed rectangular room. Returns its walls: top, right, bottom, left.
