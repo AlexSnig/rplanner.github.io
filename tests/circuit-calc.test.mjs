@@ -102,6 +102,7 @@ test('the load has to fit the breaker, also that of several lines together', () 
   line(device, 'wire_3_25', 5, { load: 500 }); // 2700 W, 11.7 A
   assert.match(only('load_breaker')[0].text, /Л1, Л2, Л3 вместе нужно 11,7\u00a0А/);
   assert.equal(only('load_breaker')[0].device, device);
+  assert.deepEqual(only('load_upstream'), [], 'said once');
 });
 
 test('loads behind one breaker are added pole by pole and with their power factors', () => {
@@ -129,6 +130,36 @@ test('loads behind one breaker are added pole by pole and with their power facto
   assert.deepEqual(only('load_breaker').concat(only('no_poles')).map(({ level, device }) => [level, device]), [['unknown', three]]);
   boards.setDevice(board, { id: three, poles: '3' });
   assert.deepEqual(only('load_breaker').concat(only('no_poles')), [], 'nobody knows the phases');
+});
+
+test('a breaker further up gets an advice, because not everything is on at once', () => {
+  const main = add('breaker', null, { poles: '1', current: 16, curve: 'C' }), [one, two] = [1, 2].map(() => add('breaker', main, { poles: '1', current: 16, curve: 'B' }));
+  line(one, 'wire_3_25', 5, { load: 2300 });
+  const second = line(two, 'wire_3_25', 5, { load: 1380 }); // 16 A together
+  assert.deepEqual(only('load_upstream'), []);
+  boards.setLine(board, { id: second, load: 2300 }); // 20 A
+  assert.deepEqual(only('load_upstream').map(({ level, device }) => [level, device]), [['advice', main]]);
+  assert.match(only('load_upstream')[0].text, /Л1, Л2 вместе нужно 20\u00a0А, а общий .* 16\u00a0А\. Это если включить всё сразу/);
+  assert.deepEqual(only('load_breaker'), []);
+  // A line straight from the upper breaker counts too, each line once.
+  boards.setLine(board, { id: second, load: 1000 });
+  line(main, 'wire_3_25', 5, { load: 1000 }); // 4300 W
+  assert.match(only('load_upstream')[0].text, /Л1, Л2, Л3 вместе нужно 18,7/);
+  boards.setDevice(board, { id: main, current: null });
+  assert.deepEqual(only('load_upstream'), [], 'nothing to compare with');
+  boards.setDevice(board, { id: main, current: 16 });
+  // The inlet of a flat is calculated with the demand factor instead.
+  boards.setBoard({ id: board, dwelling: Object.keys(calc.DWELLINGS).find(kind => calc.DWELLINGS[kind].power) });
+  assert.deepEqual(only('load_upstream'), []);
+});
+
+test('behind three poles every phase has its own sum', () => {
+  const main = add('breaker', null, { poles: '3', current: 16, curve: 'C' }), [one, two] = ['L1', 'L1'].map(phase => add('breaker', main, { poles: '1', current: 16, curve: 'B', phase }));
+  line(one, 'wire_3_25', 5, { load: 2300 });
+  line(two, 'wire_3_25', 5, { load: 2300 });
+  assert.match(only('load_upstream')[0].text, /20\u00a0А на фазе L1/);
+  boards.setDevice(board, { id: two, phase: 'L2' });
+  assert.deepEqual(only('load_upstream'), []);
 });
 
 test('five cores behind a breaker without poles', () => {

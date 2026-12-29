@@ -247,7 +247,10 @@ const circuitCalc = (() => {
         for (const board of model.all()) {
             const report = (level, rule, clause, text, place = {}) => found.push({level, rule, clause, board: board.id, text, source: 'calculation', ...place});
             const own = all.filter(result => result.board === board), earthing = earthingOf(board), isTT = earthing === 'TT', rcds = board.devices.filter(checks.hasRcd);
-            const unmeasured = new Map([['L–PE', []], ['L–N', []]]), sharing = new Map();
+            const unmeasured = new Map([['L–PE', []], ['L–N', []]]), sharing = new Map(), behind = new Map();
+            const add = (map, device, result, route) => map.set(device, [...map.get(device) || [], {
+                ...result, phase: route.find(({phase}) => phase)?.phase, isOnePole: route.slice(route.indexOf(device)).some(isSingle)
+            }]);
             for (const result of own) {
                 const {line, breaker, current, drop, why, trip, fault, faultN, highestLoop, three} = result;
                 const say = (level, rule, clause, text) => report(level, rule, clause, `${model.lineTitle(line)}: ${text}`, {line: line.id});
@@ -261,9 +264,8 @@ const circuitCalc = (() => {
                 if (line.load && breaker?.current) {
                     if (!result.phasesAreSure) say('unknown', 'no_poles', null, `не указаны полюса аппарата ${nameOf(breaker)}, поэтому линия посчитана как трёхфазная.`);
                     if (current > breaker.current) say('must', 'load_breaker', 'ПУЕ:2026 п. 3.1.32', `нагрузке нужно ${comma(current, 1)}\u00a0А, а ${nameOf(breaker)} рассчитан на ${comma(breaker.current)}\u00a0А.`);
-                    else sharing.set(breaker, [...sharing.get(breaker) || [], {
-                        ...result, phase: routes[0].find(({phase}) => phase)?.phase, isOnePole: routes[0].slice(routes[0].indexOf(breaker)).some(isSingle)
-                    }]);
+                    else add(sharing, breaker, result, routes[0]);
+                    for (const device of routes[0]) if (checks.hasBreaker(device) && device.current) add(behind, device, result, routes[0]);
                 }
 
                 // ---- voltage drop ----
@@ -297,19 +299,23 @@ const circuitCalc = (() => {
                 else if (isWeakNeutral) say('advice', 'fault_neutral', 'п. 8.4, ПУЕ:2026 п. 3.1.17', `${because(faultN)} Замыкание L–N может отключиться с задержкой. ${advice}`);
             }
             // Lines behind one breaker together, each pole for itself. Behind three poles a line whose phase is not given cannot be placed.
-            for (const [breaker, list] of sharing) {
+            const addUp = (breaker, list, isAdvice) => {
                 const watts = one => one.line.load / (one.three ? 3 : 1), idle = one => watts(one) * Math.sqrt(1 / (one.line.cos || 1) ** 2 - 1);
-                const isTooMuch = (here, phase, level = 'must', rule = 'load_breaker', more = '') => {
+                const isTooMuch = (here, phase, level = isAdvice ? 'advice' : 'must', rule = isAdvice ? 'load_upstream' : 'load_breaker', more = isAdvice ? ' Это если включить всё сразу. Обычно так не бывает, но тогда он отключит все эти линии: решите, достаточно ли его.' : '') => {
                     const sum = Math.hypot(total(here.map(watts)), total(here.map(idle))) / VOLTAGE;
                     if (here.length < 2 || sum <= breaker.current) return false;
-                    report(level, rule, 'ПУЕ:2026 п. 3.1.32', `Линиям ${here.map(({line}) => 'Л' + line.number).join(', ')} вместе нужно ${comma(sum, 1)}\u00a0А${phase ? ' на фазе ' + phase : ''}, а общий ${nameOf(breaker)} рассчитан на ${comma(breaker.current)}\u00a0А${phase || !more ? '' : ' на полюс'}.${more}`, {device: breaker.id});
+                    report(level, rule, isAdvice ? null : 'ПУЕ:2026 п. 3.1.32', `Линиям ${here.map(({line}) => 'Л' + line.number).join(', ')} вместе нужно ${comma(sum, 1)}\u00a0А${phase ? ' на фазе ' + phase : ''}, а общий ${nameOf(breaker)} рассчитан на ${comma(breaker.current)}\u00a0А${level === 'unknown' ? ' на полюс' : ''}.${more}`, {device: breaker.id});
                     return true;
                 };
                 if (list[0].isOnePole) isTooMuch(list);
                 else if (!['L1', 'L2', 'L3'].some(phase => isTooMuch(list.filter(one => one.three || one.phase === phase), phase)) && !isThree(breaker) && list.some(one => !one.three && !one.phase)) {
-                    isTooMuch(list, null, 'unknown', 'no_poles', ' Укажите, сколько у него полюсов.');
+                    if (!isAdvice) isTooMuch(list, null, 'unknown', 'no_poles', ' Укажите, сколько у него полюсов.');
                 }
-            }
+            };
+            for (const [breaker, list] of sharing) addUp(breaker, list);
+            // A breaker further up, with other breakers behind it. Not everything is on at once, so this is no fault. The inlet of a dwelling has its own rule, see below.
+            const counted = supply(board)?.current && mainOf(board);
+            for (const [breaker, list] of behind) if (breaker !== counted && list.some(one => one.breaker !== breaker)) addUp(breaker, list, true);
 
             // ---- the board ----
             const inlet = inletOf(board, reach), breakers = board.devices.filter(checks.hasBreaker), waiting = [...unmeasured.values()].flat();
