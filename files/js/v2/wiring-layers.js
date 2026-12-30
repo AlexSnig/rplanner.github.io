@@ -31,31 +31,11 @@ const wiringLayers = (() => {
         // the height of one to the height of the other. In a longer chain the same is true for every such stretch, so this returns the
         // centimetres that were counted up to the ceiling or down to the floor for nothing.
         savedInWall(line, alongCeiling) {
-            const vertexes = new Map(line.vertexes.map(vertex => [vertex.id, vertex]));
-            const deviceAt = id => {
-                const {type, point} = vertexes.get(id);
-                return ITEMS[type === 'node' ? boards.placeOf(id, type, point) : id.split('|s|')[0]];
-            };
-            let saved = 0;
-            for (const start of vertexes.keys()) {
-                const first = deviceAt(start);
-                if (!first) continue;
-                for (let next of line.getConnectedVertexes(start)) {
-                    const bends = [];
-                    let from = start;
-                    while (!deviceAt(next) && vertexes.get(next).type === 'node') {
-                        bends.push(vertexes.get(next).point);
-                        const further = line.getConnectedVertexes(next).filter(id => id !== from);
-                        if (further.length !== 1) break; // the cable ends or branches here
-                        [from, next] = [next, further[0]];
-                    }
-                    const last = deviceAt(next);
-                    if (!last || !(start < next) || !bends.length || !isOneWall(first, last) || !bends.every(isInWall) || layers.isBlocked(first, last)) continue;
-                    saved += mountingHeights.rise(first, alongCeiling) + mountingHeights.rise(last, alongCeiling) - Math.abs(heightOf(first) - heightOf(last));
-                }
-            }
-            return saved;
+            const {pairs} = stretchesInWall(line);
+            return pairs.reduce((saved, [first, last]) => saved + mountingHeights.rise(first, alongCeiling) + mountingHeights.rise(last, alongCeiling) - Math.abs(heightOf(first) - heightOf(last)), 0);
         },
+        // Such a cable has no way along the floor or the ceiling, so it is the same whichever of them the board says.
+        staysInWall: line => stretchesInWall(line).isWhole || !is_empty(line.horizontalInstallationInWall()),
         // Does the cable join these two devices and nothing else? The core measured a longer one from the first to the second and lost the rest.
         joinsOnlyTwo(line) {
             const isLoose = ({id, type, point}) => type === 'node' ? line.getConnectedVertexes(id).length !== 2 && !boards.placeOf(id, type, point) : !ITEMS[id.split('|s|')[0]];
@@ -101,6 +81,34 @@ const wiringLayers = (() => {
     const isInWall = point => Object.values(WALLS).some(wall => LIB.isPointOverPolygon(point, [wall.l1, wall.l2, wall.r2, wall.r1]) || facesOf(wall).some(face => LIB.isPointOnLine(point, face)));
 
     // Do both devices hang on one wall? A partition that ends on a wall divides it in two on the plan, but not for a cable.
+    // The stretches of a cable that lie in a wall between two devices, as pairs of these devices. isWhole = there is nothing else.
+    function stretchesInWall(line) {
+        const vertexes = new Map(line.vertexes.map(vertex => [vertex.id, vertex])), pairs = [];
+        const deviceAt = id => {
+            const {type, point} = vertexes.get(id);
+            return ITEMS[type === 'node' ? boards.placeOf(id, type, point) : id.split('|s|')[0]];
+        };
+        let others = 0;
+        for (const start of vertexes.keys()) {
+            const first = deviceAt(start);
+            if (!first) continue;
+            for (let next of line.getConnectedVertexes(start)) {
+                const bends = [];
+                let from = start;
+                while (!deviceAt(next) && vertexes.get(next).type === 'node') {
+                    bends.push(vertexes.get(next).point);
+                    const further = line.getConnectedVertexes(next).filter(id => id !== from);
+                    if (further.length !== 1) break; // the cable ends or branches here
+                    [from, next] = [next, further[0]];
+                }
+                const last = deviceAt(next);
+                if (!last || !bends.length || !isOneWall(first, last) || !bends.every(isInWall) || layers.isBlocked(first, last)) others++;
+                else if (start < next) pairs.push([first, last]);
+            }
+        }
+        return {pairs, isWhole: pairs.length > 0 && !others};
+    }
+
     function isOneWall(first, last) {
         if (![first, last].every(({props}) => global_tools[props.name]?.anchor === 'wall')) return false;
         const [one, other] = [first.props, last.props];

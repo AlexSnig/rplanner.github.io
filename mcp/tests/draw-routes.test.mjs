@@ -255,6 +255,10 @@ test('without a new board the old one decides, and without any board only what l
   const side = { way: 'ceiling', routes: [{ key: 'r', type: 'wire_3_25', from: living[0], to: [living[1]], scheme: 'chain' }], preview: true };
   close(sum((await call('draw_wiring', side)).metres_by_type), 1.3, 0.02); // 1 m in the wall and two spare ends
   await refused(() => call('draw_wiring', { ...side, in_walls: false }), /Without the symbol of a board/);
+  const third = await place('socket', 115, 400);
+  const row = { ...side, routes: [{ key: 'r', type: 'wire_3_25', from: third, to: living.slice(0, 2), scheme: 'chain' }] };
+  close(sum((await call('draw_wiring', row)).metres_by_type), sum((await call('draw_wiring', { ...row, way: 'floor' })).metres_by_type), 0.001);
+  await undo();
   await undo();
 
   const { ids: [old] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(180, 465) }] });

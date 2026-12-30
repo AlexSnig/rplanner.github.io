@@ -421,6 +421,7 @@ test('a cable does not cut a column at a wall either, and a device on it is reac
     const net = routes.network({ rooms: [room], solids: [column], devices }, { way, along }), { points } = net.route('a', 'b');
     points.slice(1).forEach((q, i) => { const p = points[i]; for (let t = 0; t <= 1; t += 0.01) assert(!routes.isInside({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }, column), JSON.stringify(points)); });
     for (const id of ['on it', 'in it']) assert(net.route('a', id).points.length > 1);
+    if (along === 'straight') assert.equal(net.route('a', 'in it').points.length, 2, 'the side that the device sits in is no obstacle');
   }
 });
 
@@ -437,6 +438,83 @@ test('a doorway with a column before it is passed beside the column, in the zone
     const { passages: [{ isDoor, point: { y } }, ...others] } = net.route('a', 'b'), gap = width / 2 - Math.abs(y - 150);
     assert(isDoor && !others.length && gap >= 15 && gap <= 45, `${gap} cm from the side`);
   }
+});
+
+test('through a doorway a cable goes at a right angle, and beside the usual place only if it has to', () => {
+  const left = box('left', 0, 0, 400, 300, { islands: [box('', 340, 180, 370, 220).polygon] });
+  const { points, passages: [{ point }] } = routes.network({ rooms: [left, rooms[1]], doors: [{ point: { x: 405, y: 74 }, width: 90 }], devices: [at('a', 200, 7, 'left'), at('b', 610, 7, 'right')] }, { way: 'floor' }).route('a', 'b');
+  near(point.y, 49, 0.01);
+  const i = points.findIndex(({ x }) => x > 405);
+  assert.deepEqual([points[i - 1].y, points[i].y].map(Math.round), [49, 49]);
+  // The points on both sides of the wall stay, whatever is near to them.
+  const way = [[0, 0], [100, 0], [100, 9], [200, 9], [200, 0], [300, 0]].map(([x, y]) => ({ x, y })), kept = routes.straighten(way, undefined, { fixed: new Set(way.slice(2, 4)) });
+  assert(way.slice(2, 4).every(p => kept.includes(p)) && kept.length === 4, JSON.stringify(kept));
+  assert.equal(routes.straighten(way, undefined, { fixed: new Set(way) }), null);
+});
+
+test('a straight cable is seen from the device itself, not from the wall behind or before it', () => {
+  const column = box('', 300, 0, 340, 100).polygon, room = { id: 'left', polygon: [[0, 0], [300, 0], [300, 100], [340, 100], [340, 0], [400, 0], [400, 400], [0, 400]].map(([x, y]) => ({ x, y })) };
+  const { points } = routes.network({ rooms: [room], solids: [column], devices: [at('a', 7, 310), at('b', 393, 65)] }, { along: 'straight' }).route('a', 'b');
+  points.slice(1).forEach((q, i) => { const p = points[i]; for (let t = 0; t <= 1; t += 0.005) assert(!routes.isInside({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }, column), JSON.stringify(points)); });
+  // This column is lower than the line between the devices, and would be in the way only right at the wall.
+  const low = box('', 200, 0, 240, 25).polygon, open = { id: 'left', polygon: [[0, 0], [200, 0], [200, 25], [240, 25], [240, 0], [500, 0], [500, 400], [0, 400]].map(([x, y]) => ({ x, y })) };
+  assert.equal(routes.network({ rooms: [open], solids: [low], devices: [at('a', 155, 7), at('b', 493, 168)] }, { along: 'straight' }).route('a', 'b').points.length, 2);
+  // From a device in the wall it is in the way sooner than from the place before the wall.
+  const sunk = routes.network({ rooms: [open], solids: [low], devices: [at('a', 180, -5), at('b', 290, 136)] }, { along: 'straight' }).route('a', 'b').points;
+  sunk.slice(1).forEach((q, i) => { const p = sunk[i]; for (let t = 0; t <= 1; t += 0.005) assert(!routes.isInside({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }, low), JSON.stringify(sunk)); });
+});
+
+test('a bend keeps 10 cm from the outline of a box, where its cables begin', () => {
+  const lamp = at('lamp', 450, 212), free = at('box', 250, 200), net = routes.network({ rooms: [box('room', 0, 0, 700, 400)], blocks: [box('', 242.5, 192.5, 257.5, 207.5).polygon], devices: [free, lamp], spots: [free.point, lamp.point] });
+  const { points } = net.route('box', 'lamp');
+  assert.deepEqual(points.map(({ x, y }) => [x, y].map(Math.round)), [[250, 200], [450, 200], [450, 212]]);
+  // Between two boxes that are almost in one line, there is no such corner: the cable steps aside in the middle.
+  const two = [at('one', 200, 250), at('two', 500, 265)], { points: step } = routes.network({ rooms: [box('room', 0, 0, 700, 500)], blocks: two.map(({ point: { x, y } }) => box('', x - 7.5, y - 7.5, x + 7.5, y + 7.5).polygon), devices: two, spots: two.map(({ point }) => point) }).route('one', 'two');
+  assert.deepEqual(step.map(({ x, y }) => [x, y].map(Math.round)), [[200, 250], [350, 250], [350, 265], [500, 265]]);
+  // A deep board reaches almost to the lane, also where a column stands beside it.
+  for (const columns of [[], [box('', 250, 1, 270, 22).polygon]]) {
+    const board = routes.network({ rooms: [box('room', 0, 0, 700, 400, { islands: columns })], solids: columns, blocks: [box('', 170, 0, 230, 20).polygon], devices: [at('board', 200, 10), at('a', 500, 5), at('b', 200, 393)] });
+    for (const id of ['a', 'b']) {
+      const { x, y } = board.route('board', id).points[1];
+      assert(Math.hypot(Math.max(170 - x, x - 230, 0), y - 20) >= 10, `${id}: ${x}, ${y}`);
+    }
+  }
+});
+
+test('two staggered lamps are joined over one bend, whatever hangs in the lane is not in the way', () => {
+  const lamps = [at('a', 250, 120), at('b', 450, 132)], net = routes.network({ rooms: [box('room', 0, 0, 700, 400)], devices: lamps, spots: lamps.map(({ point }) => point) });
+  near(metres(net.route('a', 'b').points), 2.12, 0.01);
+  // Less than 10 cm is no reason for a bend.
+  const almost = [at('a', 150, 200), at('b', 450, 206)];
+  assert.equal(routes.network({ rooms: [box('room', 0, 0, 600, 400)], devices: almost, spots: almost.map(({ point }) => point) }).route('a', 'b').points.length, 2);
+  // One bend can serve two pairs. Other lamps leave no place for the bends on the other side.
+  const row = [at('a', 350, 90), at('b', 550, 102), at('c', 150, 102), at('d', 540, 80), at('e', 160, 80)], shared = routes.network({ rooms: [box('room', 0, 0, 700, 400)], devices: row.slice(0, 3), spots: row.map(({ point }) => point) });
+  for (const id of ['b', 'c']) assert(shared.route('a', id).cost < 300, `${id}: the lamps that it joins are not in its way`);
+  // A cable that only passes them there keeps its distance.
+  const line = [at('a', 100, 100), at('b', 300, 112), at('c', 500, 100)], { points } = routes.network({ rooms: [box('room', 0, 0, 700, 400)], devices: line, spots: line.map(({ point }) => point) }).route('a', 'c');
+  points.slice(1).forEach((q, i) => { const p = points[i]; for (let t = 0; t <= 1; t += 0.01) assert(Math.hypot(p.x + (q.x - p.x) * t - 300, p.y + (q.y - p.y) * t - 112) >= 14.4, JSON.stringify(points)); });
+});
+
+test('a chain over boxes takes the floor or the ceiling for each of its cables', () => {
+  const rooms = [box('left', 0, 0, 400, 150), box('right', 410, 0, 700, 150)], doors = [{ point: { x: 405, y: 75 }, width: 110, isTall: true, isShut: true }]; // glass up to the ceiling
+  const chain = (devices, ...to) => {
+    const net = [false, true].map(isUp => routes.network({ rooms, doors, devices }, { way: isUp ? 'ceiling' : 'floor' }));
+    const groups = to.includes('high lamp') ? [{ switches: ['socket'], lamps: ['high lamp'] }] : [];
+    return routes.plan({ from: 'board', to, scheme: 'chain' }, { groups, net: isUp => net[Number(isUp)], isUp: ids => ids.some(id => id.startsWith('high')), isEnd: id => !id.startsWith('socket') }).map(({ from, to, isUp }) => `${from} ${isUp ? 'over' : 'under'} ${to}`);
+  };
+  const board = at('board', 60, 5, 'left');
+  assert.deepEqual(chain([board, at('high', 150, 145, 'left'), at('low 1', 330, 5, 'left'), at('low 2', 600, 5, 'right')], 'high', 'low 1', 'low 2'), ['board over high', 'high over low 1', 'low 1 under low 2']);
+  assert.deepEqual(chain([board, at('low', 600, 5, 'right'), at('high', 530, 145, 'right')], 'low', 'high'), ['board under low', 'low over high']);
+  assert.deepEqual(chain([board, at('socket', 500, 5, 'right'), at('low', 600, 5, 'right'), at('high lamp', 550, 75, 'right')], 'socket', 'low', 'high lamp'), ['board under low', 'low over socket', 'socket over high lamp'], 'a switch lies as its lamp needs it');
+  // In one room the high box is best in the middle: each cable then goes up to it only once.
+  const one = [box('left', 0, 0, 600, 400)], high = id => id === 'high', rise = (id, isUp) => { const height = { board: 120, high: 240 }[id] || 30; return isUp ? 270 - height : height; };
+  const devices = [at('board', 100, 5), at('a', 300, 7), at('high', 595, 100), at('b', 593, 235)], nets = [false, true].map(isUp => routes.network({ rooms: one, devices }, { way: isUp ? 'ceiling' : 'floor' }));
+  assert.deepEqual(routes.plan({ from: 'board', to: ['a', 'high', 'b'], scheme: 'chain' }, { net: isUp => nets[Number(isUp)], isUp: ids => ids.some(high), isEnd: id => id === 'board' || high(id), rise }).map(({ to, isUp }) => `${isUp ? 'over' : 'under'} ${to}`), ['over a', 'over high', 'over b']);
+  // The high box comes last, or its cable would take the socket to the ceiling, and nothing leads through the glass there.
+  assert.deepEqual(chain([board, at('socket', 480, 7, 'right'), at('high', 550, 145, 'right'), at('low', 690, 145, 'right')], 'socket', 'high', 'low'), ['board under socket', 'socket under low', 'low over high']);
+  const net = [false, true].map(isUp => routes.network({ rooms, doors, devices: [board, at('one', 7, 75, 'left'), at('cross', 320, 7, 'left'), at('two', 693, 75, 'right'), at('lamp', 600, 75, 'right'), at('box', 100, 145, 'left')] }, { way: isUp ? 'ceiling' : 'floor' }));
+  assert.throws(() => routes.plan({ from: 'board', to: ['one', 'cross', 'two', 'lamp', 'box'], scheme: 'chain' }, { net: isUp => net[Number(isUp)], groups: [{ switches: ['one', 'cross', 'two'], lamps: ['lamp'] }], isUp: ids => ids.includes('lamp'), isEnd: id => id === 'board' || id === 'box', isCross: id => id === 'cross' }), /There is no way/);
+  assert.throws(() => chain([board, at('socket', 330, 5, 'left'), at('high', 530, 145, 'right')], 'socket', 'high'), /There is no way/);
 });
 
 test('a common wall of 18 cm is drilled in the middle', () => {

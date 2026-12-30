@@ -2983,7 +2983,7 @@ const agentCommands = (() => {
             }
             const main = decidingBoard();
             if ((way || routes.length) && wiringOf(main) !== wiring) {
-                const isLow = id => CABLES_SOCKET[id] && !mountingHeights.ceilingEnd(CABLES_SOCKET[id]) && is_empty(CABLES_SOCKET[id].horizontalInstallationInWall());
+                const isLow = id => CABLES_SOCKET[id] && !mountingHeights.ceilingEnd(CABLES_SOCKET[id]) && !wiringLayers.staysInWall(CABLES_SOCKET[id]);
                 if (!main && [...cablesOf.values()].flat().some(isLow)) throw new Error('Without the symbol of a board the editor counts every cable along the floor. Put the symbol on the plan first, or pass "way": "floor".');
                 if (main && !way) throw new Error(`With these cables the board "${main.props.id}" decides whether all cables lie along the floor or the ceiling, and it says ${wiringOf(main)}. Pass "way": "${wiring}" to keep it as it is, or the other one.`);
                 if (main) commands.get('set_devices').run({changes: [{ids: [main.props.id], wiring}]}, bridge);

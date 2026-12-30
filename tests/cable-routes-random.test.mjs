@@ -61,6 +61,11 @@ test('every device gets a cable that stays in the rooms, without a loop', () => 
         assert(fed.has(a) && !fed.has(b), `${text}: a loop, or from nowhere`);
         fed.add(b);
         assert(isUp || way === 'floor' && ![a, b].some(needsCeiling), text);
+        for (const { point, isDoor } of passages) {
+          const i = points.findIndex((q, i) => i && gap(points[i - 1], point) + gap(point, q) < gap(points[i - 1], q) + 0.01), [p, q] = [points[i - 1], points[i]];
+          assert(i > 0 && Math.min(Math.abs(p.x - q.x), Math.abs(p.y - q.y)) < 0.03 * gap(p, q), `${text}: not at a right angle through the wall at ${point.x}, ${point.y}`);
+          assert(isUp || !isDoor || doors.some(door => gap(door.point, point) <= door.width / 2 - 14.9), `${text}: too near to the side of a doorway`);
+        }
         assert(passages.every(({ point }) => !solids.some(column => routes.isInside(point, column))), `${text}: through a column`);
         points.slice(1).forEach((q, i) => {
           const p = points[i], length = gap(p, q);
