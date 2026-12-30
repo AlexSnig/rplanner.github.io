@@ -58,7 +58,8 @@ const boardParts = (() => {
     const THREE = ['3', '3N', '4'];
     const polesOf = ({poles}) => ({'1N': 2, '3N': 4})[poles] || Number(poles) || 0;
 
-    // {article, width} of the exact device, or null.
+    // {article, width} of the exact device, or null. The breaking capacity is known only for breakers: when somebody asks for a certain one,
+    // the article has to have it.
     function hager(device) {
         const {kind, current, curve = '', leakage, rcd_type: type, selective} = device, poles = polesOf(device);
         const others = OTHERS[kind] || {}, rated = curve + (current ?? '');
@@ -68,13 +69,14 @@ const boardParts = (() => {
         }[kind];
         let article = Object.hasOwn(others, key) ? others[key] : null;
         if (!article && kind === 'breaker') {
-            const found = BREAKERS.find(row => row.curve === curve && row[device.poles]?.includes(current));
+            const found = BREAKERS.find(row => row.curve === curve && row[device.poles]?.includes(current) && !(device.breaking > row.breaking));
             if (found) return {article: `${found.series}${device.poles}${String(current).padStart(2, '0')}`, breaking: found.breaking, width: poles};
         }
-        return article && {article, width: WIDTHS[kind]?.(article) || poles};
+        return article && !device.breaking ? {article, width: WIDTHS[kind]?.(article) || poles} : null;
     }
 
     const {widthOf} = model;
+    const calculator = () => typeof circuitCalc === 'undefined' ? require('./circuit-calc.js') : circuitCalc;
 
     // ---- busbars ----
 
@@ -243,6 +245,9 @@ const boardParts = (() => {
             group.codes.push(codes.get(device.id));
             groups.set(title, group);
         }
+        const greatest = calculator().greatestFault(board, calculator().inletOf(board, new Map())); // only from loops measured at this very board
+        const weak = own.filter(device => 1000 * (device.breaking || hager(device)?.breaking) < greatest).map(({id}) => codes.get(id));
+        if (weak.length) warnings.push(`Вимикальна здатність замала: ${weak.join(', ')}. Потрібно не менше ${(Math.ceil(greatest / 100) / 10).toFixed(1).replace('.', ',')} кА.`);
         const unknown = own.filter(device => !widthOf(device)).map(({id}) => codes.get(id));
         const free = board.places && !unknown.length ? board.places - own.reduce((sum, device) => sum + widthOf(device), 0) : null;
         if (unknown.length) warnings.push(`Ширину не вказано: ${unknown.join(', ')}. Заглушки не пораховано.`);

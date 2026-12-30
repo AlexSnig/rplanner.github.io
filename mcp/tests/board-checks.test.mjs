@@ -14,7 +14,8 @@ await editor.addRoom(1000, 200, 1300, 700);
 
 const place = async (name, x, y) => (await call('add_items', { items: [{ name, ...at(x, y) }] })).ids[0];
 const cable = async (type, ...path) => (await call('connect', { type, path: path.map(end => typeof end === 'string' ? { id: end } : end) })).created.cables_socket[0];
-const findings = async () => (await call('check_boards')).findings;
+// What circuit-calc.js finds is tested in circuit-calc.test.mjs.
+const findings = async () => (await call('check_boards')).findings.filter(({ source }) => !source);
 const about = async line => (await findings()).filter(found => found.line === line).map(({ level, rule }) => `${level}:${rule}`).sort();
 
 const symbol = await place('electric_shield_internal', 215, 300);
@@ -110,7 +111,7 @@ test('the window shows the remarks of the open board', async () => {
   await call('show_sheet', { sheet: 'cables' });
   await page.click('#open_boards');
   const section = page.locator('.boards_checks');
-  await section.locator('summary', { hasText: 'замечания: 5, рекомендации: 1, не проверено: 1' }).waitFor();
+  await section.locator('summary', { hasText: 'замечания: 5, рекомендации: 1, не проверено: 2' }).waitFor();
   await section.locator('li', { hasText: 'Л1: розеткам нужно УЗО с током утечки не больше 30 мА. п. 7.24' }).waitFor();
   assert.equal(await section.locator('.boards_must li').count(), (await findings()).filter(({ level }) => level === 'must').length);
 

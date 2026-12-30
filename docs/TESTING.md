@@ -50,6 +50,7 @@ node --test --test-name-pattern="length of a cable" mcp/tests/electrical.test.mj
 | Коробки, приєднання кабелів і креслення мишею | — | [junction-boxes.test.mjs](../mcp/tests/junction-boxes.test.mjs) |
 | Щити, апарати, лінії та кабелі | [boards.test.mjs](../tests/boards.test.mjs) | [boards.test.mjs](../mcp/tests/boards.test.mjs) |
 | Перевірка щита за нормами | [board-checks.test.mjs](../tests/board-checks.test.mjs) | [board-checks.test.mjs](../mcp/tests/board-checks.test.mjs) |
+| Розрахунок ліній | [circuit-calc.test.mjs](../tests/circuit-calc.test.mjs) | [circuit-calc.test.mjs](../mcp/tests/circuit-calc.test.mjs) |
 | База норм, перевірка файлу `.plan`, Jev | [norms.test.mjs](../tests/norms.test.mjs) | [norms.test.mjs](../mcp/tests/norms.test.mjs) |
 | Схема та DIN-рейка | [board-diagram.test.mjs](../tests/board-diagram.test.mjs) | [board-diagram.test.mjs](../mcp/tests/board-diagram.test.mjs) |
 | Наліпки та бланк вимірювань | [board-labels.test.mjs](../tests/board-labels.test.mjs), [board-protocol.test.mjs](../tests/board-protocol.test.mjs) | [board-diagram.test.mjs](../mcp/tests/board-diagram.test.mjs) |
