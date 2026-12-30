@@ -17,6 +17,7 @@
 | Висоти приміщення та виробів, стяжка, опуск або підйом кабелю, межі прорізів | [mounting-heights.js](../files/js/v2/mounting-heights.js) |
 | Щити, живлення апаратів, лінії, кабелі ліній, модулі та CSV | [boards.js](../files/js/v2/boards.js) |
 | Перевірки щита за ДБН і ПУЕ | [board-checks.js](../files/js/v2/board-checks.js) |
+| Струм, втрата напруги, коротке замикання й потужність вводу | [circuit-calc.js](../files/js/v2/circuit-calc.js) |
 | Однолінійна схема, DIN-рейка, символи й поділ на аркуші | [board-diagram.js](../files/js/v2/board-diagram.js) |
 | Наліпки 1:1, перелік ліній на дверцята та бирки кабелів | [board-labels.js](../files/js/v2/board-labels.js) |
 | Бланк вимірювань | [board-protocol.js](../files/js/v2/board-protocol.js) |
@@ -93,4 +94,4 @@ git log --oneline HEAD..upstream/v2
 - `files/css/planner_ui.css` містить стилі форку.
 - `files/js/equipment.js` відкриває `window.downloadCsv` для `boards-ui.js`.
 
-Якщо upstream замінив файл ядра, перенесіть виклики `lightingControls`, `wiringLayers`, `mountingHeights`, `boards`, `boardsUi`, `localProject`, `wallElevations` та `upgradePlannerPlan`. Звірте зі змінами у diff, перевірте шлях до нового файлу в `index.html` і виконайте [повну перевірку](TESTING.md).
+Якщо upstream замінив файл ядра, перенесіть виклики `lightingControls`, `wiringLayers`, `mountingHeights`, `boards`, `boardsUi`, `localProject`, `wallElevations` та `upgradePlannerPlan`. Перенесіть і дві правки читання плану: у `project.restore` аркуші `init` і `break_walls` спершу малюють аркуш нових стін, бо лише там ядро будує кімнати, а `project.load("local")` разом з аркушем кроку ставить його групу `plans`. Без них план після скасування чи відкриття міняється з першим автозбереженням. Звірте зі змінами у diff, перевірте шлях до нового файлу в `index.html` і виконайте [повну перевірку](TESTING.md).

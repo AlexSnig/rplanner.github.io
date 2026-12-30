@@ -58,7 +58,9 @@ export function loadNorms(path = new URL('norms-index.json', import.meta.url)) {
   const { documents, clauses } = JSON.parse(readFileSync(path, 'utf8'));
   const entries = clauses.map(clause => {
     const words = wordsOf(`${clause.section} ${clause.topics.join(' ')} ${clause.text}`), counts = new Map();
-    for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
+    // The rows of a table repeat its words. That does not make it say more about them than the clause that sets the rule.
+    const isTable = clause.clause.startsWith('Таблиця');
+    for (const word of words) counts.set(word, isTable ? 1 : (counts.get(word) ?? 0) + 1);
     return { clause: { ...clause, title: documents[clause.doc].title }, counts, length: words.length, priority: documents[clause.doc].priority };
   });
   const spread = new Map(); // in how many clauses a word stands

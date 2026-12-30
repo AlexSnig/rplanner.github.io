@@ -1,16 +1,19 @@
 // Contents of electrical boards: the devices, what feeds what, and the lines with their cables.
 // The browser and Node.js both load this file. boards-ui.js shows the data, agent-commands.js gives it to agents.
 //
-//   board  {id, name, item, fed_by, places, per_row, pitch, label_height, devices, lines}
+//   board  {id, name, item, fed_by, places, per_row, pitch, label_height, earthing, dwelling, loop, loop_n, allowed, declared, devices, lines}
 //          item = ID of the symbol on the plan or null, fed_by = ID of a line of another board or null,
 //          places = DIN modules that fit into the enclosure, per_row = how many of them one rail takes,
 //          pitch = width of a module in mm, label_height = height of its stickers in mm
+//          For circuit-calc.js: earthing and dwelling = keys of SUPPLY, loop and loop_n = measured impedance of the loops L-PE and L-N at the
+//          inlet of the board, Ω, allowed = power that the grid operator allows, kW, declared = rated power of all appliances of a house, kW
 //   device {id, kind, from, name, note, width, …fields of its kind}
 //          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
 //          A change-over switch also has reserve = ID of the device at its second input. A generator and an inverter are sources:
 //          they stand beside the board and take no modules. An inverter may be fed from the board, a generator is not.
-//   line   {id, number, name, device, laying, cables}
+//   line   {id, number, name, device, laying, load, cos, cables}
 //          laying = how its cables are laid, a key of LAYING; it decides how much current they stand.
+//          load = design power, W, cos = its power factor, 1 when not given
 //          cables = IDs from cables_socket. IDs of deleted cables may stay here and are ignored.
 //
 // The plan keeps this as boards: {<id>: board}, and only when there is a board, so other plans stay as they were.
@@ -25,15 +28,25 @@ const boards = (() => {
         spd_type: {title: 'Тип УЗИП', values: {'1': '1', '1+2': '1+2', '2': '2', '3': '3'}},
         phase: {title: 'Фаза', values: {L1: 'L1', L2: 'L2', L3: 'L3'}},
         transfer: {title: 'Переключение', values: {manual: 'I-0-II', auto: 'АВР'}},
+        breaking: {title: 'Отключающая способность, кА', max: 150},
         width: {title: 'Ширина, мод.', max: 100}
+    };
+    // What the calculation needs to know about the inlet. The kinds of dwellings are those of ДБН В.2.5-23:2025, 6.1.2 to 6.1.4 and table 6.1.
+    const SUPPLY = {
+        earthing: {title: 'Заземление', values: {'TN-C-S': 'TN-C-S', 'TN-S': 'TN-S', TT: 'TT', 'TN-C': 'TN-C (без PE)'}},
+        dwelling: {title: 'Жильё', values: {
+            studio: 'Квартира 18–30 м²', gas: 'Квартира до 100 м², природный газ', lpg: 'Квартира до 100 м², сжиженный газ', stove: 'Квартира до 100 м², электроплита до 8,5 кВт',
+            stove_large: 'Квартира до 100 м², электроплита до 10,5 кВт', garden: 'Садовый домик', big_gas: 'Квартира 100–300 м², природный газ', big_stove: 'Квартира 100–300 м², электроплита до 10,5 кВт',
+            house: 'Дом без полного электроотопления', house_heated: 'Дом с полным электроотоплением'
+        }}
     };
     // "wide" kinds take one module per pole. The width of the others differs between makers, so it is never guessed.
     const KINDS = {
-        breaker: {title: 'Автомат', fields: ['poles', 'current', 'curve', 'phase'], wide: true},
+        breaker: {title: 'Автомат', fields: ['poles', 'current', 'curve', 'breaking', 'phase'], wide: true},
         rcd: {title: 'УЗО', fields: ['poles', 'current', 'leakage', 'rcd_type', 'selective', 'phase'], wide: true},
-        rcbo: {title: 'Дифавтомат', fields: ['poles', 'current', 'curve', 'leakage', 'rcd_type', 'selective', 'phase']},
+        rcbo: {title: 'Дифавтомат', fields: ['poles', 'current', 'curve', 'breaking', 'leakage', 'rcd_type', 'selective', 'phase']},
         // A combined one has a breaker or an RCD inside: then "curve" or "leakage" is given.
-        afdd: {title: 'УЗДП', fields: ['poles', 'current', 'curve', 'leakage', 'rcd_type', 'phase']},
+        afdd: {title: 'УЗДП', fields: ['poles', 'current', 'curve', 'breaking', 'leakage', 'rcd_type', 'phase']},
         spd: {title: 'УЗИП', fields: ['poles', 'spd_type'], wide: true},
         voltage_relay: {title: 'Реле напряжения', fields: ['poles', 'current', 'phase']},
         switch: {title: 'Выключатель нагрузки', fields: ['poles', 'current', 'phase'], wide: true},
@@ -78,6 +91,7 @@ const boards = (() => {
             for (const field of Object.keys(LIMITS)) {
                 try { put(board, {[field]: limited(field, board[field])}); } catch { delete board[field]; }
             }
+            for (const [field, {values}] of Object.entries(SUPPLY)) if (!isKeyOf(values, board[field])) delete board[field];
             for (const device of board.devices) {
                 for (const field of Object.keys(FIELDS).filter(field => field in device)) {
                     try { put(device, {[field]: checked(field, device[field])}); } catch { delete device[field]; }
@@ -92,7 +106,10 @@ const boards = (() => {
             for (const line of board.lines) {
                 line.name = String(line.name ?? '');
                 line.device = board.devices.some(({id}) => id === line.device) ? line.device : null;
-                if (!Object.hasOwn(LAYING, line.laying)) delete line.laying;
+                if (!isKeyOf(LAYING, line.laying)) delete line.laying;
+                for (const field of Object.keys(LOAD)) {
+                    try { put(line, {[field]: limited(field, line[field])}); } catch { delete line[field]; }
+                }
                 line.cables = (Array.isArray(line.cables) ? line.cables : []).map(String);
                 const number = Number(line.number);
                 line.number = Number.isInteger(number) && number > 0 ? number : nextNumber(board);
@@ -218,10 +235,12 @@ const boards = (() => {
     }
 
     // Numbers of a board: [least, greatest, whole].
-    const LIMITS = {places: [1, 1000, true], per_row: [1, 48, true], pitch: [17, 18.5], label_height: [8, 45]};
+    const LIMITS = {places: [1, 1000, true], per_row: [1, 48, true], pitch: [17, 18.5], label_height: [8, 45], loop: [0.01, 2000], loop_n: [0.01, 2000], allowed: [0.1, 10000], declared: [0.1, 10000]};
+    const isKeyOf = (values, key) => typeof key === 'string' && Object.hasOwn(values, key); // a list of one text would pass for the text
+    const LOAD = {load: [1, 1000000], cos: [0.1, 1]}; // of a line
 
     function limited(field, value) {
-        const [min, max, whole] = LIMITS[field];
+        const [min, max, whole] = LIMITS[field] || LOAD[field];
         if (value === null || value === undefined || value === '') return null;
         if (!(typeof value === 'number' && value >= min && value <= max && (!whole || Number.isInteger(value)))) {
             throw new Error(`"${field}" must be a ${whole ? 'whole ' : ''}number from ${min} to ${max}.`);
@@ -234,6 +253,10 @@ const boards = (() => {
         const next = {};
         if ('name' in given) next.name = String(given.name ?? '').trim();
         for (const field of Object.keys(LIMITS)) if (field in given) next[field] = limited(field, given[field]);
+        for (const [field, {values}] of Object.entries(SUPPLY)) {
+            if (given[field] && !isKeyOf(values, given[field])) throw new Error(`"${field}" must be one of ${Object.keys(values).join(', ')}.`);
+            if (field in given) next[field] = given[field] || null;
+        }
         if ('item' in given) {
             next.item = given.item || null;
             const other = next.item && all().find(other => other.id !== board.id && other.item === next.item);
@@ -247,7 +270,7 @@ const boards = (() => {
         }
         if (!id && !next.name) next.name = freeName();
         for (const key of Object.keys(next)) {
-            if (key in LIMITS) put(board, {[key]: next[key]});
+            if (key in LIMITS || key in SUPPLY) put(board, {[key]: next[key]});
             else board[key] = next[key];
         }
         state.set(board.id, board);
@@ -340,6 +363,7 @@ const boards = (() => {
             if (device.kind === 'spd') throw new Error('A surge protection device has no lines.');
         }
         if (given.laying && !Object.hasOwn(LAYING, given.laying)) throw new Error(`"laying" must be one of ${Object.keys(LAYING).join(', ')}.`);
+        const load = Object.fromEntries(Object.keys(LOAD).filter(field => field in given).map(field => [field, limited(field, given[field])]));
         const number = given.number ?? old?.number ?? nextNumber(board);
         if (!(Number.isInteger(number) && number > 0 && number < 10000)) throw new Error('"number" must be a whole number above 0.');
         const taken = board.lines.find(line => line.number === number && line !== old);
@@ -350,6 +374,7 @@ const boards = (() => {
         if ('name' in given) line.name = String(given.name ?? '').trim();
         if ('device' in given) line.device = given.device || null;
         if ('laying' in given) put(line, {laying: given.laying || null});
+        put(line, load);
         if (!old) board.lines.push(line);
         if ('cables' in given) {
             line.cables = [];
@@ -659,7 +684,7 @@ const boards = (() => {
         const has = field => fields.includes(field) && device[field];
         return [
             has('current') ? has('curve') ? device.curve + device.current : device.current + ' А' : has('curve') && 'хар. ' + device.curve,
-            has('poles') && FIELDS.poles.values[device.poles], has('leakage') && device.leakage + ' мА',
+            has('poles') && FIELDS.poles.values[device.poles], has('breaking') && String(device.breaking).replace('.', ',') + ' кА', has('leakage') && device.leakage + ' мА',
             has('rcd_type') && 'тип ' + device.rcd_type, has('selective') && 'S', has('spd_type') && 'тип ' + device.spd_type, has('transfer') && FIELDS.transfer.values[device.transfer], has('phase')
         ].filter(Boolean).join(' · ');
     }
@@ -690,7 +715,7 @@ const boards = (() => {
     }
 
     return {
-        FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
+        FIELDS, KINDS, LAYING, SUPPLY, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
         setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, survey, outgoing, placeOf, itemsOf, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };

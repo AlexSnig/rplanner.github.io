@@ -2612,6 +2612,7 @@ const agentCommands = (() => {
             poles: '1N and 3N have a switched neutral.', current: 'Rated current, A', curve: 'Tripping characteristic', leakage: 'Rated residual current, mA',
             rcd_type: 'Type of residual current', selective: 'Time-delayed, type S', transfer: 'Change-over by hand (three positions, I-0-II) or automatic', spd_type: 'Type (class) of the surge protection device',
             phase: 'Phase of a single-phase device in a three-phase board',
+            breaking: 'Breaking capacity, kA, as printed on the device (6000 = 6)',
             width: 'DIN modules. Breakers, RCDs, switches and SPDs take one per pole unless set. Others depend on the maker.'
         }[name]
     })]));
@@ -2621,12 +2622,13 @@ const agentCommands = (() => {
         const codes = boardModel.codes(board);
         return {
             id: board.id, name: board.name, item: board.item, ...(board.item && !ITEMS[board.item] && {item_note: 'This symbol is not on the plan any more.'}),
-            fed_by: board.fed_by, places: board.places ?? null, per_row: board.per_row ?? null, pitch: board.pitch ?? null, label_height: board.label_height ?? null, modules: boardModel.modules(board),
+            fed_by: board.fed_by, places: board.places ?? null, per_row: board.per_row ?? null, pitch: board.pitch ?? null, label_height: board.label_height ?? null,
+            earthing: board.earthing ?? null, dwelling: board.dwelling ?? null, loop: board.loop ?? null, loop_n: board.loop_n ?? null, allowed: board.allowed ?? null, declared: board.declared ?? null, modules: boardModel.modules(board),
             devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, code: codes.get(device.id), title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
             lines: board.lines.map(line => {
                 const {cables, length} = survey.lines.get(line.id);
                 const backup = line.device ? boardModel.sourcesOf(board, line.device).map(({id}) => id) : [];
-                return {id: line.id, number: line.number, name: line.name, device: line.device, laying: line.laying ?? null, ...(backup.length && {backup}),
+                return {id: line.id, number: line.number, name: line.name, device: line.device, laying: line.laying ?? null, load: line.load ?? null, cos: line.cos ?? null, ...(backup.length && {backup}),
                     cables: cables.map(({id, type, length, inherited}) => ({id, type, length_with_lifting_m: round(length), ...(inherited && {through_box: true})})),
                     length_with_lifting_m: metres(cables), length_with_reserve_m: round(wiringLayers.withReserve(length))};
             })
@@ -2649,11 +2651,42 @@ const agentCommands = (() => {
         }
     });
 
+    // What is wrong with the boards: by the codes and by the calculation of the lines, the worst first.
+    function boardFindings() {
+        const survey = boardModel.survey(), order = ['must', 'advice', 'unknown'];
+        return [...boardChecks.check(survey), ...circuitCalc.check(survey)].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
+    }
+
     define('check_boards', {
         kind: 'read',
-        description: 'Compares the boards with the Ukrainian codes ДБН В.2.5-23:2025 and ПУЕ:2026: breaker against cable section, RCD and arc fault protection of sockets, bathrooms and stoves, selectivity, surge protection. "level": must = the code demands it, advice = it recommends it, unknown = something is not filled in, so it was not checked. "clause" is the place in ДБН unless ПУЕ is named. Load, short-circuit currents and voltage drop are not calculated. It changes nothing: tell the user, and let the user decide.',
+        description: 'Compares the boards with the Ukrainian codes ДБН В.2.5-23:2025 and ПУЕ:2026: breaker against cable section, RCD and arc fault protection of sockets, bathrooms and stoves, selectivity, surge protection, voltage drop, tripping at a short circuit, load of the inlet. "level": must = the code demands it, advice = it recommends it, unknown = something is not filled in, so it was not checked. "clause" is the place in ДБН unless ПУЕ is named. get_line_calculations gives the numbers behind it. It changes nothing: tell the user, and let the user decide.',
         run(args, bridge) {
-            return {revision: bridge.revisionOf(bridge.copy()), findings: boardChecks.check()};
+            return {revision: bridge.revisionOf(bridge.copy()), findings: boardFindings()};
+        }
+    });
+
+    define('get_line_calculations', {
+        kind: 'read',
+        description: 'Calculates every line of the boards from the drawing. "current_a" goes by the load, or by the rating of the breaker while "load" is not given ("basis"). "voltage_drop_percent" is from the inlet to the farthest point; "drop_is_highest_possible" tells that a load is missing or phases may be unequal. "fault_a" and "fault_neutral_a" = short circuit L-PE and L-N there, "trip_a" = current that surely trips the breaker at once, "highest_loop_ohm" = the greatest impedance of either loop at the board with which it still does. "supply" = design power and current of the dwelling by ДБН В.2.5-23:2025, 6.1. null = something is missing: a measured loop, a load, the kind of the dwelling. Set them with set_board and set_board_lines, and never make them up: ask the user. check_boards tells which results break a rule.',
+        run(args, bridge) {
+            manager_lining.project_update_length();
+            const survey = boardModel.survey(), reach = circuitCalc.reaches(survey), results = circuitCalc.results(survey, reach);
+            const known = (value, digits = 2, way = Math.round) => value === null || value === undefined ? null : way(value * 10 ** digits) / 10 ** digits;
+            return {
+                revision: bridge.revisionOf(bridge.copy()),
+                boards: boardModel.all().map(board => {
+                    const supply = circuitCalc.supply(board), inlet = circuitCalc.inletOf(board, reach);
+                    return {
+                        id: board.id, name: board.name, loop_ohm: known(inlet.loop, 4), loop_n_ohm: known(inlet.loopN, 4), greatest_fault_a: known(circuitCalc.greatestFault(board, inlet), 0),
+                        supply: supply && {power_kw: known(supply.power), current_a: known(supply.current, 1), power_factor: supply.cos, phases: supply.phases, allowed_kw: board.allowed ?? null},
+                        lines: results.filter(result => result.board === board).map(({line, three, current, basis, metres, whole, drop, why, trip, fault, faultN, highestLoop}) => ({
+                            id: line.id, number: line.number, name: line.name, phases: three ? 3 : 1, current_a: known(current, 1), basis, to_farthest_point_m: known(metres), ...(whole && {all_cables_counted: true}),
+                            voltage_drop_percent: known(drop), ...(why.length && {drop_is_highest_possible: true}), trip_a: trip, fault_a: known(fault, 0, Math.floor), fault_neutral_a: known(faultN, 0, Math.floor),
+                            highest_loop_ohm: known(highestLoop, 2, Math.floor)
+                        }))
+                    };
+                })
+            };
         }
     });
 
@@ -2700,7 +2733,13 @@ const agentCommands = (() => {
             places: nullable({type: 'integer', minimum: 1, maximum: 1000, description: 'DIN modules that fit into the enclosure'}),
             per_row: nullable({type: 'integer', minimum: 1, maximum: 48, description: 'How many of them fit on one rail. Without it the diagram takes 12.'}),
             pitch: nullable({type: 'number', minimum: 17, maximum: 18.5, description: 'Width of one module in mm, for stickers. Without it 17.5.'}),
-            label_height: nullable({type: 'number', minimum: 8, maximum: 45, description: 'Height of the stickers in mm. Without it 20.'})
+            label_height: nullable({type: 'number', minimum: 8, maximum: 45, description: 'Height of the stickers in mm. Without it 20.'}),
+            earthing: nullable({type: 'string', enum: Object.keys(boardModel.SUPPLY.earthing.values), description: 'Earthing system. Ask the user: it cannot be seen on the plan.'}),
+            loop: nullable({type: 'number', minimum: 0.01, maximum: 2000, description: 'Impedance of the loop L-PE measured at the inlet of this board, ohms. Only a measured value.'}),
+            loop_n: nullable({type: 'number', minimum: 0.01, maximum: 2000, description: 'Impedance of the loop L-N measured there, ohms. Only a measured value.'}),
+            allowed: nullable({type: 'number', minimum: 0.1, maximum: 10000, description: 'Power that the grid operator allows, kW'}),
+            declared: nullable({type: 'number', minimum: 0.1, maximum: 10000, description: 'For a house: rated power of all its appliances, lamps, heating and water heaters together, kW. Not the power that works at the same time.'}),
+            dwelling: nullable({type: 'string', enum: Object.keys(boardModel.SUPPLY.dwelling.values), description: 'Kind of dwelling by ДБН В.2.5-23:2025, 6.1, for the design power of the inlet: studio = flat of 18-30 m2; gas, lpg, stove (electric, up to 8.5 kW), stove_large (up to 10.5 kW) = flat up to 100 m2; big_gas, big_stove = flat of 100-300 m2; garden = summer house; house, house_heated (fully heated by electricity) go by "declared"'})
         },
         run({id, ...values}) {
             if (values.item && !boardModel.SYMBOLS.includes(record('items', values.item).props.name)) throw new Error(`"${values.item}" is not a board symbol. Use list_objects with name "electric_shield" or "electric_shield_internal".`);
@@ -2751,6 +2790,8 @@ const agentCommands = (() => {
                 id: text('Line to change. Omit to add one.'), number: {type: 'integer', minimum: 1, maximum: 9999, description: 'Defaults to the next number of this board.'},
                 name: {type: 'string', description: 'What the line feeds'}, device: nullable(text('Device ID')),
                 laying: nullable({type: 'string', enum: Object.keys(boardModel.LAYING), description: 'How the cables are laid, by IEC 60364-5-52: B2 = in conduit, or without it in a building void lower than 5 cable diameters, B1 = without conduit in a void of 5 to 20 cable diameters, such as above a suspended ceiling, C = in plaster or on the wall, A2 = in conduit in a thermally insulated wall. It decides the highest breaker rating.'}),
+                load: nullable({type: 'number', minimum: 1, maximum: 1000000, description: 'Design power of the line, W: what works on it at the same time. Ask the user.'}),
+                cos: nullable({type: 'number', minimum: 0.1, maximum: 1, description: 'Power factor of this load. Without it 1.'}),
                 cables: {type: 'array', items: text('Cable ID'), maxItems: 200, description: 'All cables of the line; replaces the previous list. Cables behind a junction box need not be listed.'}
             }), 'Lines')
         },
@@ -3042,7 +3083,7 @@ const agentCommands = (() => {
             const keysFor = id => [...cablesOf].flatMap(([key, ids]) => ids.includes(id) && typeof key === 'string' ? [key] : []), totals = {};
             for (const id of own) totals[CABLES_SOCKET[id].type] = round((totals[CABLES_SOCKET[id].type] || 0) + metresOf(id));
             const report = {...(ways.length && {routes: ways}), cables: own.map(id => ({...(!preview && {id}), keys: keysFor(id), type: CABLES_SOCKET[id].type, length_with_lifting_m: metresOf(id)})), metres_by_type: totals};
-            if (board) report.findings = boardChecks.check().filter(finding => finding.board === result.board).map(({level, rule, clause, text, line}) => ({level, rule, clause, text, ...(!preview && line && {line})}));
+            if (board) report.findings = boardFindings().filter(finding => finding.board === result.board).map(({level, rule, clause, text, line}) => ({level, rule, clause, text, ...(!preview && line && {line})}));
             return preview ? {preview: 'Nothing has been drawn. Repeat the call without "preview" to draw it.', boxes: Object.fromEntries([...placed].map(([key, id]) => [key, position(ITEMS[id].props.pc)])), ...report} : {...result, ...report};
         }
     });

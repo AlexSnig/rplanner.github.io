@@ -1,7 +1,7 @@
 // Sockets and boards in corners, on the ends of walls and beside boxes: which object holds them, and what may cover them.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { at, startEditor } from './harness.mjs';
+import { at, connected, saved, startEditor } from './harness.mjs';
 
 const editor = await startEditor(), { call, refused } = editor;
 after(editor.close);
@@ -317,4 +317,66 @@ test('a device that has nothing to lose does not stop an edit', async () => {
   await put(board, 0, 530, 380);
   await call('show_sheet', { sheet: 'sockets' });
   await tryMoves(column, [540, 350], [541, 367], [560, 370]);
+});
+
+test('the save after an undo or a reload does not move the corners of a room', async () => {
+  // The corner of this box draws the end of the wall to itself, and with it a corner of the room, from 780 to 779 cm.
+  const [wall] = await add('existing', [[750, 440], [750, 650], 60]), { id: box } = await call('add_pillar', { type: 'gypsum_box', point: at(799, 459.7), width: 40, height: 40 });
+  const revision = async () => (await call('get_overview')).revision, corners = () => page.evaluate(() => Object.values(ROOMS2).flatMap(({ edges }) => edges.map(({ p1 }) => Math.round(p1.x))));
+  const save = async () => {
+    await page.evaluate(() => localProject.schedule());
+    await saved(page);
+  };
+  // A step remembers its sheet, and the editor builds the rooms only on the sheet of new walls.
+  await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(300, 212) }] });
+  const was = await revision();
+  assert((await corners()).includes(779));
+  await call('delete_objects', { collection: 'pillars', ids: [box] });
+  const without = await revision();
+  assert(!(await corners()).includes(779));
+  for (const [direction, expected] of [['undo', was], ['redo', without], ['undo', was]]) {
+    await call('history', { direction });
+    assert.equal(await revision(), expected, direction);
+    await save();
+    assert.equal(await revision(), expected, `the save after ${direction}`);
+  }
+  for (const sheet of ['init', 'break_walls']) {
+    await call('show_sheet', { sheet });
+    await save();
+    await page.reload();
+    await connected(page);
+    assert.equal((await call('get_overview')).sheet, sheet);
+    assert.equal(await revision(), was, `a reload on ${sheet}`);
+    await save();
+    assert.equal(await revision(), was, `the save after a reload on ${sheet}`);
+  }
+  await erase(wall);
+});
+
+test('a step on another sheet is read as it was saved', async () => {
+  // Of this wall two pieces stay, and only the sheets after the demolition have them. A new wall ends at one of them.
+  const [wall] = await add('existing', [[250, 600], [500, 600]]), { id: note } = await call('add_note', { text: 'a', point: at(300, 300) });
+  await call('demolish', { section: { wall, from: 100, to: 200 } });
+  await add('new', [[320, 600], [320, 700]]);
+  const state = () => page.evaluate(() => {
+    const walls = Object.values(WALLS);
+    return [plan, plans, walls.filter(({ child }) => child).length, walls.filter(({ archive }) => archive).length, agentBridge.revisionOf(agentBridge.copy())];
+  });
+  const pieces = new Set();
+  for (const [from, to] of [['break_walls', 'sockets'], ['sockets', 'init'], ['init', 'create_walls'], ['light', 'break_walls']]) {
+    const steps = [];
+    for (const sheet of [from, to]) {
+      await call('show_sheet', { sheet });
+      await change(note, { text: `${from} ${to} ${sheet}` }, 'comments');
+      steps.push(await state());
+      pieces.add(steps.at(-1).slice(1, 4).join());
+    }
+    for (const [direction, expected] of [['undo', steps[0]], ['redo', steps[1]], ['undo', steps[0]]]) {
+      await call('history', { direction });
+      assert.deepEqual(await state(), expected, `${direction} between ${from} and ${to}`);
+      await page.evaluate(() => agentBridge.drawWithRooms()); // what every save does
+      assert.deepEqual(await state(), expected, `the save after ${direction} between ${from} and ${to}`);
+    }
+  }
+  assert.deepEqual([...pieces].sort(), ['ab,0,0', 'cd,2,1']);
 });

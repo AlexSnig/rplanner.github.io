@@ -65,6 +65,14 @@ test('a preview tells the metres and the remarks, and leaves everything as it wa
   assert.deepEqual(await records(), was, 'one step takes all of it away');
 });
 
+test('a preview counts the lines too, with the load that they are given', async () => {
+  const { board, devices, lines: [sockets, light], ...rest } = whole(), rules = async load => (await call('draw_wiring', {
+    ...rest, devices, board: { ...board, earthing: 'TN-S', loop: 0.4, loop_n: 0.4 }, lines: [{ ...sockets, load }, light], preview: true
+  })).findings.map(({ level, rule }) => `${level}:${rule}`);
+  assert(!(await rules(2300)).includes('must:load_breaker'));
+  assert((await rules(4600)).includes('must:load_breaker'), '20 A for 16 A');
+});
+
 test('a path into a cable of the user is refused with everything else', async () => {
   const into = { cables: [cable('good', 'wire_3_25', shield, sockets[0]), cable('bad', 'wire_3_25', shield, sockets[1], users)] };
   await refused(() => call('draw_wiring', into), new RegExp(`Cable "bad": this path would join "${usersCable}"`));
