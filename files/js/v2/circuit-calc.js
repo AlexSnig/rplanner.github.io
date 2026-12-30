@@ -140,7 +140,7 @@ const circuitCalc = (() => {
 
     // Five cores behind one pole are one phase with several switched cores. A line that is not drawn yet goes by its breaker.
     function factsOf(board, line, survey) {
-        const {cables} = survey.lines.get(line.id), chain = line.device ? model.upstream(board, line.device) : [], breaker = chain.find(checks.hasBreaker) || null;
+        const {cables} = survey.lines.get(line.id), chain = line.device ? waysOf(board, line.device)[0] : [], breaker = chain.find(checks.hasBreaker) || null;
         const isFive = cables.some(({type}) => checks.sectionOf(type)?.cores === 5), isOne = chain.some(isSingle); // what stands before or behind the breaker tells it too
         const three = !isOne && (cables.length ? isFive : isThree(breaker));
         return {breaker, three, phasesAreSure: !three || isThree(breaker)};
@@ -208,7 +208,7 @@ const circuitCalc = (() => {
 
     // The poles of a meter are often left out. Then three poles or different phases behind it tell that all three come in.
     function isThreeInlet(board) {
-        const first = board.devices.filter(device => isPlain(device) && !model.upstream(board, device.id).slice(1).some(isSingle)); // not behind one phase
+        const first = board.devices.filter(device => isPlain(device) && !waysOf(board, device.id)[0].slice(1).some(isSingle)); // not behind one phase
         return first.some(isThree) || new Set(first.map(({phase}) => phase).filter(Boolean)).size > 1;
     }
 
@@ -232,12 +232,24 @@ const circuitCalc = (() => {
         return {power, cos: kind.cos, phases, isHouse, demand, least: kind.least || null, current: power && phases ? 1000 * power / (VOLTAGE * kind.cos * phases) : null};
     }
 
-    // The first breaker that all lines go through and that has other breakers behind it. Often it stands outside the board, then nothing is found.
-    function mainOf(board) {
-        const ways = board.lines.filter(({device}) => device).map(({device}) => model.upstream(board, device));
-        const isCommon = device => ways.every(way => way.includes(device));
-        const hasOthers = ({id}) => { const behind = model.below(board, id); return board.devices.some(device => behind.has(device.id) && checks.hasBreaker(device)); };
-        return ways[0]?.findLast(device => checks.hasBreaker(device) && device.current && isCommon(device) && hasOthers(device)) || null;
+    // The ways from a device to the inlets, the normal one first. Generators and inverters on their battery are left out, unless there is nothing else.
+    function waysOf(board, id) {
+        const ways = model.routes(board, id), fromGrid = ways.filter(way => !way.length || !model.isSource(way.at(-1)));
+        return fromGrid.length ? fromGrid : ways.slice(0, 1);
+    }
+
+    // The first breaker that all lines go through and that has other breakers behind it, also in the boards that it feeds. Often it stands
+    // outside the board, then nothing is found. "reserve" = the same behind the second inlet of a change-over switch.
+    function mainsOf(board) {
+        const all = board.lines.filter(({device}) => device).map(({device}) => waysOf(board, device));
+        const isFeeding = ({id}, passed = [board]) => model.all().some(next => next.fed_by === id && !passed.includes(next) && // a board with breakers, directly or through others
+            (next.devices.some(checks.hasBreaker) || next.lines.some(line => isFeeding(line, [...passed, next]))));
+        const hasOthers = ({id}) => {
+            const behind = model.below(board, id);
+            return board.devices.some(device => behind.has(device.id) && checks.hasBreaker(device)) || board.lines.some(line => (line.device === id || behind.has(line.device)) && isFeeding(line));
+        };
+        const first = ways => ways[0]?.findLast(device => checks.hasBreaker(device) && device.current && ways.every(way => way.includes(device)) && hasOthers(device)) || null;
+        return {main: first(all.map(([way]) => way)), reserve: first(all.map(([way, ...others]) => others.flat().filter(device => !way.includes(device))))};
     }
 
     // ---- remarks ----
@@ -246,20 +258,21 @@ const circuitCalc = (() => {
     const amps = (list, watts = one => one.line.load / (one.three ? 3 : 1)) => Math.hypot(total(list.map(watts)), total(list.map(one => watts(one) * Math.sqrt(1 / (one.line.cos || 1) ** 2 - 1)))) / VOLTAGE;
 
     // Which loads every breaker carries: device → its lines, also those of the boards behind it. A line to another board with a load of its
-    // own stands for all that is behind it. "tooSmall" = line → the first breaker further up that this line alone is too much for.
+    // own stands for all that is behind it. "tooSmall" = breaker further up → the lines that are too much for it even alone.
     function burdens(all) {
         const lists = new Map(), tooSmall = new Map(), homes = new Map(model.all().flatMap(board => board.devices.map(device => [device, board])));
+        const add = (map, device, one) => map.set(device, [...map.get(device) || [], one]);
         for (const result of all) {
-            const {board, line, breaker} = result, counted = new Set([board]);
+            const {board, line, breaker} = result, counted = new Set([board]), seen = new Set();
             if (!line.load || !line.device) continue;
             for (let feeder = model.findLine(board.fed_by); feeder && !feeder.line.load && !counted.has(feeder.board); feeder = model.findLine(feeder.board.fed_by)) counted.add(feeder.board);
-            const route = model.upstream(board, line.device), phase = route.find(({phase}) => phase)?.phase;
-            route.forEach((device, i) => {
-                if (!checks.hasBreaker(device) || !device.current || !counted.has(homes.get(device))) return;
-                const one = {...result, phase, isOnePole: route.slice(i).some(isSingle), isDirect: device === breaker};
-                if (!exceeds(amps([one]), device.current)) lists.set(device, [...lists.get(device) || [], one]);
-                else if (!one.isDirect && !tooSmall.has(line)) tooSmall.set(line, device);
-            });
+            waysOf(board, line.device).forEach((way, number) => way.forEach((device, i) => {
+                if (seen.has(device) || !checks.hasBreaker(device) || !device.current || !counted.has(homes.get(device))) return;
+                seen.add(device);
+                const one = {...result, three: result.three && !way.some(isSingle), phase: way.find(({phase}) => phase)?.phase, isOnePole: way.slice(i).some(isSingle), isDirect: device === breaker, isReserve: number > 0};
+                if (!exceeds(amps([one]), device.current)) add(lists, device, one);
+                else if (!one.isDirect) add(tooSmall, device, one);
+            }));
         }
         return {lists, tooSmall};
     }
@@ -277,16 +290,12 @@ const circuitCalc = (() => {
                 const to = [...new Map(survey.lines.get(line.id).cables.flatMap(({id}) => consumers.get(id) || []).map(one => [one.vertex || one, one])).values()];
                 const isLight = ({kind}) => kind === 'lamp' || kind === 'strip', outlets = to.filter(one => one.kind === 'socket' || isLight(one)).length / (three ? 3 : 1);
                 const isLit = to.some(isLight), isOther = to.some(one => one.kind !== 'switch' && !isLight(one)), isFeeder = feedsBoard(line) && !isLit && !isOther; // it may feed a board and a lamp on the way
-                const routes = line.device ? model.routes(board, line.device) : [], hasRcd = Boolean(routes[0]?.some(checks.hasRcd));
+                const routes = line.device ? model.routes(board, line.device) : [], hasRcd = line.device ? waysOf(board, line.device)[0].some(checks.hasRcd) : false;
 
                 if (outlets > OUTLETS) say('advice', 'outlets', 'ПУЕ:2026 п. 6.2.10', `розеток и светильников ${three ? 'больше 20 на фазу' : outlets}. Как правило, на фазу линии их не больше 20.`);
                 if (line.load && breaker?.current) {
                     if (!result.phasesAreSure) say('unknown', 'no_poles', null, `не указаны полюса аппарата ${nameOf(breaker)}, поэтому линия посчитана как трёхфазная.`);
                     if (exceeds(current, breaker.current)) say('must', 'load_breaker', 'ПУЕ:2026 п. 3.1.32', `нагрузке нужно ${comma(current, 1)}\u00a0А, а ${nameOf(breaker)} рассчитан на ${comma(breaker.current)}\u00a0А.`);
-                }
-                if (tooSmall.has(line)) {
-                    const device = tooSmall.get(line);
-                    say('must', 'load_breaker', 'ПУЕ:2026 п. 3.1.32', `нагрузке нужно больше, чем пропускает ${nameOf(device)}, который стоит выше: он рассчитан на ${comma(device.current)}\u00a0А.`);
                 }
 
                 // ---- voltage drop ----
@@ -321,19 +330,25 @@ const circuitCalc = (() => {
             }
             // Lines behind one breaker together, each pole for itself. Behind three poles a line whose phase is not given cannot be placed.
             // Behind other breakers not everything is on at once, so there it is no fault. The inlet of a dwelling has its own rule, see below.
-            const inletBreaker = supply(board) && mainOf(board), nameOfLine = one => 'Л' + one.line.number + (one.board === board ? '' : ` (${one.board.name || 'другой щит'})`);
-            for (const breaker of board.devices.filter(device => lists.has(device))) {
-                const list = lists.get(breaker), direct = list.filter(({isDirect}) => isDirect);
-                const heaviest = list => (list[0]?.isOnePole ? [[null, list]] : ['L1', 'L2', 'L3'].map(phase => [phase, list.filter(one => one.three || one.phase === phase)]))
-                    .map(([phase, here]) => ({phase, here, sum: amps(here)})).filter(({sum}) => exceeds(sum, breaker.current)).sort((one, other) => other.sum - one.sum);
-                const say = ({phase, here, sum}, level, rule, clause, more = '') => report(level, rule, clause, `Линиям ${here.map(nameOfLine).join(', ')} вместе нужно ${comma(sum, 1)}\u00a0А${phase ? ' на фазе ' + phase : ''}, а общий ${nameOf(breaker)} рассчитан на ${comma(breaker.current)}\u00a0А${level === 'unknown' ? ' на полюс' : ''}.${more}`, {device: breaker.id});
-                const [worst] = heaviest(direct), sure = heaviest(direct).map(({phase}) => phase);
-                if (worst) say(worst, 'must', 'load_breaker', 'ПУЕ:2026 п. 3.1.32');
-                else if (direct.length > 1 && !direct[0].isOnePole && !isThree(breaker) && direct.some(one => !one.three && !one.phase) && exceeds(amps(direct), breaker.current)) {
-                    say({here: direct, sum: amps(direct)}, 'unknown', 'no_poles', 'ПУЕ:2026 п. 3.1.32', ' Укажите, сколько у него полюсов.');
+            const mains = supply(board) ? Object.values(mainsOf(board)) : [], nameOfLine = one => 'Л' + one.line.number + (one.board === board ? '' : ` (${one.board.name || 'другой щит'})`);
+            for (const breaker of board.devices.filter(device => lists.has(device) || tooSmall.has(device))) {
+                const list = lists.get(breaker) || [], direct = list.filter(({isDirect}) => isDirect), alone = tooSmall.get(breaker) || [], isReserve = alone.length > 0 && alone.every(one => one.isReserve);
+                // The lines that are too much even alone make no sum too great, but they belong to it.
+                const heaviest = (list, alone = []) => (list[0]?.isOnePole ? [null] : ['L1', 'L2', 'L3']).map(phase => [phase, one => !phase || one.three || one.phase === phase])
+                    .filter(([, isHere]) => exceeds(amps(list.filter(isHere)), breaker.current)).map(([phase, isHere]) => [phase, [...list, ...alone].filter(isHere)])
+                    .map(([phase, here]) => ({phase, here, sum: amps(here)})).sort((one, other) => other.sum - one.sum);
+                const sums = ([{phase, here, sum}, ...others], level) => `Линиям ${here.map(nameOfLine).join(', ')} вместе нужно ${comma(sum, 1)}\u00a0А${phase ? ' на фазе ' + phase : ''}, а общий ${nameOf(breaker)} рассчитан на ${comma(breaker.current)}\u00a0А${level === 'unknown' ? ' на полюс' : ''}.${others.length ? ` Слишком много и на других фазах: ${others.map(({phase, sum}) => `${phase} — ${comma(sum, 1)}\u00a0А`).join(', ')}.` : ''}`;
+                // One remark for each breaker and rule, with everything that is too much for it.
+                const say = (level, rule, clause, ...texts) => texts.some(Boolean) && report(level, rule, clause, texts.filter(Boolean).join(' '), {device: breaker.id});
+                // The second inlet is often weaker on purpose, so for it this is only an advice.
+                const each = alone.length && `${isReserve ? 'При питании от второго ввода нагрузка' : 'Нагрузка'} больше, чем пропускает ${nameOf(breaker)}, который стоит выше: он рассчитан на ${comma(breaker.current)}\u00a0А, а нужно ${alone.map(one => `${nameOfLine(one)} — ${comma(amps([one]), 1)}\u00a0А`).join(', ')}.`;
+                const worst = heaviest(direct);
+                say('must', 'load_breaker', 'ПУЕ:2026 п. 3.1.32', !isReserve && each, worst.length && sums(worst));
+                if (!worst.length && direct.length > 1 && !direct[0].isOnePole && !isThree(breaker) && direct.some(one => !one.three && !one.phase) && exceeds(amps(direct), breaker.current)) {
+                    say('unknown', 'no_poles', 'ПУЕ:2026 п. 3.1.32', sums([{here: direct, sum: amps(direct)}], 'unknown'), 'Укажите, сколько у него полюсов.');
                 }
-                const upper = breaker !== inletBreaker && heaviest(list).find(({phase}) => !sure.includes(phase)); // where the direct lines alone are too much, that has been said
-                if (upper) say(upper, 'advice', 'load_upstream', null, ' Это если включить всё сразу. Обычно так не бывает, но тогда он отключит все эти линии: решите, достаточно ли его.');
+                const upper = mains.includes(breaker) ? [] : heaviest(list, alone).filter(({phase}) => !worst.some(one => one.phase === phase)); // where the direct lines alone are too much, that has been said
+                say('advice', 'load_upstream', null, isReserve && each, upper.length && sums(upper) + ' Это если включить всё сразу. Обычно так не бывает, но тогда он отключит все эти линии: решите, достаточно ли его.');
             }
 
             // ---- the board ----
@@ -370,11 +385,16 @@ const circuitCalc = (() => {
             if (need?.isHouse && !board.declared) report('unknown', 'no_declared', 'п. 6.1.9', 'Чтобы рассчитать ввод дома, укажите суммарную мощность всех его приборов.');
             else if (need?.isHouse && !need.power) report('unknown', 'no_demand', 'п. 6.1.9, табл. 6.2', `Для дома с полным электроотоплением таблица начинается с ${need.least}\u00a0кВт. Мощность ввода нужно взять из проекта.`);
             if (!need?.power) continue;
-            const text = `Расчётная мощность ввода ${comma(need.power, 1)}\u00a0кВт`, main = need.current && mainOf(board);
+            const text = `Расчётная мощность ввода ${comma(need.power, 1)}\u00a0кВт`, {main, reserve} = need.current ? mainsOf(board) : {};
             if (need.phases === 1 && need.power > 10) report('must', 'three_phase', 'п. 6.1.11', `${text}. Если она больше 10\u00a0кВт, ввод делают трёхфазным.`);
             if (board.allowed && need.power > board.allowed) report('advice', 'allowed_power', null, `${text}, а разрешено ${comma(board.allowed)}\u00a0кВт. Договоритесь об увеличении или ограничьте нагрузку.`);
-            if (main && main.current < need.current) {
-                report('must', 'inlet_current', need.isHouse ? 'п. 8.5, табл. 6.2' : 'п. 8.5, табл. 6.1', `${text}, это ${comma(need.current, 1)}\u00a0А${need.phases === 3 ? ' на фазу' : ''}, а вводной ${nameOf(main)} меньше.`, {device: main.id});
+            // One phase carries all of it, whatever the other inlet has.
+            const needOf = breaker => waysOf(board, breaker.id)[0].some(isSingle) ? {amps: need.current * need.phases, each: ''} : {amps: need.current, each: need.phases === 3 ? ' на фазу' : ''};
+            if (main && main.current < needOf(main).amps) {
+                report('must', 'inlet_current', need.isHouse ? 'п. 8.5, табл. 6.2' : 'п. 8.5, табл. 6.1', `${text}, это ${comma(needOf(main).amps, 1)}\u00a0А${needOf(main).each}, а вводной ${nameOf(main)} меньше.`, {device: main.id});
+            }
+            if (reserve && reserve.current < needOf(reserve).amps) {
+                report('advice', 'inlet_current', null, `${text}, это ${comma(needOf(reserve).amps, 1)}\u00a0А${needOf(reserve).each}, а ${nameOf(reserve)} второго ввода меньше. При питании от него часть нагрузки придётся отключать.`, {device: reserve.id});
             }
         }
         const order = ['must', 'advice', 'unknown'];

@@ -189,10 +189,130 @@ test('a breaker further up is compared with every load, whatever else is known',
   boards.setDevice(board, { id: blank, current: 20 });
   boards.setLine(board, { id: second, load: 4140 }); // 18 A alone
   assert.deepEqual(only('load_upstream'), []);
-  assert.deepEqual(only('load_breaker').map(({ level, line }) => [level, line]), [['must', second]]);
-  assert.match(only('load_breaker')[0].text, /больше, чем пропускает .*, который стоит выше: он рассчитан на 16\u00a0А/);
+  assert.deepEqual(only('load_breaker').map(({ level, device }) => [level, device]), [['must', main]]);
+  assert.match(only('load_breaker')[0].text, /больше, чем пропускает .*, который стоит выше: он рассчитан на 16\u00a0А, а нужно Л2 — 18\u00a0А\./);
+  boards.setLine(board, { id: boards.get(board).lines[0].id, load: 4370 }); // 19 A through its own 16 A too
+  assert.deepEqual(only('load_breaker').filter(({ device }) => device === main).map(({ text }) => /нужно Л1 — 19\u00a0А, Л2 — 18\u00a0А\./.test(text)), [true], 'one remark for both lines');
   for (const { id } of boards.get(board).lines) boards.setLine(board, { id, load: 1288, cos: 0.7 }); // 8 A each
   assert.deepEqual([only('load_upstream'), only('load_breaker')], [[], []], '16 A for 16 A');
+});
+
+test('every breaker that a line is too much for is named', () => {
+  const first = add('breaker', null, { poles: '1', current: 20, curve: 'C' }), second = add('breaker', first, { poles: '1', current: 16, curve: 'C' });
+  line(add('breaker', second, { poles: '1', current: 25, curve: 'B' }), 'wire_3_40', 5, { load: 5060 }); // 22 A
+  assert.deepEqual(only('load_breaker').map(({ level, device }) => [level, device]).sort(), [['must', first], ['must', second]].sort());
+});
+
+test('the breaker of the second inlet carries the lines too', () => {
+  const [one, two] = [25, 10].map(current => add('breaker', null, { poles: '2', current, curve: 'C' })), change = add('changeover', one, { poles: '2', current: 40, reserve: two });
+  const device = add('breaker', change, { poles: '1', current: 16, curve: 'B' }), id = line(device, 'wire_3_25', 5, { load: 2760 }); // 12 A
+  const found = () => [...only('load_breaker'), ...only('load_upstream')];
+  assert.deepEqual(found().map(({ level, device }) => [level, device]), [['advice', two]], 'often it is weaker on purpose');
+  assert.match(found()[0].text, /При питании от второго ввода .* рассчитан на 10\u00a0А, а нужно Л1 — 12\u00a0А/);
+  boards.setLine(board, { id, load: 1840 }); // 8 A
+  assert.deepEqual(found(), []);
+  line(add('breaker', change, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', 5, { load: 1840 });
+  assert.deepEqual(found().map(({ device, text }) => [device, /вместе нужно 16\u00a0А/.test(text)]), [[two, true]]);
+  const third = line(add('breaker', change, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', 5, { load: 2760 }); // 28 A together
+  assert.deepEqual(found().filter(({ device }) => device === two).map(({ text }) => /нужно Л3 — 12\u00a0А/.test(text)), [true], 'one advice for a breaker');
+  boards.remove(third);
+  // The second inlet of a flat goes by the demand too.
+  boards.setBoard({ id: board, dwelling: 'gas' }); // 23.63 A
+  assert.deepEqual([found(), only('inlet_current').map(({ level, device }) => [level, device])], [[], [['advice', two]]]);
+  boards.setDevice(board, { id: two, current: 25 });
+  assert.deepEqual([found(), only('inlet_current')], [[], []]);
+  // A breaker behind the switch serves both inlets, and is spoken of once.
+  const common = add('breaker', change, { poles: '2', current: 20, curve: 'C' });
+  for (const { id, from } of boards.get(board).devices) if (from === change && id !== common) boards.setDevice(board, { id, from: common });
+  for (const id of [one, two]) boards.setDevice(board, { id, kind: 'switch' });
+  assert.deepEqual(only('inlet_current').map(({ level, device }) => [level, device]), [['must', common]]);
+  for (const [id, current] of [[one, 25], [two, 25]]) boards.setDevice(board, { id, kind: 'breaker', current, curve: 'C' });
+  // A generator is not calculated, in either position of the switch.
+  boards.setBoard({ id: board, dwelling: null });
+  boards.setDevice(board, { id: two, current: 6, from: add('generator', null, {}) });
+  assert.deepEqual(found(), []);
+  boards.setDevice(board, { id: change, from: two, reserve: one });
+  assert.deepEqual(found(), []);
+  // The line has the phases of the grid, and the breaker of the generator is not its own.
+  for (const { id } of [...boards.get(board).lines, ...boards.get(board).devices.filter(({ from }) => from === change)]) boards.remove(id);
+  for (const [id, poles, current] of [[change, '4', 40], [one, '3', 20]]) boards.setDevice(board, { id, poles, current });
+  const three = line(add('breaker', change, { poles: '3', current: 16, curve: 'C' }), 'wire_5_25', 5, { load: 5520 });
+  near(result(three).current, 8);
+  assert.deepEqual(found(), []);
+  boards.remove(three);
+  boards.setDevice(board, { id: one, poles: '2', current: 25 });
+  const direct = line(change, 'wire_3_40', 5, { load: 3450 }); // 15 A
+  assert.deepEqual([result(direct).breaker.id, found()], [one, []]);
+  // So is the RCD on the way of the grid, and so are the phases of the inlet.
+  loops(0.8);
+  boards.setDevice(board, { id: one, kind: 'rcbo', poles: '2', current: 16, curve: 'C', leakage: 30 });
+  boards.remove(direct);
+  const outlet = line(change, 'wire_3_25', 20, { load: 2300 });
+  assert(result(outlet).fault < result(outlet).trip);
+  assert.deepEqual(only('fault_earth'), []);
+  boards.remove(outlet);
+  boards.setDevice(board, { id: one, kind: 'meter', poles: '4' });
+  const all = add('breaker', change, { poles: '3', current: 25, curve: 'C' });
+  boards.setBoard({ id: board, dwelling: 'house', declared: 15 }); // 17.7 A on each of three phases
+  for (const phase of ['L1', 'L2', 'L3']) line(add('breaker', all, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', 5, { load: 1000 });
+  for (const poles of [null, '4']) {
+    boards.setDevice(board, { id: one, poles });
+    assert.equal(calc.supply(boards.get(board)).phases, 3, 'the poles of a meter are often left out');
+  }
+  assert.deepEqual(only('inlet_current'), []);
+  boards.setDevice(board, { id: all, current: 16 });
+  assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /17,7\u00a0А на фазу/.test(text)]), [['must', all, true]]);
+  // But where nothing else feeds a board, its breakers still have to carry their lines.
+  const alone = boards.setBoard({ name: 'Генератор' }).id, own = add('breaker', add('generator', null, {}, alone), { poles: '1', current: 10, curve: 'B' }, alone);
+  for (let i = 0; i < 2; i++) line(own, 'wire_3_25', 5, { load: 1380, to: alone }); // 12 A
+  assert.deepEqual(only('load_breaker').map(({ device }) => device), [own]);
+});
+
+test('a reserve of one phase carries what three phases carried', () => {
+  const [one, two] = [['3', 25], ['2', 16]].map(([poles, current]) => add('breaker', null, { poles, current, curve: 'C' })), change = add('changeover', one, { poles: '4', current: 40, reserve: two });
+  const feeder = line(add('breaker', change, { poles: '3', current: 16, curve: 'C' }), 'wire_5_25', 5, { load: 5520 }); // 8 A on each of three phases, 24 A on one
+  assert.deepEqual(only('load_upstream').map(({ device, text }) => [device, /нужно Л1 — 24\u00a0А/.test(text)]), [[two, true]]);
+  boards.remove(feeder);
+  for (const phase of ['L1', 'L2']) line(add('breaker', change, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', 5, { load: 1380 });
+  boards.setBoard({ id: board, dwelling: 'gas' }); // 7.9 A on each of three phases, 23.6 A on one
+  assert.deepEqual([only('load_upstream'), only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)])], [[], [['advice', two, true]]]);
+  boards.setDevice(board, { id: change, from: two, reserve: one }); // and the other way round
+  assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)]), [['must', two, true]]);
+});
+
+test('one remark for a breaker names a line that is too much and a phase that is too much', () => {
+  const main = add('breaker', null, { poles: '3', current: 16, curve: 'C' }), rcd = add('rcd', main, { poles: '2', current: 40, leakage: 30, phase: 'L1' });
+  for (let i = 0; i < 2; i++) line(rcd, 'wire_3_25', 5, { load: 2300 }); // 10 A each
+  line(add('breaker', main, { poles: '1', current: 20, curve: 'B', phase: 'L2' }), 'wire_3_40', 5, { load: 4140 }); // 18 A
+  assert.deepEqual(only('load_breaker').map(({ device, text }) => [device, /нужно Л3 — 18\u00a0А\. Линиям Л1, Л2 вместе нужно 20\u00a0А на фазе L1/.test(text)]), [[main, true]]);
+  // The same behind the second inlet.
+  const change = add('changeover', add('breaker', null, { poles: '3', current: 63, curve: 'C' }), { poles: '4', current: 63, reserve: main });
+  for (const { id } of boards.get(board).lines) boards.remove(id);
+  for (const [phase, load] of [['L1', 4140], ['L2', 2070], ['L2', 2070]]) line(add('breaker', change, { poles: '1', current: 20, curve: 'B', phase }), 'wire_3_40', 5, { load });
+  assert.deepEqual([only('load_breaker'), only('load_upstream').map(({ device, text }) => [device, /второго ввода .* — 18\u00a0А\. Линиям .* вместе нужно 18\u00a0А на фазе L2/.test(text)])], [[], [[main, true]]]);
+  line(add('breaker', change, { poles: '1', current: 20, curve: 'B', phase: 'L2' }), 'wire_3_40', 5, { load: 4140 });
+  assert.match(only('load_upstream')[0].text, /вместе нужно 36\u00a0А на фазе L2/, 'the sum of a phase holds that line too');
+});
+
+test('a breaker before the boards of a dwelling is the one of the inlet', () => {
+  loops(0.3);
+  boards.setBoard({ id: board, dwelling: 'gas' }); // 23.63 A
+  const main = add('breaker', null, { poles: '2', current: 25, curve: 'C' });
+  for (const name of ['ЩО-2', 'ЩО-3']) {
+    const next = boards.setBoard({ name, fed_by: line(main, 'wire_3_60', 5) }).id;
+    line(add('breaker', null, { poles: '1', current: 16, curve: 'B' }, next), 'wire_3_25', 5, { load: 3450, to: next }); // 15 A
+  }
+  assert.deepEqual([only('load_upstream'), only('inlet_current')], [[], []]);
+  boards.setDevice(board, { id: main, current: 20 });
+  assert.deepEqual([only('load_upstream'), only('inlet_current').map(({ level, device }) => [level, device])], [[], [['must', main]]]);
+  // Also when only a switch stands in the board between them.
+  boards.load({});
+  board = boards.setBoard({ name: 'ЩО-1', dwelling: 'gas' }).id;
+  const meter = add('breaker', null, { poles: '2', current: 20, curve: 'C' }), middle = boards.setBoard({ name: 'ЩО-2', fed_by: line(meter, 'wire_3_60', 5) }).id;
+  const last = boards.setBoard({ name: 'ЩО-3', fed_by: line(add('switch', null, { poles: '2', current: 40 }, middle), 'wire_3_60', 5, { to: middle }) }).id;
+  assert.deepEqual(only('inlet_current'), []);
+  line(add('breaker', null, { poles: '1', current: 16, curve: 'B' }, last), 'wire_3_25', 5, { load: 2300, to: last });
+  assert.deepEqual(only('inlet_current').map(({ level, device }) => [level, device]), [['must', meter]]);
 });
 
 test('a remark about one phase does not hide another phase', () => {
@@ -201,6 +321,10 @@ test('a remark about one phase does not hide another phase', () => {
   for (let i = 0; i < 2; i++) line(add('breaker', main, { poles: '1', current: 16, curve: 'B', phase: 'L2' }), 'wire_3_25', 5, { load: 2300 });
   assert.match(only('load_breaker').map(({ text }) => text).join('|'), /^[^|]*Л1, Л2 [^|]*на фазе L1[^|]*$/);
   assert.match(only('load_upstream').map(({ text }) => text).join('|'), /^[^|]*Л3, Л4 [^|]*на фазе L2[^|]*$/);
+  // Nor when the lines that stand straight behind the breaker are too much on both.
+  const other = add('rcd', main, { poles: '2', current: 40, leakage: 30, phase: 'L2' });
+  for (let i = 0; i < 2; i++) line(other, 'wire_3_25', 5, { load: 2070 });
+  assert.match(only('load_breaker').map(({ text }) => text).join('|'), /^[^|]*Л1, Л2 вместе нужно 20\u00a0А на фазе L1,[^|]*на других фазах: L2 — 18\u00a0А\.$/);
 });
 
 test('of several phases that are too heavy the heaviest is named', () => {
