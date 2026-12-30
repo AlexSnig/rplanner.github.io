@@ -435,6 +435,24 @@ const boards = (() => {
         return found;
     }
 
+    // The box or the board that a single cable leaves and comes back to, if there is one. The core sees no ring there when the two ends
+    // are different points of the symbol.
+    function returnsTo(cable) {
+        const places = new Map(cable.vertexes.map(({id, type, point}) => [id, placeOf(id, type, point) || id])), above = new Map(), rootOf = id => above.has(id) ? rootOf(above.get(id)) : id;
+        const isRing = pairs => {
+            above.clear();
+            return pairs.some(pair => {
+                const [one, other] = pair.map(rootOf);
+                if (one !== other) above.set(one, other);
+                return one === other;
+            });
+        };
+        const pairs = cable.vertexes.flatMap(({id}) => cable.getConnectedVertexes(id).filter(other => id < other).map(other => [places.get(id), places.get(other)])).filter(([one, other]) => one !== other);
+        if (!isRing(pairs)) return null;
+        // It goes through this place if there is no ring without it.
+        return [...reached(cable).keys()].find(place => !isRing(pairs.filter(pair => !pair.includes(place)))) || null;
+    }
+
     // What a vertex of a cable is joined to: {keys} of a switch, {isLamp} or {isOther}. Nothing for a free point.
     function loadOf({id, type}) {
         if (type === 'node') return {};
@@ -673,7 +691,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, survey, outgoing, placeOf, itemsOf, reached, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, survey, outgoing, placeOf, itemsOf, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

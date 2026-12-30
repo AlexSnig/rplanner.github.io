@@ -16,7 +16,7 @@ function flat() {
   for (let r = 1; r < ys.length; r++) for (let c = 1; c < xs.length; c++) {
     const [x1, y1, x2, y2] = [xs[c - 1] + 5, ys[r - 1] + 5, xs[c] - 5, ys[r] - 5], id = `${r}.${c}`, islands = [];
     if (x2 - x1 > 300 && y2 - y1 > 250 && random() < 0.5) {
-      const [w, h] = [between(8, 60), between(8, 60)], [x, y] = [between(x1 + 90, x2 - 90 - w), between(y1 + 90, y2 - 90 - h)];
+      const [w, h] = [between(8, 60), between(8, 60)], side = random() < 0.4 ? between(5, 40) : 90, [x, y] = [side < 90 && random() < 0.5 ? x1 + side : between(x1 + 90, x2 - side - w), between(y1 + 90, y2 - 90 - h)]; // some stand close to a wall
       islands.push(rect(x, y, x + w, y + h));
       if (random() < 0.6) solids.push(islands[0]);
     }
@@ -68,6 +68,7 @@ test('every device gets a cable that stays in the rooms, without a loop', () => 
           if (!isUp && along === 'walls') assert(Math.min(Math.abs(p.x - q.x), Math.abs(p.y - q.y)) < 11, `${text}: slanted on the floor`);
           for (let t = 0; t <= length; t += 3) {
             const s = { x: p.x + (q.x - p.x) * t / length, y: p.y + (q.y - p.y) * t / length };
+            assert(!solids.some(column => routes.isInside(s, column)), `${text}: a stretch through a column at ${s.x}, ${s.y}`);
             assert(rooms.some(({ polygon, islands }) => routes.isInside(s, polygon) && !islands.some(island => routes.isInside(s, island))) ||
               passages.some(({ point, depth }) => gap(point, s) <= depth / 2 + 11) || [points[0], points.at(-1)].some(end => gap(end, s) < 12), `${text}: outside of the rooms at ${s.x}, ${s.y}`);
           }

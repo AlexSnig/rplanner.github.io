@@ -211,6 +211,67 @@ test('a box between two sockets keeps their cable out of the wall', async () => 
   await undo();
 });
 
+test('a box on the other face of the wall leaves the cable in it', async () => {
+  const pair = { routes: [{ key: 'r', type: 'wire_3_25', from: shield, to: [living[2], await place('socket', 485, 330)], scheme: 'chain' }] };
+  const was = sum((await draw(pair, { preview: true })).metres_by_type), behind = await place('electric_box_wall', 515, 265);
+  assert(was < sum((await draw(pair, { preview: true, in_walls: false })).metres_by_type), 'it goes in the wall');
+  assert.equal(sum((await draw(pair, { preview: true })).metres_by_type), was);
+  assert(behind);
+  await undo();
+  await undo();
+});
+
+test('a cable to a fan, a strip of light or a box on a loose end lies under the ceiling', async () => {
+  const fan = await place('fan_channel', 300, 200), { routes: [{ way }] } = await draw({ routes: [{ key: 'r', type: 'wire_3_15', to: [fan], scheme: 'star' }] }, { preview: true });
+  assert.equal(way, 'ceiling');
+  await undo();
+
+  const strip = (await call('connect', { type: 'led_strip', path: [at(300, 200), at(400, 200)] })).created.led_strips[0];
+  const [toStrip] = (await call('connect', { type: 'wire_3_15', path: [{ id: switches[2] }, { id: strip }] })).created.cables_socket, more = { routes: [{ key: 'r', type: 'wire_3_15', to: [switches[2]], scheme: 'star' }], may_extend: [toStrip] };
+  await refused(() => draw(more), new RegExp(`Route "r" was found along the floor.*"${strip}.*at the ceiling`));
+  assert.equal((await draw({ ...more, way: 'ceiling' }, { preview: true })).routes[0].way, 'ceiling');
+  await undo();
+  await undo();
+
+  const [loose] = (await call('connect', { type: 'wire_3_25', path: [{ id: living[0] }, at(300, 300)] })).created.cables_socket;
+  const boxed = { boxes: [{ key: 'b', name: 'electric_box', ...at(300, 300) }], may_extend: [loose], routes: [{ key: 'r', type: 'wire_3_25', to: [living[0]], scheme: 'star' }] };
+  await refused(() => draw(boxed), /Route "r" was found along the floor.*at the ceiling/);
+  await undo();
+});
+
+test('a chain through a low box lies on the floor up to it, and under the ceiling behind it', async () => {
+  const box = await place('electric_box_wall', 485, 300), fan = await place('fan_channel', 600, 300);
+  await call('set_devices', { changes: [{ ids: [box], height: 60 }] });
+  const { routes: [{ way, holes_in_walls: holes }] } = await draw({ avoid: [], routes: [{ key: 'r', type: 'wire_3_15', to: [box, fan], scheme: 'chain' }] });
+  assert.equal(way, 'both');
+  assert(holes.length === 1 && Math.abs(holes[0].x - 500) < 1, JSON.stringify(holes));
+  for (let i = 0; i < 4; i++) await undo();
+});
+
+test('without a new board the old one decides, and without any board only what lies on the ceiling anyway goes there', async () => {
+  await call('delete_objects', { collection: 'items', ids: [shield] });
+  const box = await place('electric_box', 600, 525), up = { way: 'ceiling', routes: [{ key: 'r', type: 'wire_3_15', from: box, to: [lamps[1]], scheme: 'star' }] };
+  assert.equal((await call('draw_wiring', { ...up, preview: true })).routes[0].way, 'ceiling');
+  const side = { way: 'ceiling', routes: [{ key: 'r', type: 'wire_3_25', from: living[0], to: [living[1]], scheme: 'chain' }], preview: true };
+  close(sum((await call('draw_wiring', side)).metres_by_type), 1.3, 0.02); // 1 m in the wall and two spare ends
+  await refused(() => call('draw_wiring', { ...side, in_walls: false }), /Without the symbol of a board/);
+  await undo();
+
+  const { ids: [old] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(180, 465) }] });
+  const { ids: [another] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(600, 585) }] });
+  await refused(() => call('set_devices', { changes: [{ ids: [another], wiring: 'ceiling' }] }), new RegExp(`as board "${old}" says`));
+  await undo();
+  await editor.page.evaluate(id => { ITEMS[id].props.electric_direction = { value: '2' }; project.localSave(); }, old); // in the menu of the board
+  await call('get_overview');
+  const { routes: [{ way }] } = await call('draw_wiring', { routes: [{ key: 'r', type: 'wire_3_25', from: old, to: [kitchen[0]], scheme: 'star' }] });
+  assert.equal(way, 'ceiling');
+  await undo();
+  await call('history', { direction: 'undo', users_step: true }); // the menu
+  await undo();
+  await undo();
+  assert((await call('get_objects', { collection: 'items', ids: [shield] })).objects[0], 'the board is back');
+});
+
 test('a crossover switch stays between the others, in a frame with another switch too', async () => {
   const frame = await place('light_switch', 215, 465, { posts: ['light_switch_cross'] }), [, cross] = (await call('get_objects', { collection: 'items', ids: [frame] })).objects[0].socket_group.map(({ id }) => `${frame}|s|${id}`);
   for (const scheme of ['star', 'chain']) {
@@ -223,8 +284,8 @@ test('a crossover switch stays between the others, in a frame with another switc
 
 test('under the ceiling a cable goes through a doorway up to it, but not through glass', async () => {
   const [wall] = (await call('add_walls', { walls: [{ p1: at(970, 450), p2: at(970, 600) }] })).ids, far = await place('socket', 1085, 520);
-  for (const [type, isFree] of [['doorway', true], ['door_glass', false], ['french_window', false]]) {
-    await call('add_opening', { type, wall, distance: 75, width: 60, height: 270 });
+  for (const [type, isFree, height = 270] of [['doorway', true], ['doorway', false, 269.5], ['door_glass', false], ['french_window', false]]) {
+    await call('add_opening', { type, wall, distance: 75, width: 60, height });
     const { routes: [{ holes_in_walls: holes }] } = await draw({ way: 'ceiling', routes: [{ key: 'r', type: 'wire_3_25', to: [far], scheme: 'star' }] }, { preview: true });
     assert(isFree ? !holes.length : holes.length && holes.every(({ x, y }) => Math.abs(x - 970) > 1 || Math.abs(y - 530) >= 40), `${type} ${JSON.stringify(holes)}`);
     await undo();

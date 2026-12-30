@@ -211,7 +211,7 @@ test('needless points go', () => {
   // Of two near points the one stays that keeps the cable off a column.
   const steps = [p(0, 0), p(50, 0), p(50, 8), p(100, 8)];
   assert.deepEqual(routes.straighten(steps), [p(0, 0), p(50, 8), p(100, 8)]);
-  assert.deepEqual(routes.straighten(steps, (a, b) => !(a.x === 0 && b.y === 8)), [p(0, 0), p(50, 0), p(100, 8)]);
+  assert.deepEqual(routes.straighten(steps, (a, p, b) => !(a.x === 0 && b.y === 8)), [p(0, 0), p(50, 0), p(100, 8)]);
   assert.throws(() => flat({}, { devices: [at('out', 2000, 2000)] }), /"out" is not in a closed room/);
 });
 
@@ -321,6 +321,9 @@ test('every cable lies on the floor or on the ceiling, as its own devices need i
   assert.equal(boxes['board far'] ?? !boxes['box far'], false, 'a single device in a room has no box');
   assert.deepEqual(plan('boxes', ['far'], { ...more(), groups: [] }).map(({ from, to, isUp }) => [from, to, isUp]), [['board', 'far', false]]);
   assert(plan('star', to, { ...more(), isEnd: () => false }).every(({ isUp }) => isUp), 'from a socket all of it is one cable');
+  // A box on the way ends one cable and begins the next.
+  const through = { ...more(), isEnd: id => ['board', 'socket'].includes(id) }, legs = plan('chain', ['socket', 'switch', 'lamp'], through);
+  assert.deepEqual(legs.map(({ from, to, isUp }) => [from, to, isUp]), [['board', 'socket', false], ['socket', 'switch', true], ['switch', 'lamp', true]]);
 });
 
 test('a room without a way to it is named', () => {
@@ -403,4 +406,48 @@ test('with boxes all switches of a lamp meet at one box near it, whatever is nam
     net: () => net, groups: [{ switches: ['B', 'A'], lamps: ['lamp'] }]
   });
   assert.deepEqual(legs.map(({ from, to }) => `${from} ${to}`), ['board A', 'A B', 'B lamp']);
+});
+
+test('no bend is left out where the cable would touch a column without it', () => {
+  const column = box('', 380, 151, 395, 210).polygon, net = routes.network({ rooms: [box('left', 0, 0, 400, 300, { islands: [column] }), rooms[1]], solids: [column], devices: [at('a', 365, 158, 'left'), at('b', 500, 150, 'right')] }, { way: 'floor' });
+  const { points } = net.route('a', 'b');
+  points.slice(1).forEach((q, i) => { const p = points[i]; assert(Math.hypot(q.x - p.x, q.y - p.y) >= 10); for (let t = 0; t <= 1; t += 0.01) assert(!routes.isInside({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }, column), JSON.stringify(points)); });
+});
+
+test('a cable does not cut a column at a wall either, and a device on it is reached', () => {
+  const column = box('', 210, 0, 250, 30).polygon, room = { id: 'left', polygon: [[0, 0], [210, 0], [210, 30], [250, 30], [250, 0], [500, 0], [500, 300], [0, 300]].map(([x, y]) => ({ x, y })) };
+  const devices = [at('a', 7, 180), at('b', 280, 7), at('on it', 230, 33), at('in it', 230, 25)];
+  for (const way of ['floor', 'ceiling']) for (const along of ['walls', 'straight']) {
+    const net = routes.network({ rooms: [room], solids: [column], devices }, { way, along }), { points } = net.route('a', 'b');
+    points.slice(1).forEach((q, i) => { const p = points[i]; for (let t = 0; t <= 1; t += 0.01) assert(!routes.isInside({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t }, column), JSON.stringify(points)); });
+    for (const id of ['on it', 'in it']) assert(net.route('a', id).points.length > 1);
+  }
+});
+
+test('a floor socket beside the lane and two staggered lamps need no detour', () => {
+  const room = box('room', 0, 0, 700, 400), lamps = [at('a', 250, 200), at('b', 450, 212)];
+  near(metres(routes.network({ rooms: [room], devices: [at('a', 140, 7), at('b', 300, 30)] }, { way: 'floor' }).route('a', 'b').points), 1.85);
+  near(metres(routes.network({ rooms: [room], devices: lamps, spots: lamps.map(({ point }) => point) }).route('a', 'b').points), 2.12, 0.01);
+});
+
+test('a doorway with a column before it is passed beside the column, in the zone', () => {
+  for (const [width, ...places] of [[200, [62, 78], [222, 238]], [220, [35, 75], [225, 265]], [200, [45, 85], [215, 255]]]) {
+    const columns = places.map(([from, to]) => box('', 375, from, 395, to).polygon);
+    const net = routes.network({ rooms: [box('left', 0, 0, 400, 300, { islands: columns }), rooms[1]], solids: columns, doors: [{ point: { x: 405, y: 150 }, width }], devices: [at('a', 5, 150, 'left'), at('b', 795, 150, 'right')] }, { way: 'floor' });
+    const { passages: [{ isDoor, point: { y } }, ...others] } = net.route('a', 'b'), gap = width / 2 - Math.abs(y - 150);
+    assert(isDoor && !others.length && gap >= 15 && gap <= 45, `${gap} cm from the side`);
+  }
+});
+
+test('a common wall of 18 cm is drilled in the middle', () => {
+  const net = routes.network({ rooms: [rooms[0], box('low', 410, 282, 810, 582)], devices: [at('a', 5, 150, 'left'), at('b', 805, 432, 'low')] });
+  near(net.route('a', 'b').passages[0].point.y, 291, 0.01);
+});
+
+test('floor sockets in the middle of a room are joined at right angles, and a lamp between two others is passed at 15 cm', () => {
+  const room = box('room', 0, 0, 700, 600), floor = routes.network({ rooms: [room], devices: [at('a', 250, 300), at('b', 280, 330)] }, { way: 'floor' }).route('a', 'b').points;
+  assert.equal(floor.length, 3);
+  near(metres(floor), 0.6);
+  const lamps = [at('a', 250, 300), at('b', 450, 320), at('c', 350, 310)], { points } = routes.network({ rooms: [room], devices: lamps, spots: lamps.map(({ point }) => point) }).route('a', 'b');
+  points.slice(1).forEach((q, i) => { const p = points[i]; assert(Math.abs(p.x - q.x) < 0.5 || Math.abs(p.y - q.y) < 0.5); for (let t = 0; t <= 1; t += 0.01) assert(Math.hypot(p.x + (q.x - p.x) * t - 350, p.y + (q.y - p.y) * t - 310) >= 14.4); });
 });

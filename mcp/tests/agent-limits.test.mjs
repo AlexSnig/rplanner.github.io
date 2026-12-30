@@ -1,7 +1,7 @@
 // The edges of what agents may change: the history of the user, objects that the core deletes by itself, cables and their devices.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { at, startEditor } from './harness.mjs';
+import { at, saved, startEditor } from './harness.mjs';
 
 const editor = await startEditor(), { call, refused } = editor;
 after(editor.close);
@@ -523,6 +523,7 @@ test('whatever breaks, the user can go on working', async () => {
   assert.equal((await record(shield)).self_height, self_height);
   await works();
   // The core reports a failure of the last drawing and carries on.
+  await saved(page); // a late save after the last step would draw first and meet the failure instead
   await page.evaluate(() => { const draw = project.draw; project.draw = function(options) { if (options?.for3d) { project.draw = draw; send_error_js('TypeError', 'half a drawing'); } return draw.apply(this, arguments); }; });
   await refused(() => set(shield, { width: 43 }), /The editor failed: TypeError: half a drawing/);
   // The last step cannot be written.

@@ -3,11 +3,13 @@
 const cableRoutes = (() => {
     const LANE = {ceiling: 25, floor: 35}; // from the wall. On the floor it is the middle of the zone of ДБН В.2.5-23:2025, Е.2.2
     const JAMB = 20; // from the side of a doorway, at least 15 by Е.2.2
+    const ZONE = [15, 45]; // from the side of a doorway, Е.2.2: where else a cable may go when something stands in the way
     const STEP = 50; // between the places where a cable may go through a wall and where a box may hang
     const CORNER = 30; // nothing goes through a wall or hangs on it nearer to a corner, Е.2.1
     const THICKEST = 100; // two rooms further apart are no neighbours
     const DEEPEST = 30; // a board or a box can sit so deep in a wall
     const APART = 10; // between two points of a cable, as in the core
+    const EDGE = 5; // from the corners of a common wall that is too short for CORNER
     // What a way costs besides its metres, in centimetres of cable. Not from the codes: these only choose among allowed ways.
     const hole = depth => 50 + 5 * depth;
     const BREACH = 3000; // through a wall at the floor, where there is no doorway
@@ -66,7 +68,9 @@ const cableRoutes = (() => {
         const lane = LANE[way], nodes = [], sides = new Map(rooms.map(room => [room, sidesOf(room)])), everySide = [...sides.values()].flat();
         const isSeen = (p, q, room) => isInRoom({x: (p.x + q.x) / 2, y: (p.y + q.y) / 2}, room) && !sides.get(room).some(side => crossing(p, q, side) !== null);
         const islandSides = everySide.filter(({isIsland}) => isIsland), isClear = (p, q) => !islandSides.some(side => crossing(p, q, side) !== null); // of columns and free partitions
-        const solidSides = solids.flatMap(polygon => polygon.map((a, i) => ({a, b: polygon[(i + 1) % polygon.length]})));
+        const solidSides = solids.flatMap(polygon => polygon.map((a, i) => ({a, b: polygon[(i + 1) % polygon.length]}))), hardSides = [...islandSides, ...solidSides];
+        // Straight on instead of over a bend: only if that touches no column, also one at a wall, that the cable does not touch anyway.
+        const isShortcut = (before, p, after) => !hardSides.some(side => crossing(before, after, side) !== null && crossing(before, p, side) === null && crossing(p, after, side) === null);
         const isBlocked = p => blocks.some(polygon => isInside(p, polygon) || polygon.some((a, i) => {
             const b = polygon[(i + 1) % polygon.length], length = distance(a, b) || 1, t = Math.min(Math.max(dot(minus(p, a), minus(b, a)) / length ** 2, 0), 1);
             return distance(p, plus(a, minus(b, a), t)) < 3;
@@ -106,7 +110,10 @@ const cableRoutes = (() => {
             return node;
         }
 
-        const bend = (room, p) => { if (isInRoom(p, room) && !isBlocked(p)) nodes.push({p, room, links: []}); };
+        const bend = (room, p, ends = []) => { // it may be near to the devices that it joins
+            if (!isInRoom(p, room) || isBlocked(p) || spots.some(spot => distance(spot, p) < ASIDE - 0.5 && !ends.some(end => distance(end.p, spot) < 1)) || nodes.some(node => node.room === room && distance(node.p, p) < 0.5)) return;
+            nodes.push({p, room, links: []});
+        };
 
         const ends = new Map();
         for (const device of devices) {
@@ -139,14 +146,16 @@ const cableRoutes = (() => {
                 for (const at of [t - ASIDE, t + ASIDE]) if (onLane(side, at, true)) bend(side.room, pointAt(side, at, Math.max(deep + ASIDE, lane + APART)));
             }
         }
-        // Between two lamps in the middle of a room: one bend at a right angle, or a way beside a third lamp that hangs between them.
-        for (const room of way === 'floor' ? [] : rooms) {
+        // Between two devices in the middle of a room: one bend at a right angle, or a way beside a lamp that hangs between them.
+        for (const room of rooms) {
             const free = [...ends.values()].filter(end => end.room === room && !end.wall), axes = sides.get(room)[0];
             for (const one of free) {
                 for (const other of [...free].sort((a, b) => distance(a.p, one.p) - distance(b.p, one.p)).slice(1, NEARBY + 1)) {
                     const stretch = minus(other.p, one.p), [far, deep] = [dot(stretch, axes.u), dot(stretch, axes.n)];
-                    if (Math.min(Math.abs(far), Math.abs(deep)) >= APART) bend(room, plus(one.p, axes.u, far));
-                    else if (over(one, other)) for (const end of [one, other]) for (const aside of [-ASIDE, ASIDE]) bend(room, plus(end.p, Math.abs(far) > Math.abs(deep) ? axes.n : axes.u, aside));
+                    if (Math.min(Math.abs(far), Math.abs(deep)) >= APART) bend(room, plus(one.p, axes.u, far), [one, other]);
+                    if (!over(one, other)) continue;
+                    const [ahead, sideways, whole] = Math.abs(far) > Math.abs(deep) ? [axes.u, axes.n, far] : [axes.n, axes.u, deep];
+                    for (const [end, length] of [[one, whole], [other, -whole]]) for (const aside of [-ASIDE, ASIDE]) for (const at of [0, length]) bend(room, plus(plus(end.p, sideways, aside), ahead, at));
                 }
             }
         }
@@ -189,6 +198,7 @@ const cableRoutes = (() => {
             const obstacles = [...(side.room.islands || []), ...solids].map(polygon => polygon.filter(p => Math.abs(depthOf(side, p)) < THICKEST).map(p => place(side, p))).filter(({length}) => length);
             if (way === 'ceiling') for (const opening of [...windows, ...doors]) if (opening.isTall && isAt(opening, side, place(side, opening.point), 0)) obstacles.push([-1, 1].map(sign => place(side, opening.point) + sign * opening.width / 2));
             const beside = obstacles.flatMap(places => [Math.min(...places) - APART - 1, Math.max(...places) + APART + 1]);
+            if (way === 'floor' && obstacles.length) beside.push(...open.flatMap(({point, width}) => ZONE.flatMap(gap => [-1, 1].map(sign => place(side, point) + sign * (width / 2 - gap)))));
             for (const t of [...throughDoors, ...middles, ...beside, ...(way === 'floor' ? [] : [...regular, ...atDevices])]) {
                 if (t <= 0 || t >= side.length) continue;
                 const start = pointAt(side, t, -0.1), far = pointAt(side, t, -THICKEST - 0.5);
@@ -196,10 +206,11 @@ const cableRoutes = (() => {
                 if (!hit) continue;
                 const exit = plus(start, minus(far, start), hit.part), depth = distance(pointAt(side, t), exit), there = place(hit.other, exit), inside = pointAt(side, t, -depth / 2);
                 const isDoor = open.some(door => isAt(door, side, t, 0, depth)), [from, to] = shared(side, hit.other);
-                if (isDoor && way === 'floor' && !throughDoors.includes(t)) continue; // not in the middle of a wide opening
+                const isInZone = ({point, width}) => [-1, 1].some(sign => { const gap = width / 2 - sign * (t - place(side, point)); return gap >= ZONE[0] - 0.1 && gap <= ZONE[1] + 0.1; });
+                if (isDoor && way === 'floor' && !throughDoors.includes(t) && !open.some(isInZone)) continue; // not in the middle of a wide opening
                 if (!isDoor) {
                     // Between corners that are too near to each other, only the middle is left.
-                    if (Math.min(t - from, to - t) < Math.max(Math.min(CORNER, (to - from) / 2 - 0.1), APART)) continue;
+                    if (Math.min(t - from, to - t) < Math.max(Math.min(CORNER, (to - from) / 2 - 0.1), EDGE)) continue;
                     if ([...windows, ...doors].some(opening => way === 'ceiling' && opening.isTall && isAt(opening, side, t, APART, depth))) continue;
                 }
                 // Such a middle can be beyond the end of the lane. Only the two sides of the wall may be on the way, no column and no other wall.
@@ -232,56 +243,63 @@ const cableRoutes = (() => {
         }
 
         const cheapest = new Map(); // from one device to every node
-        function from(id) {
-            if (cheapest.has(id)) return cheapest.get(id);
+        // isSpaced = without stretches that are too short for the core, and without turning back
+        function from(id, isSpaced = false) {
+            const key = `${isSpaced} ${id}`;
+            if (cheapest.has(key)) return cheapest.get(key);
             const start = ends.get(id), costs = new Map([[start, 0]]), before = new Map(), open = new Set([start]);
             while (open.size) {
                 let node;
                 for (const one of open) if (!node || costs.get(one) < costs.get(node)) node = one;
                 open.delete(node);
                 if (node.device && node !== start) continue; // a cable does not pass over another device
+                const last = before.get(node)?.node, isTurningBack = to => last && dot(minus(node.p, last.p), minus(to.p, node.p)) < -0.99 * distance(node.p, last.p) * distance(to.p, node.p);
                 for (const step of node.links) {
                     const cost = costs.get(node) + step.cost;
-                    if (cost >= (costs.get(step.to) ?? Infinity) - 1e-6) continue;
+                    if (cost >= (costs.get(step.to) ?? Infinity) - 1e-6 || (isSpaced && (distance(node.p, step.to.p) < APART || isTurningBack(step.to)))) continue;
                     costs.set(step.to, cost);
                     before.set(step.to, {node, step});
                     open.add(step.to);
                 }
             }
-            cheapest.set(id, {costs, before});
-            return cheapest.get(id);
+            cheapest.set(key, {costs, before});
+            return cheapest.get(key);
         }
 
-        function route(a, b) {
-            const {costs, before} = from(a), points = [], passages = [];
+        function route(a, b, isSpaced = false) {
+            const {costs, before} = from(a, isSpaced), points = [], passages = [], fail = () => { throw new Error(`There is no way from "${a}" to "${b}"${isSpaced ? ` round a column that keeps ${APART} cm between its bends` : ''}.`); };
             let node = ends.get(b);
-            if (!costs.has(node)) throw new Error(`There is no way from "${a}" to "${b}".`);
+            if (!costs.has(node)) fail();
             const cost = costs.get(node);
             for (; before.has(node); node = before.get(node).node) {
                 points.unshift(node.p);
                 if (before.get(node).step.passage) passages.unshift(before.get(node).step.passage);
             }
             points.unshift(node.p);
-            return {cost, points: straighten(points, isClear), passages};
+            const kept = straighten(points, isShortcut);
+            if (!kept && isSpaced) fail();
+            return kept ? {cost, points: kept, passages} : route(a, b, true);
         }
         const cost = (a, b) => from(a).costs.get(ends.get(b)) ?? Infinity;
         return {nodes, ends, sides, from, route, cost, isAt};
     }
 
-    // Leaves only the bends. The core takes no points nearer than 10 cm, so one of two such points goes, if possible the one without which
-    // the cable does not touch a column.
-    function straighten(points, isClear = () => true) {
+    // Leaves only the bends. The core takes no points nearer than 10 cm, so one of two such points goes: one without which the cable does
+    // not touch a column. If it would touch it without either of them, there is no answer.
+    function straighten(points, isShortcut = () => true) {
         const kept = [...points];
         for (let i = 1; i < kept.length - 1;) {
             const [before, p, after] = kept.slice(i - 1, i + 2);
-            if (Math.abs(cross(minus(p, before), minus(after, before))) / (distance(before, after) || 1) < 0.5 && isClear(before, after)) kept.splice(i, 1);
+            if (Math.abs(cross(minus(p, before), minus(after, before))) / (distance(before, after) || 1) < 0.5 && isShortcut(before, p, after)) kept.splice(i, 1);
             else i++;
         }
         for (let i = 1; i < kept.length; i++) {
             if (distance(kept[i - 1], kept[i]) >= APART) continue;
             const inner = [i - 1, i].filter(k => k > 0 && k < kept.length - 1);
             if (!inner.length) continue;
-            kept.splice(inner.find(k => isClear(kept[k - 1], kept[k + 1])) ?? inner[0], 1);
+            const needless = inner.find(k => isShortcut(kept[k - 1], kept[k], kept[k + 1]));
+            if (needless === undefined) return null;
+            kept.splice(needless, 1);
             i = Math.max(i - 2, 0);
         }
         return kept;
@@ -363,7 +381,7 @@ const cableRoutes = (() => {
     // isUp(ids) = does a cable through these devices lie on the ceiling; isEnd(id) = every cable ends there, as in a board or a box;
     // isCross(id) = a switch that stands between two two-way switches; rise(id, isUp) = centimetres of one way up or down to a device;
     // inWall(a, b) = {points, length} of a cable that stays in the wall between the two, or nothing; addBox(point) returns an ID.
-    function plan({from, to, scheme}, {net, groups = [], isUp = () => true, isEnd = () => true, isCross = () => false, rise = () => 0, inWall = () => null, addBox, openings = [], taken = []}) {
+    function plan({from, to, scheme}, {net, groups = [], isUp = () => true, isEnd = id => id === from, isCross = () => false, rise = () => 0, inWall = () => null, addBox, openings = [], taken = []}) {
         const legs = [], hung = new Set(groups.flatMap(({lamps}) => lamps)), main = to.filter(id => !hung.has(id)), slabs = new Map();
         const on = up => {
             if (slabs.has(up)) return slabs.get(up);
@@ -452,7 +470,7 @@ const cableRoutes = (() => {
             return legs;
         }
         // Cables that meet at a device are one cable, and that lies either on the floor or on the ceiling.
-        const isOne = scheme === 'chain' || !isEnd(from), all = isOne ? on(isUp([from, ...to])) : null, later = [], first = [];
+        const isOne = scheme === 'chain' || !isEnd(from), all = isOne ? on(isUp([from, ...to])) : null, later = new Map(), first = [];
         for (const part of new Set(parts.values())) {
             const posts = main.filter(id => part.has(id)), tools = all || on(isUp([from, ...part]));
             if (scheme === 'star') {
@@ -460,14 +478,20 @@ const cableRoutes = (() => {
             } else {
                 const ends = posts.filter(id => !isCross(id)), entry = posts.length > 1 ? (ends.length ? ends : posts).reduce((one, other) => tools.cost(from, other) < tools.cost(from, one) ? other : one) : posts[0];
                 first.push(entry);
-                later.push(() => {
+                later.set(entry, tools => {
                     tools.along(entry, throughSwitches(entry, posts.filter(id => id !== entry), tools.cost, true));
                     hang(part, tools);
                 });
             }
         }
-        if (first.length) all.chain(from, first);
-        for (const work of later) work();
+        // A box or a board that the chain goes through ends one cable and begins the next, and each of them lies as its own devices need it.
+        const ids = first.length ? order(from, first, all.cost) : [];
+        for (let start = from; ids.length;) {
+            const end = ids.findIndex(isEnd), stretch = ids.splice(0, end < 0 ? ids.length : end + 1), tools = on(isUp([start, ...stretch.flatMap(id => [...parts.get(id)])]));
+            tools.along(start, stretch);
+            for (const id of stretch) later.get(id)(tools);
+            start = stretch.at(-1);
+        }
         return legs;
     }
 

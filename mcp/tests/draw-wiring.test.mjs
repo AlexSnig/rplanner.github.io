@@ -174,6 +174,17 @@ test('a cable that is made longer can close a ring, and that is told', async () 
   await call('delete_objects', { collection: 'items', ids: [box] });
 });
 
+test('a cable that comes back to its box through a loose end is a ring too', async () => {
+  const [loose] = (await call('connect', { type: 'wire_3_25', path: [{ id: sockets[3] }, at(500, 300), at(600, 300)] })).created.cables_socket;
+  const ring = { boxes: [{ key: 'b', name: 'electric_box', ...at(600, 300) }], cables: [cable('back', 'wire_3_25', sockets[3], at(600, 450), 'b')], may_extend: [loose] };
+  const { notices = [], boxes: { b } } = await call('draw_wiring', ring);
+  assert(notices.some(text => text.includes(`leaves "${b}" and comes back to it`)), JSON.stringify(notices));
+  await undo();
+  await undo();
+  const { notices: none = [] } = await call('draw_wiring', { boxes: [{ key: 'b', name: 'electric_box', ...at(600, 300) }], cables: [cable('through', 'wire_3_25', shield, 'b', sockets[3])], preview: true });
+  assert(!none.some(text => /comes back/.test(text)), 'a cable that goes on behind the box is no ring');
+});
+
 test('another board does not take over the choice between floor and ceiling', async () => {
   await call('delete_objects', { collection: 'cables_socket', ids: [usersCable] });
   const other = await place('electric_shield', 885, 500);
