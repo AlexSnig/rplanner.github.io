@@ -162,6 +162,60 @@ test('behind three poles every phase has its own sum', () => {
   assert.deepEqual(only('load_upstream'), []);
 });
 
+test('a breaker carries the lines of the boards behind it too', () => {
+  const one = (current, from, to) => add('breaker', from, { poles: '1', current, curve: 'B' }, to), main = one(16, null), second = boards.setBoard({ name: 'ЩО-2' }).id;
+  line(one(16, main), 'wire_3_25', 5, { load: 2300 });
+  const feeder = line(one(16, main), 'wire_3_25', 5, {});
+  boards.setBoard({ id: second, fed_by: feeder });
+  line(one(16, null, second), 'wire_3_25', 5, { load: 2300, to: second });
+  const [found, ...others] = only('load_upstream');
+  assert.deepEqual([found.board, found.device, others], [board, main, []]);
+  assert.match(found.text, /Л1, Л1 \(ЩО-2\) вместе нужно 20\u00a0А/);
+  boards.setLine(board, { id: feeder, load: 1000 }); // 14.3 A: the user has said how much the second board takes
+  assert.deepEqual(only('load_upstream'), []);
+  // The rule of the inlet belongs to the first board, wherever the lines are.
+  boards.setLine(board, { id: feeder, load: null });
+  boards.setBoard({ id: board, dwelling: 'gas' });
+  assert.deepEqual(only('load_upstream'), []);
+  boards.setBoard({ id: board, dwelling: 'house' });
+  assert.deepEqual([only('load_upstream'), only('no_declared').length], [[], 1], 'one question is enough');
+});
+
+test('a breaker further up is compared with every load, whatever else is known', () => {
+  const main = add('breaker', null, { poles: '1', current: 16, curve: 'C' }), [one, blank] = [16, null].map(current => add('breaker', main, { poles: '1', current, curve: 'B' }));
+  line(one, 'wire_3_25', 5, { load: 2300 });
+  const second = line(blank, 'wire_3_25', 5, { load: 2300 });
+  assert.match(only('load_upstream')[0].text, /20\u00a0А/, 'the rating of the line breaker is not given');
+  boards.setDevice(board, { id: blank, current: 20 });
+  boards.setLine(board, { id: second, load: 4140 }); // 18 A alone
+  assert.deepEqual(only('load_upstream'), []);
+  assert.deepEqual(only('load_breaker').map(({ level, line }) => [level, line]), [['must', second]]);
+  assert.match(only('load_breaker')[0].text, /больше, чем пропускает .*, который стоит выше: он рассчитан на 16\u00a0А/);
+  for (const { id } of boards.get(board).lines) boards.setLine(board, { id, load: 1288, cos: 0.7 }); // 8 A each
+  assert.deepEqual([only('load_upstream'), only('load_breaker')], [[], []], '16 A for 16 A');
+});
+
+test('a remark about one phase does not hide another phase', () => {
+  const main = add('breaker', null, { poles: '3', current: 16, curve: 'C' }), rcd = add('rcd', main, { poles: '2', current: 40, leakage: 30, phase: 'L1' });
+  for (let i = 0; i < 2; i++) line(rcd, 'wire_3_25', 5, { load: 2300 });
+  for (let i = 0; i < 2; i++) line(add('breaker', main, { poles: '1', current: 16, curve: 'B', phase: 'L2' }), 'wire_3_25', 5, { load: 2300 });
+  assert.match(only('load_breaker').map(({ text }) => text).join('|'), /^[^|]*Л1, Л2 [^|]*на фазе L1[^|]*$/);
+  assert.match(only('load_upstream').map(({ text }) => text).join('|'), /^[^|]*Л3, Л4 [^|]*на фазе L2[^|]*$/);
+});
+
+test('of several phases that are too heavy the heaviest is named', () => {
+  const main = add('breaker', null, { poles: '3', current: 16, curve: 'C' });
+  for (const [phase, load] of [['L1', 2000], ['L1', 2000], ['L2', 2300], ['L2', 2300]]) line(add('breaker', main, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', 5, { load });
+  assert.deepEqual(only('load_upstream').map(({ text }) => /на фазе L2/.test(text)), [true]);
+});
+
+test('a breaker with one pole needs no phase, whatever stands before it', () => {
+  const device = add('breaker', add('breaker', null, { poles: '3', current: 25, curve: 'C' }), { poles: '1', current: 16, curve: 'B' });
+  for (let i = 0; i < 2; i++) line(device, 'wire_3_25', 5, { load: 2300 });
+  assert.deepEqual(only('load_breaker').map(({ level }) => level), ['must']);
+  assert.deepEqual(only('load_upstream').concat(only('no_poles')), []);
+});
+
 test('five cores behind a breaker without poles', () => {
   const main = add('switch', null, { current: 40 }), device = add('breaker', main, { current: 16, curve: 'C' });
   const id = line(device, 'wire_5_25', 5, { load: 4000 });
@@ -416,7 +470,7 @@ test('the first of several common breakers is the one of the inlet, whichever wa
 
 test('a house goes by the rated power of its appliances and table 6.2', () => {
   const main = add('breaker', null, { poles: '3', current: 10, curve: 'C' });
-  line(add('breaker', main, { poles: '3', current: 32, curve: 'C' }), 'wire_5_60', 5, { load: 12000 });
+  line(add('breaker', main, { poles: '3', current: 32, curve: 'C' }), 'wire_5_60', 5, { load: 6000 });
   loops(0.2);
   boards.setBoard({ id: board, dwelling: 'house' });
   assert.deepEqual(rules(), ['unknown:no_declared'], 'loads of the lines work at the same time, so they are not the declared power');
