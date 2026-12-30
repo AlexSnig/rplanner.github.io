@@ -255,8 +255,14 @@ test('reading the plan again leaves its revision as it was', async () => {
   await assert.rejects(call('history', { direction: 'undo' }), /Ask the user|Nothing to undo/);
 });
 
+test('an old outline of the walls is no change of the plan', async () => {
+  const was = await revision(), size = await page.evaluate(() => { const { length } = window.borders_init; window.borders_init = []; return length; });
+  assert(size > 0);
+  assert.equal(await revision(), was);
+});
+
 test('clients are told which tools can lose work', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.filter(({ annotations }) => annotations.destructiveHint).map(({ name }) => name).sort(),
-    ['delete_from_boards', 'delete_objects', 'edit_line', 'export_document', 'export_plan', 'history', 'import_plan', 'remove_finish', 'update_objects']);
+    ['delete_from_boards', 'delete_objects', 'draw_wiring', 'edit_line', 'export_document', 'export_plan', 'history', 'import_plan', 'remove_finish', 'update_objects']);
 });

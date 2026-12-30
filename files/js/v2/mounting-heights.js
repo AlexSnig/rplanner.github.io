@@ -40,6 +40,13 @@ const mountingHeights = (() => {
     // A cable to a wall box under the ceiling goes along the ceiling, even when the sockets are wired along the floor.
     const isBoxUnderCeiling = item => item.props.name === 'electric_box_wall' && heightOf(item) > clearHeight(item) / 2;
 
+    // Does the core lay a whole cable on the ceiling because of this device, whatever the board says? Its list is in updateCablesLength(),
+    // with everything that it draws as a lamp: a fan in a duct too.
+    const ON_WALLS = ['bra', 'bra_shades', 'led_lamp', 'light_stick', 'wall_spot', 'wall_lamp', 'painting_lighting'];
+    const needsCeiling = item => hangsOnCeiling(item) || isBoxUnderCeiling(item) || item.props.name === 'electric_box' || ON_WALLS.includes(item.props.name) || cabling_socket.is_lamp(item);
+    // The device because of which this ready cable lies on the ceiling: a strip of light, or a box that has been put on its end, counts too.
+    const ceilingEnd = cable => Object.keys(cable.items).find(id => ['lamp', 'led_strip', 'line_strip', 'strip_light'].includes(cable.items[id])) || boards.itemsOf(cable).find(id => ITEMS[id] && needsCeiling(ITEMS[id]));
+
     // Metres of a warm floor cable with the way up the wall: the mat lies on the floor, the thermostat hangs on the wall. The owner's
     // rule of 27.12.2026. The spare at the thermostat is the one the core adds for any device of a power cable.
     function warmFloorLength(line) {
@@ -151,5 +158,5 @@ const mountingHeights = (() => {
         project.localSave();
     }));
 
-    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, clearHeight, hangsOnCeiling, isBoxUnderCeiling, isShown, aboveCeiling, highest, excess, fitOpenings, typeRoomHeight, fillMenu};
+    return {settle, follow, rise, drop, warmFloorLength, showWarmFloorLength, heightOf, clearHeight, hangsOnCeiling, isBoxUnderCeiling, needsCeiling, ceilingEnd, isShown, aboveCeiling, highest, excess, fitOpenings, typeRoomHeight, fillMenu};
 })();

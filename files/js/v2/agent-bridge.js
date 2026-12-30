@@ -2,7 +2,8 @@
 const agentBridge = (() => {
     const STORAGE_KEY = 'agent_access';
     // Counters and logs that move while the drawing itself stays the same.
-    const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'smeta_water_pipes'];
+    // The core draws the outlines of the walls, "borders", anew. After an undo the old ones stay for a while.
+    const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'borders_init', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
     // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge and next to a wall,
     // whether a wall lies inside a room of the open sheet, which way a room turns at its corners (next to a slanting wall another way every time),
@@ -381,16 +382,18 @@ const agentBridge = (() => {
 
     // One command is one undo step. Anything that goes wrong restores the previous drawing.
     async function edit(command, args) {
-        const sheet = activeSheet();
+        const sheet = activeSheet(), pending = project.need_saving, read = revisionOf(copy());
         assertCurrent(args.revision);
         tool_deactivate();
         if (command.sheet) {
             // The revision is no help here: some sheets tidy the drawing up when they open.
             if (await showSheet(typeof command.sheet === 'function' ? command.sheet(args, agentBridge) : command.sheet)) throw new Error(CHANGED);
             assertIdle();
+            // A change of the user that is not saved yet. The core sets this flag for sheets of its own accord too.
+            if (project.need_saving && !pending && revisionOf(copy()) !== read) throw new Error(CHANGED);
         }
         const before = copy(), known = new Set(graphics()), was = revisionOf(before), hidden = command.isOtherPlan ? [] : hiddenElevations();
-        let outcome, after, changed;
+        let outcome, after, changed, isPreview = false;
         try {
             window.no_local_save = true;
             outcome = await watch(async notices => {
@@ -403,6 +406,8 @@ const agentBridge = (() => {
                 return result;
             });
             if (outcome.failures.length) throw new Error('The editor failed: ' + outcome.failures.join('; '));
+            isPreview = Boolean(command.preview && args.preview);
+            if (isPreview) throw new Error('This was only a preview.'); // the way back is the same as after a mistake
             after = copy();
             changed = revisionOf(after) !== was; // a record that cannot be read would stop every command after this one
             tool_deactivate();
@@ -428,10 +433,14 @@ const agentBridge = (() => {
                     if (failures.length) throw new Error(failures.join('; '));
                 }
                 isSame = revisionOf(copy()) === was;
+                project.need_saving = pending;
+                if (command.preview && !isSame) throw new Error('the drawing is not the same as before'); // a preview promises that, with a mistake in it too
                 window.no_local_save = false; // the user may work while the sheet is opening
+                const back = revisionOf(copy());
                 if (activeSheet() !== sheet && await showSheet(sheet)) isSame = false;
+                if (project.need_saving && !pending && revisionOf(copy()) !== back) isSame = false; // a change that the user has not saved yet
             } catch (failure) {
-                isSame = false;
+                isSame = isPreview = false;
                 console.error(failure);
                 error.message += ` The editor could not take the change back completely (${failure.message}). Tell the user to reload the page: the last saved plan is intact.`;
             } finally {
@@ -441,7 +450,9 @@ const agentBridge = (() => {
             await watch(() => mountingHeights.follow()).catch(console.error);
             // Opening a sheet can tidy the same drawing up.
             if (isSame) rolledBack = {was: args.revision, now: revisionOf(copy())};
-            throw error;
+            if (!isPreview) throw error;
+            // With the old revision the agent has to read the plan again, if somebody has changed it meanwhile.
+            return {revision: isSame ? revisionOf(copy()) : args.revision, sheet: activeSheet(), ...outcome.result, ...(outcome.notices.length && {notices: [...new Set(outcome.notices)]})};
         }
         try {
             outcome.show();

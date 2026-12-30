@@ -45,6 +45,8 @@ node --test --test-name-pattern="length of a cable" mcp/tests/electrical.test.mj
 | Команди MCP, вкладки, імпорт і експорт | — | [editor.test.mjs](../mcp/tests/editor.test.mjs) |
 | Помилки агентів, пошук у каталозі | [agent-search.test.mjs](../tests/agent-search.test.mjs) | [agent-safety.test.mjs](../mcp/tests/agent-safety.test.mjs), [agent-records.test.mjs](../mcp/tests/agent-records.test.mjs), [agent-limits.test.mjs](../mcp/tests/agent-limits.test.mjs), [agent-walls.test.mjs](../mcp/tests/agent-walls.test.mjs), [agent-new-walls.test.mjs](../mcp/tests/agent-new-walls.test.mjs), [agent-wall-cases.test.mjs](../mcp/tests/agent-wall-cases.test.mjs), [agent-corners.test.mjs](../mcp/tests/agent-corners.test.mjs), [agent-places.test.mjs](../mcp/tests/agent-places.test.mjs) |
 | Вироби, траси, готові документи й відомість за кімнатами для агентів | — | [agent-tools.test.mjs](../mcp/tests/agent-tools.test.mjs) |
+| Уся проводка одним кроком і попередній перегляд | — | [draw-wiring.test.mjs](../mcp/tests/draw-wiring.test.mjs) |
+| Шляхи кабелів: схеми, підлога чи стеля, коробки, світло, обхід ванної | [cable-routes.test.mjs](../tests/cable-routes.test.mjs), на вигаданих квартирах [cable-routes-random.test.mjs](../tests/cable-routes-random.test.mjs) | [draw-routes.test.mjs](../mcp/tests/draw-routes.test.mjs) |
 | Групи світла, клавіші, кабелі й підсумки | — | [electrical.test.mjs](../mcp/tests/electrical.test.mjs) |
 | Висоти, стяжка, зміна стелі та прорізи | — | [mounting-heights.test.mjs](../mcp/tests/mounting-heights.test.mjs) |
 | Коробки, приєднання кабелів і креслення мишею | — | [junction-boxes.test.mjs](../mcp/tests/junction-boxes.test.mjs) |
