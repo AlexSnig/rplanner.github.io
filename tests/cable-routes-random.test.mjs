@@ -36,7 +36,7 @@ function flat() {
 }
 
 test('every device gets a cable that stays in the rooms, without a loop', () => {
-  let cables = 0;
+  let cables = 0, stretches = 0, slanted = 0;
   for (let count = Number(process.env.FLATS) || 6; count;) {
     const start = seed, { rooms, doors, devices, solids } = flat(), isLamp = id => id.startsWith('lamp'), from = devices.find(({ id }) => !isLamp(id));
     const others = devices.filter(device => device !== from), needsCeiling = id => /^(lamp|box)/.test(id), first = others.find(({ id }) => !isLamp(id)), lamps = others.filter(({ id }) => isLamp(id)).map(({ id }) => id);
@@ -69,6 +69,10 @@ test('every device gets a cable that stays in the rooms, without a loop', () => 
         assert(passages.every(({ point }) => !solids.some(column => routes.isInside(point, column))), `${text}: through a column`);
         points.slice(1).forEach((q, i) => {
           const p = points[i], length = gap(p, q);
+          if (along === 'walls') {
+            stretches++;
+            if (Math.min(Math.abs(p.x - q.x), Math.abs(p.y - q.y)) > Math.max(0.6, 0.05 * length)) slanted++;
+          }
           assert(points.length < 4 || length > 9.99 || i === 0 || i === points.length - 2, `${text}: points too near`);
           if (!isUp && along === 'walls') assert(Math.min(Math.abs(p.x - q.x), Math.abs(p.y - q.y)) < 11, `${text}: slanted on the floor`);
           for (let t = 0; t <= length; t += 3) {
@@ -83,4 +87,5 @@ test('every device gets a cable that stays in the rooms, without a loop', () => 
     }
   }
   assert(cables > 100);
+  assert(slanted <= 0.02 * stretches, `${slanted} of ${stretches} stretches are slanted`);
 });

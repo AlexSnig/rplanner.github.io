@@ -80,6 +80,11 @@ const cableRoutes = (() => {
         const isClear = (one, other) => !hardSides.some(side => crossing(one.p, other.p, side) !== null && ![one, other].some(({p, front}) => front && crossing(p, front, side) !== null));
         // Straight on instead of over a bend: only if that touches no column, also one at a wall, that the cable does not touch anyway.
         const isShortcut = (before, p, after) => !hardSides.some(side => crossing(before, after, side) !== null && crossing(before, p, side) === null && crossing(p, after, side) === null);
+        // Another way between the same two points: it touches no wall or column and comes near to no lamp that the first one keeps off.
+        const isAsFree = (was, now) => {
+            const touches = (points, side) => points.slice(1).some((p, i) => crossing(points[i], p, side) !== null), isAt = (points, spot) => points.slice(1).some((p, i) => distanceTo([points[i], p], spot) < ASIDE - 0.1);
+            return ![...everySide, ...solidSides].some(side => touches(now, side) && !touches(was, side)) && !spots.some(spot => isAt(now, spot) && !isAt(was, spot));
+        };
         const isBlocked = p => blocks.some(polygon => isInside(p, polygon) || distanceTo(polygon, p) < 3);
         // A board or a box takes the cable at its outline, so what lies between two points of a cable is counted from there.
         const outlines = new Map(devices.map(({point}) => [point, blocks.find(polygon => isInside(point, polygon))]).filter(([, polygon]) => polygon));
@@ -297,7 +302,7 @@ const cableRoutes = (() => {
                 for (const {p} of [last, node]) fixed.add(p);
             }
             points.unshift(node.p);
-            const kept = straighten(points, isShortcut, {gap, fixed});
+            const kept = straighten(points, isShortcut, {gap, fixed, isAsFree});
             if (!kept && isSpaced) fail();
             return kept ? {cost, points: kept, passages} : route(a, b, true);
         }
@@ -305,11 +310,13 @@ const cableRoutes = (() => {
         return {nodes, ends, sides, from, route, cost, isAt};
     }
 
-    // Leaves only the bends. The core takes no points nearer than 10 cm, so one of two such points goes: one without which the cable does
-    // not touch a column. If it would touch it without either of them, there is no answer. "fixed" points stay: between them the cable goes
-    // through a wall at a right angle.
-    function straighten(points, isShortcut = () => true, {gap = distance, fixed = new Set()} = {}) {
-        const kept = [...points], isNeedless = i => isShortcut(kept[i - 1], kept[i], kept[i + 1]);
+    // Leaves only the bends. The core takes no points nearer than 10 cm. Of two such points one goes, and the stretch beside it moves over
+    // to the other one, so that it stays parallel to the walls: in a zone of 20 to 50 cm there is room for that. Between two devices that
+    // are almost opposite, both go. Where neither works, one goes without which the cable does not touch a column, and the stretch is a
+    // little slanted. If the cable would touch it without either of them, there is no answer. "fixed" points stay: between them the cable
+    // goes through a wall at a right angle, so such a point moves only along the line of its passage.
+    function straighten(points, isShortcut = () => true, {gap = distance, fixed: ends = new Set(), isAsFree = () => true} = {}) {
+        const kept = [...points], fixed = new Set(ends), isNeedless = i => isShortcut(kept[i - 1], kept[i], kept[i + 1]);
         const isFlat = i => Math.abs(cross(minus(kept[i], kept[i - 1]), minus(kept[i + 1], kept[i - 1]))) / (distance(kept[i - 1], kept[i + 1]) || 1) < 0.5;
         const flatten = mayGo => {
             for (let i = 1; i < kept.length - 1;) {
@@ -317,9 +324,38 @@ const cableRoutes = (() => {
                 else i++;
             }
         };
+        const isParallel = (u, v) => Math.abs(cross(u, v)) < 0.01 * Math.hypot(u.x, u.y) * Math.hypot(v.x, v.y);
+        // The points of the cable when "gone" is left out and the stretch from there to "moved" lies in line with "stays".
+        const slide = (stays, gone, moved, next) => {
+            if (Math.min(stays, next) < 0 || Math.max(stays, next) >= kept.length || stays === 0 || stays === kept.length - 1 || fixed.has(kept[gone]) || (fixed.has(kept[moved]) && !fixed.has(kept[next]))) return null;
+            const over = minus(kept[stays], kept[gone]), there = plus(kept[moved], over);
+            if (!isParallel(over, minus(kept[next], kept[moved])) || !isAsFree([stays, gone, moved, next].map(k => kept[k]), [kept[stays], there, kept[next]])) return null;
+            if (fixed.has(kept[moved])) fixed.add(there);
+            return kept.map((p, k) => k === moved ? there : p).filter((_, k) => k !== gone);
+        };
+        const length = list => list.slice(1).reduce((sum, p, k) => sum + distance(list[k], p), 0);
+        const without = i => { // the short stretch between i - 1 and i
+            const [p, a, b, n] = [i - 2, i - 1, i, i + 1].map(k => kept[k]);
+            if (!p || !n || fixed.has(a) || fixed.has(b) || !isParallel(minus(a, p), minus(n, b)) || dot(minus(a, p), minus(n, b)) < 0 || !isAsFree([p, a, b, n], [p, n])) return null;
+            return kept.filter(q => q !== a && q !== b);
+        };
         flatten(p => !fixed.has(p));
         for (let i = 1; i < kept.length; i++) {
             if (gap(kept[i - 1], kept[i]) >= APART || kept.length < 3) continue;
+            const inLine = [i - 1, i].find(k => k > 0 && k < kept.length - 1 && fixed.has(kept[k]) && isFlat(k) && isNeedless(k)), heir = inLine === i ? i - 1 : i;
+            if (inLine !== undefined && heir > 0 && heir < kept.length - 1) {
+                fixed.add(kept[heir]);
+                kept.splice(inLine, 1);
+                i = 0;
+                continue;
+            }
+            const slid = [slide(i - 1, i, i + 1, i + 2), slide(i, i - 1, i - 2, i - 3)].filter(Boolean).sort((one, other) => length(one) - length(other))[0] || without(i);
+            if (slid) {
+                kept.splice(0, kept.length, ...slid);
+                flatten(p => !fixed.has(p));
+                i = 0;
+                continue;
+            }
             const needless = [i - 1, i].find(k => k > 0 && k < kept.length - 1 && (!fixed.has(kept[k]) || isFlat(k)) && isNeedless(k));
             if (needless === undefined) return null;
             kept.splice(needless, 1);

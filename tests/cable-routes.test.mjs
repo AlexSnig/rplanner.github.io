@@ -208,10 +208,11 @@ test('needless points go', () => {
   const p = (x, y) => ({ x, y });
   assert.deepEqual(routes.straighten([p(0, 0), p(50, 0), p(100, 0), p(100, 5), p(100, 80)]), [p(0, 0), p(100, 0), p(100, 80)]);
   assert.deepEqual(routes.straighten([p(0, 0), p(4, 0), p(4, 50)]), [p(0, 0), p(4, 50)]);
-  // Of two near points the one stays that keeps the cable off a column.
-  const steps = [p(0, 0), p(50, 0), p(50, 8), p(100, 8)];
-  assert.deepEqual(routes.straighten(steps), [p(0, 0), p(50, 8), p(100, 8)]);
-  assert.deepEqual(routes.straighten(steps, (a, p, b) => !(a.x === 0 && b.y === 8)), [p(0, 0), p(50, 0), p(100, 8)]);
+  // Two devices that are almost opposite: straight on. If something is in the way, of two near points the one stays that keeps the cable off it.
+  const steps = [p(0, 0), p(50, 0), p(50, 8), p(100, 8)], isAsFree = () => false;
+  assert.deepEqual(routes.straighten(steps), [p(0, 0), p(100, 8)]);
+  assert.deepEqual(routes.straighten(steps, undefined, { isAsFree }), [p(0, 0), p(50, 8), p(100, 8)]);
+  assert.deepEqual(routes.straighten(steps, (a, p, b) => !(a.x === 0 && b.y === 8), { isAsFree }), [p(0, 0), p(50, 0), p(100, 8)]);
   assert.throws(() => flat({}, { devices: [at('out', 2000, 2000)] }), /"out" is not in a closed room/);
 });
 
@@ -438,6 +439,42 @@ test('a doorway with a column before it is passed beside the column, in the zone
     const { passages: [{ isDoor, point: { y } }, ...others] } = net.route('a', 'b'), gap = width / 2 - Math.abs(y - 150);
     assert(isDoor && !others.length && gap >= 15 && gap <= 45, `${gap} cm from the side`);
   }
+});
+
+test('a stretch that is almost in line with a device moves over to it and stays parallel to the walls', () => {
+  const p = (x, y) => ({ x, y }), way = [p(0, 0), p(30, 0), p(30, 9), p(90, 9), p(90, 200), p(120, 200)], back = list => [...list].reverse(), straight = [p(0, 0), p(90, 0), p(90, 200), p(120, 200)];
+  assert.deepEqual(routes.straighten(way), straight);
+  assert.deepEqual(routes.straighten(back(way)), back(straight), 'from the other end too');
+  // A stretch to the doorway or through it does not move.
+  const kept = routes.straighten(way, undefined, { fixed: new Set([way[3]]) });
+  assert(kept.includes(way[3]), JSON.stringify(kept));
+  // Of two stretches that could move, the one that makes the cable shorter. Never along the wall at the device itself.
+  const both = [p(0, 0), p(0, 100), p(50, 100), p(50, 109), p(150, 109), p(150, 20)], short = [p(0, 0), p(0, 100), p(150, 100), p(150, 20)];
+  assert.deepEqual([routes.straighten(both), routes.straighten(back(both))], [short, back(short)]);
+  assert.deepEqual(routes.straighten([p(0, 0), p(0, 6), p(60, 6), p(60, 80)]), [p(0, 0), p(60, 6), p(60, 80)]);
+  // Straight on only between stretches that lead the same way.
+  assert.deepEqual(routes.straighten([p(0, 0), p(50, 0), p(50, 8), p(0, 8)]), [p(0, 0), p(50, 8), p(0, 8)]);
+  assert.deepEqual(routes.straighten([p(0, 0), p(50, 0), p(50, 8), p(120, 60)]), [p(0, 0), p(50, 8), p(120, 60)]);
+  // The point before a wall moves along the line of its passage, so the cable still goes through at a right angle.
+  const door = [p(0, 0), p(0, 30), p(9, 30), p(9, 50), p(89, 50), p(89, 200)], beyond = [p(0, 0), p(0, 200), p(7, 200), p(87, 200), p(87, 400)];
+  assert.deepEqual(routes.straighten(door, undefined, { fixed: new Set(door.slice(3, 5)) }), [p(0, 0), p(0, 50), p(89, 50), p(89, 200)]);
+  assert.deepEqual(routes.straighten(beyond, undefined, { fixed: new Set(beyond.slice(2, 4)) }), [p(0, 0), p(0, 200), p(87, 200), p(87, 400)]);
+
+  // A narrow room. The lane at its end runs 9 cm beside the line of the first two sockets, the other two are 4 cm out of line.
+  const room = box('hall', 0, 0, 124, 350), at4 = [at('board', 124, 250), at('low', 7, 306), at('high', 7, 28), at('opposite', 117, 32)], net = more => routes.network({ rooms: [room], devices: at4, ...more }, { way: 'floor' });
+  const isLevel = points => points.slice(1).every((q, i) => Math.min(Math.abs(q.x - points[i].x), Math.abs(q.y - points[i].y)) < 0.01);
+  const low = net().route('board', 'low').points;
+  assert(isLevel(low), JSON.stringify(low));
+  near(metres(low), 1.73);
+  assert.deepEqual(net().route('high', 'opposite').points, [at4[2].point, at4[3].point]);
+  // Not on to a column or a lamp that the cable kept off.
+  const beside = polygon => net({ rooms: [{ ...room, islands: [polygon] }], solids: [polygon] }).route('board', 'low').points, touched = box('', 55, 300, 65, 312).polygon;
+  const isThrough = (points, [a, , c]) => points.slice(1).some((q, i) => Array.from({ length: 101 }, (_, k) => p(points[i].x + (q.x - points[i].x) * k / 100, points[i].y + (q.y - points[i].y) * k / 100)).some(({ x, y }) => x > a.x && x < c.x && y > a.y && y < c.y));
+  assert(isThrough(low, touched) && !isThrough(beside(touched), touched));
+  const spot = { x: 60, y: 296 }, past = spots => net({ spots }).route('board', 'low').points;
+  const off = points => Math.min(...points.slice(1).flatMap((q, i) => Array.from({ length: 101 }, (_, k) => Math.hypot(points[i].x + (q.x - points[i].x) * k / 100 - spot.x, points[i].y + (q.y - points[i].y) * k / 100 - spot.y))));
+  near(off(past([])), 10, 0.1);
+  assert(off(past([spot])) >= 14.9, `${off(past([spot]))} cm from a free box`);
 });
 
 test('through a doorway a cable goes at a right angle, and beside the usual place only if it has to', () => {
