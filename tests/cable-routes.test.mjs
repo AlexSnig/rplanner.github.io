@@ -209,10 +209,14 @@ test('needless points go', () => {
   assert.deepEqual(routes.straighten([p(0, 0), p(50, 0), p(100, 0), p(100, 5), p(100, 80)]), [p(0, 0), p(100, 0), p(100, 80)]);
   assert.deepEqual(routes.straighten([p(0, 0), p(4, 0), p(4, 50)]), [p(0, 0), p(4, 50)]);
   // Two devices that are almost opposite: straight on. If something is in the way, of two near points the one stays that keeps the cable off it.
-  const steps = [p(0, 0), p(50, 0), p(50, 8), p(100, 8)], isAsFree = () => false;
+  const steps = [p(0, 0), p(50, 0), p(50, 8), p(100, 8)], isAsFree = (was, now) => was.length < 4; // not straight on
   assert.deepEqual(routes.straighten(steps), [p(0, 0), p(100, 8)]);
   assert.deepEqual(routes.straighten(steps, undefined, { isAsFree }), [p(0, 0), p(50, 8), p(100, 8)]);
   assert.deepEqual(routes.straighten(steps, (a, p, b) => !(a.x === 0 && b.y === 8), { isAsFree }), [p(0, 0), p(50, 0), p(100, 8)]);
+  // The one that leaves more room goes first. If it would touch something without either, neither goes, and another way is looked for.
+  assert.deepEqual(routes.straighten(steps, undefined, { isAsFree: (was, now, least = 15) => was.length < 4 && (least < 15 || was[1].y === 8) }), [p(0, 0), p(50, 0), p(100, 8)]);
+  assert.deepEqual(routes.straighten(steps, undefined, { isAsFree: (was, now, least = 15) => was.length < 4 && least < 5 }), [p(0, 0), p(50, 8), p(100, 8)]);
+  assert.equal(routes.straighten(steps, undefined, { isAsFree: () => false }), null);
   assert.throws(() => flat({}, { devices: [at('out', 2000, 2000)] }), /"out" is not in a closed room/);
 });
 
@@ -475,6 +479,56 @@ test('a stretch that is almost in line with a device moves over to it and stays 
   const off = points => Math.min(...points.slice(1).flatMap((q, i) => Array.from({ length: 101 }, (_, k) => Math.hypot(points[i].x + (q.x - points[i].x) * k / 100 - spot.x, points[i].y + (q.y - points[i].y) * k / 100 - spot.y))));
   near(off(past([])), 10, 0.1);
   assert(off(past([spot])) >= 14.9, `${off(past([spot]))} cm from a free box`);
+});
+
+test('moving a stretch over brings the cable to nothing that it kept off', () => {
+  const p = ([x, y]) => ({ x, y }), way = (kind, polygon, a, b, more, islands = []) => routes.network({ rooms: [{ id: 'room', polygon: polygon.map(p), islands }], devices: [{ id: 'a', point: p(a) }, { id: 'b', point: p(b) }], ...more }, { way: kind }).route('a', 'b').points;
+  const along = points => points.slice(1).flatMap((q, i) => Array.from({ length: 401 }, (_, k) => ({ x: points[i].x + (q.x - points[i].x) * k / 400, y: points[i].y + (q.y - points[i].y) * k / 400 })));
+  const plain = [[0, 0], [400, 0], [400, 350], [0, 350]];
+  // The end of a partition: a cable cuts no corner of a wall.
+  const partition = [[0, 0], [400, 0], [400, 100], [330, 100], [330, 50], [320, 50], [320, 350], [0, 350]], round = along(way('floor', partition, [7, 44], [393, 53]));
+  assert(round.every(q => routes.isInside(q, partition.map(p))) && Math.min(...round.map(({ x, y }) => Math.hypot(x - 325, y - 50))) >= 14.9, 'past a partition');
+  const close = partition.map(([x, y]) => [x, y === 50 ? 38 : y]); // the lane leads past its end already, 3 cm from it
+  assert(along(way('floor', close, [7, 44], [393, 44])).every(q => routes.isInside(q, close.map(p))), 'close to a partition');
+  // Another board on the same wall.
+  const board = box('', 330, 0, 390, 20).polygon;
+  assert(along(way('ceiling', plain, [7, 17], [393, 125], { blocks: [board] })).every(q => !routes.isInside(q, board)), 'past a board');
+  // A lamp near the wall, between two sockets that are almost opposite.
+  const off = along(way('ceiling', [[0, 0], [450, 0], [450, 350], [0, 350]], [7, 34], [443, 43], { spots: [p([380, 49])] })).map(({ x, y }) => Math.hypot(x - 380, y - 49));
+  assert(Math.min(...off) >= 14.9, `${Math.min(...off)} cm from a lamp`);
+  // A ledge of 9 cm in the wall: two steps of 9 cm would lead out of the zone.
+  const ledge = way('floor', [[0, 0], [200, 0], [200, 9], [400, 9], [400, 350], [0, 350]], [7, 110], [393, 53]);
+  assert(along(ledge).every(({ x, y }) => x < 50 || y - (x > 200 ? 9 : 0) <= 50.1 || x > 360), JSON.stringify(ledge));
+  const column = box('', 160, 55, 200, 95).polygon;
+  assert(along(way('floor', plain, [7, 44], [393, 125], { solids: [column] }, [column])).every(({ x, y }) => x < 160 || x > 200 || y <= 40.1), 'past a column');
+  // The board at the end of the cable is no obstacle: it leaves that further on along the wall, parallel to it, and no other way through
+  // a lamp is looked for.
+  const own = box('', 170, 0, 230, 20).polygon, hall = [[0, 0], [400, 0], [400, 160], [0, 160]], short = [[200, 10], [239, 25], [375, 25], [375, 80], [393, 80]].map(p);
+  assert.deepEqual(way('ceiling', hall, [200, 10], [393, 80], { blocks: [own], spots: [p([200, 80])] }), short);
+  assert.deepEqual(way('ceiling', hall, [393, 80], [200, 10], { blocks: [own] }), [...short].reverse());
+  // A junction box on the wall of the board, wherever it hangs: the same way past it, not round the room and not through the lamp.
+  for (const x of [255, 265, 300, 340]) {
+    const beside = { blocks: [own, box('', x, 0, x + 30, 15).polygon], spots: [p([200, 80])] };
+    assert.deepEqual(way('ceiling', hall, [200, 10], [393, 80], beside), short, `box at ${x}`);
+    assert.deepEqual(way('ceiling', hall, [393, 80], [200, 10], beside), [...short].reverse(), `back, box at ${x}`);
+  }
+  // From one board to another on the same wall: out of both in the same manner.
+  assert.deepEqual(way('ceiling', hall, [70, 10], [330, 10], { blocks: [box('', 40, 0, 100, 20).polygon, box('', 300, 0, 360, 20).polygon] }), [[70, 10], [109, 25], [291, 25], [330, 10]].map(p));
+  // A box right beside the board, also one almost as deep as the lane: never through it.
+  for (const deep of [12, 20, 24]) {
+    const close = box('', 233, 0, 263, deep).polygon;
+    assert(along(way('ceiling', hall, [200, 10], [393, 80], { blocks: [own, close] })).every(q => !routes.isInside(q, close)), `through a box of ${deep} cm`);
+  }
+  assert.deepEqual(way('ceiling', hall, [200, 10], [393, 80], { blocks: [own, box('', 235, 0, 265, 20).polygon], spots: [p([200, 80])] }), short);
+  // No room for the bend between two boards at a corner: there is still an answer.
+  assert.equal(way('ceiling', [[0, 0], [90, 0], [90, 300], [0, 300]], [40, 10], [84, 25], { blocks: [box('', 20, 0, 60, 20).polygon, box('', 78, 15, 90, 35).polygon] }).length, 2);
+  // A point before a wall stays, also beside a board.
+  const wall = [[0, 0], [0, 5], [60, 5], [60, 90]].map(p), further = () => p([30, 5]);
+  assert.deepEqual(routes.straighten(wall, undefined, { further })[1], p([30, 5]));
+  assert(!routes.straighten(wall, undefined, { further, fixed: new Set([wall[1], wall[2]]) })?.some(({ x }) => x === 30));
+  // Past a ledge of 7 cm there is a little less than 15 cm of room: still that way, and not round the whole room.
+  const wide = [[0, 0], [546, 0], [546, 422], [179, 422], [179, 429], [0, 429]], low = box('', 462, 407, 520, 427).polygon;
+  near(metres(way('ceiling', wide, [7, 56], [491, 417], { blocks: [low] })), 8.33, 0.05);
 });
 
 test('through a doorway a cable goes at a right angle, and beside the usual place only if it has to', () => {

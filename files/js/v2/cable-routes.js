@@ -21,6 +21,8 @@ const cableRoutes = (() => {
     // cable may cross a corridor, but not a whole room.
     const across = {ceiling: length => 1.05 * length, floor: length => 2 * length + 10 * Math.max(length - 150, 0)};
     const SLANTED = 10; // times longer
+    const TIGHT = 1; // instead of ASIDE: a cable close past a box is better than another way, only because two points are too near to each other
+    const FARTHEST = 15; // a stretch moves over to a device beside its line: on the floor from the middle of the zone to its edge
     const NEARBY = 4; // so many neighbours of a lamp get a bend of their own on the way to it
 
     const minus = (p, q) => ({x: p.x - q.x, y: p.y - q.y}), plus = (p, v, times = 1) => ({x: p.x + v.x * times, y: p.y + v.y * times});
@@ -80,15 +82,27 @@ const cableRoutes = (() => {
         const isClear = (one, other) => !hardSides.some(side => crossing(one.p, other.p, side) !== null && ![one, other].some(({p, front}) => front && crossing(p, front, side) !== null));
         // Straight on instead of over a bend: only if that touches no column, also one at a wall, that the cable does not touch anyway.
         const isShortcut = (before, p, after) => !hardSides.some(side => crossing(before, after, side) !== null && crossing(before, p, side) === null && crossing(p, after, side) === null);
-        // Another way between the same two points: it touches no wall or column and comes near to no lamp that the first one keeps off.
-        const isAsFree = (was, now) => {
-            const touches = (points, side) => points.slice(1).some((p, i) => crossing(points[i], p, side) !== null), isAt = (points, spot) => points.slice(1).some((p, i) => distanceTo([points[i], p], spot) < ASIDE - 0.1);
-            return ![...everySide, ...solidSides].some(side => touches(now, side) && !touches(was, side)) && !spots.some(spot => isAt(now, spot) && !isAt(was, spot));
-        };
+        // Another way between the same two points: it comes nearer than 15 cm to no wall, column, board, box or lamp, unless the first one
+        // did. The board or the box where the cable ends does not count: it may leave that on any side.
+        const things = [...everySide, ...solidSides, ...blocks.flatMap(polygon => polygon.map((a, i) => ({a, b: polygon[(i + 1) % polygon.length], block: polygon}))), ...spots.map(spot => ({a: spot, b: spot}))];
+        const clearance = (points, {a, b}) => Math.min(...points.slice(1).map((q, i) => {
+            const p = points[i];
+            return crossing(p, q, {a, b}) !== null ? 0 : Math.min(distanceTo([p, q], a), distanceTo([p, q], b), distanceTo([a, b], p), distanceTo([a, b], q));
+        }));
+        const freeBetween = (...ends) => (was, now, least = ASIDE) => things.every(thing => (thing.block && ends.some(p => isInside(p, thing.block))) || clearance(now, thing) >= Math.min(least, clearance(was, thing)) - 0.1);
         const isBlocked = p => blocks.some(polygon => isInside(p, polygon) || distanceTo(polygon, p) < 3);
         // A board or a box takes the cable at its outline, so what lies between two points of a cable is counted from there.
         const outlines = new Map(devices.map(({point}) => [point, blocks.find(polygon => isInside(point, polygon))]).filter(([, polygon]) => polygon));
         const gap = (p, q) => outlines.has(p) ? distanceTo(outlines.get(p), q) : outlines.has(q) ? distanceTo(outlines.get(q), p) : distance(p, q);
+        // Instead of a bend close beside the board or the box where the cable ends: the nearest one further on along the same stretch.
+        const further = (end, p, next) => {
+            const whole = distance(p, next);
+            for (let t = 1; outlines.has(end) && t <= whole - APART; t++) {
+                const there = plus(p, minus(next, p), t / whole);
+                if (gap(end, there) >= APART && gap(there, next) >= APART) return there;
+            }
+            return null;
+        };
         // How many lamps this stretch would run over. The one that it leads to does not count, nor, between a bend that joins two of them
         // and one of the two, the other one.
         const over = (one, other) => spots.filter(spot => {
@@ -302,7 +316,7 @@ const cableRoutes = (() => {
                 for (const {p} of [last, node]) fixed.add(p);
             }
             points.unshift(node.p);
-            const kept = straighten(points, isShortcut, {gap, fixed, isAsFree});
+            const kept = straighten(points, isShortcut, {gap, fixed, further, isAsFree: freeBetween(points[0], points.at(-1))});
             if (!kept && isSpaced) fail();
             return kept ? {cost, points: kept, passages} : route(a, b, true);
         }
@@ -312,10 +326,11 @@ const cableRoutes = (() => {
 
     // Leaves only the bends. The core takes no points nearer than 10 cm. Of two such points one goes, and the stretch beside it moves over
     // to the other one, so that it stays parallel to the walls: in a zone of 20 to 50 cm there is room for that. Between two devices that
-    // are almost opposite, both go. Where neither works, one goes without which the cable does not touch a column, and the stretch is a
-    // little slanted. If the cable would touch it without either of them, there is no answer. "fixed" points stay: between them the cable
-    // goes through a wall at a right angle, so such a point moves only along the line of its passage.
-    function straighten(points, isShortcut = () => true, {gap = distance, fixed: ends = new Set(), isAsFree = () => true} = {}) {
+    // are almost opposite, both go. A bend close beside the board where the cable ends moves on along its own stretch. Where nothing of
+    // this works, one goes without which the cable does not touch a column, and the stretch is a little slanted, if possible without
+    // coming nearer to anything. If the cable would touch it without either of them, there is no answer. "fixed" points stay: between
+    // them the cable goes through a wall at a right angle, so such a point moves only along the line of its passage.
+    function straighten(points, isShortcut = () => true, {gap = distance, fixed: ends = new Set(), further = () => null, isAsFree = () => true} = {}) {
         const kept = [...points], fixed = new Set(ends), isNeedless = i => isShortcut(kept[i - 1], kept[i], kept[i + 1]);
         const isFlat = i => Math.abs(cross(minus(kept[i], kept[i - 1]), minus(kept[i + 1], kept[i - 1]))) / (distance(kept[i - 1], kept[i + 1]) || 1) < 0.5;
         const flatten = mayGo => {
@@ -326,11 +341,13 @@ const cableRoutes = (() => {
         };
         const isParallel = (u, v) => Math.abs(cross(u, v)) < 0.01 * Math.hypot(u.x, u.y) * Math.hypot(v.x, v.y);
         // The points of the cable when "gone" is left out and the stretch from there to "moved" lies in line with "stays".
+        const shifts = new Map(); // how far a point has moved: a stretch must not leave its zone step by step
         const slide = (stays, gone, moved, next) => {
             if (Math.min(stays, next) < 0 || Math.max(stays, next) >= kept.length || stays === 0 || stays === kept.length - 1 || fixed.has(kept[gone]) || (fixed.has(kept[moved]) && !fixed.has(kept[next]))) return null;
-            const over = minus(kept[stays], kept[gone]), there = plus(kept[moved], over);
-            if (!isParallel(over, minus(kept[next], kept[moved])) || !isAsFree([stays, gone, moved, next].map(k => kept[k]), [kept[stays], there, kept[next]])) return null;
+            const over = minus(kept[stays], kept[gone]), there = plus(kept[moved], over), shift = plus(shifts.get(kept[moved]) || {x: 0, y: 0}, over);
+            if (Math.hypot(shift.x, shift.y) > FARTHEST || !isParallel(over, minus(kept[next], kept[moved])) || !isAsFree([stays, gone, moved, next].map(k => kept[k]), [kept[stays], there, kept[next]])) return null;
             if (fixed.has(kept[moved])) fixed.add(there);
+            shifts.set(there, shift);
             return kept.map((p, k) => k === moved ? there : p).filter((_, k) => k !== gone);
         };
         const length = list => list.slice(1).reduce((sum, p, k) => sum + distance(list[k], p), 0);
@@ -338,6 +355,10 @@ const cableRoutes = (() => {
             const [p, a, b, n] = [i - 2, i - 1, i, i + 1].map(k => kept[k]);
             if (!p || !n || fixed.has(a) || fixed.has(b) || !isParallel(minus(a, p), minus(n, b)) || dot(minus(a, p), minus(n, b)) < 0 || !isAsFree([p, a, b, n], [p, n])) return null;
             return kept.filter(q => q !== a && q !== b);
+        };
+        const lead = (end, near, next) => { // the short stretch between a board and the bend beside it
+            const [from, p, to] = [end, near, next].map(k => kept[k]), there = to && !fixed.has(p) && further(from, p, to);
+            return there && isAsFree([from, p, to], [from, there, to], TIGHT) ? kept.map(q => q === p ? there : q) : null;
         };
         flatten(p => !fixed.has(p));
         for (let i = 1; i < kept.length; i++) {
@@ -349,16 +370,17 @@ const cableRoutes = (() => {
                 i = 0;
                 continue;
             }
-            const slid = [slide(i - 1, i, i + 1, i + 2), slide(i, i - 1, i - 2, i - 3)].filter(Boolean).sort((one, other) => length(one) - length(other))[0] || without(i);
+            const slid = [slide(i - 1, i, i + 1, i + 2), slide(i, i - 1, i - 2, i - 3)].filter(Boolean).sort((one, other) => length(one) - length(other))[0] || without(i) || (i === 1 && lead(0, 1, 2)) || (i === kept.length - 1 && lead(i, i - 1, i - 2));
             if (slid) {
                 kept.splice(0, kept.length, ...slid);
                 flatten(p => !fixed.has(p));
                 i = 0;
                 continue;
             }
-            const needless = [i - 1, i].find(k => k > 0 && k < kept.length - 1 && (!fixed.has(kept[k]) || isFlat(k)) && isNeedless(k));
-            if (needless === undefined) return null;
-            kept.splice(needless, 1);
+            const needless = [i - 1, i].filter(k => k > 0 && k < kept.length - 1 && (!fixed.has(kept[k]) || isFlat(k)) && isNeedless(k));
+            const isFree = least => k => isAsFree(kept.slice(k - 1, k + 2), [kept[k - 1], kept[k + 1]], least), free = needless.find(isFree()) ?? needless.find(isFree(TIGHT));
+            if (free === undefined) return null;
+            kept.splice(free, 1);
             i = Math.max(i - 2, 0);
         }
         flatten(() => true);
