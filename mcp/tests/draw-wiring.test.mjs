@@ -77,7 +77,7 @@ test('a preview without devices tells the breaker for every line, and what is dr
   const { devices, lines: [sockets, light], ...rest } = whole(), lines = [{ ...sockets, laying: 'C' }, { ...light, laying: 'C' }].map(({ device, ...line }) => line);
   const { breakers } = await call('draw_wiring', { ...rest, lines, preview: true });
   assert.deepEqual(breakers.map(({ name, current_a, curve, poles, rcd_ma, greatest_by_code_a, limits_a, missing }) => [name, current_a, curve, poles, rcd_ma, greatest_by_code_a, limits_a, missing]), [
-    ['Розетки', 16, null, '1', 30, 20, { cable: 20, owner: 16, socket: 16 }, ['load', 'loop']], ['Світло', 10, null, '1', null, 16, { cable: 16, owner: 10 }, ['load', 'loop']],
+    ['Розетки', 16, null, '1', 30, 20, { cable: 20, owner: 16, socket: 16 }, ['load', 'earthing', 'loop', 'loop_n']], ['Світло', 10, null, '1', null, 16, { cable: 16, owner: 10 }, ['load', 'earthing', 'loop', 'loop_n']],
   ]);
   assert(breakers.every(({ loop_up_to_ohm: { B, C } }) => B > C && C > 0));
   const board = { ...rest.board, earthing: 'TN-S', loop: 0.4, loop_n: 0.4 }, measured = (await call('draw_wiring', { ...rest, board, lines, preview: true })).breakers;

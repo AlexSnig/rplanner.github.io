@@ -2667,15 +2667,16 @@ const agentCommands = (() => {
 
     // The breaker that the codes ask for, for agents. null = the line has no power cable.
     function breakerOf(result, survey, reach, consumers) {
-        const choice = circuitCalc.choose(result, survey, reach, consumers), down = (value, digits = 2) => value === null ? null : Math.floor(value * 10 ** digits) / 10 ** digits;
+        const choice = circuitCalc.choose(result, survey, reach, consumers), down = value => Math.floor(value * 100) / 100;
         if (!choice) return null;
-        const {current, least, greatest, limits, curve, isSlow, loops, poles, leakage, breaking, missing} = choice;
+        const {current, least, greatest, limits, curve, loops, poles, leakage, afdd, breaking, obstacle, missing} = choice;
         return {
-            current_a: current, curve, poles, rcd_ma: leakage, breaking_ka: breaking && Math.ceil(breaking / 100) / 10, least_a: least, greatest_by_code_a: greatest, limits_a: limits,
-            ...(!curve && loops && {loop_up_to_ohm: {B: down(loops.B), C: down(loops.C)}}), ...(isSlow && {trips_at_once: false}), missing
+            current_a: current, curve, poles, rcd_ma: leakage, ...(afdd && {afdd}), breaking_ka: breaking && Math.ceil(breaking / 100) / 10, least_a: least, greatest_by_code_a: greatest, limits_a: limits,
+            ...(!curve && loops && {loop_up_to_ohm: {B: down(loops.B), C: down(loops.C)}}), ...(obstacle && {none_because: obstacle}), missing
         };
     }
-    const BREAKER = '"breaker" of a line = what the codes ask for, whatever stands there now (ПУЕ:2026 3.1.32, ДБН 7.24, 7.25, 7.27, 8.4): "current_a" = the greatest rating within "limits_a" (the cable by the code, what the owner installs, an ordinary socket, a loop too high for a greater one), null = none fits the load, so the cable must be thicker or the line divided; "rcd_ma" = the RCD it needs, true = any; "curve" is null until the loops are measured: "loop_up_to_ohm" tells up to which loop B and C trip at once; "missing" = what to ask the user for, until then the worst case counts';
+    const BREAKER = '"breaker" of a line = what the codes ask for, whatever stands there now (ПУЕ:2026 1.7.62, 1.7.82, 3.1.32, ДБН 7.24, 7.25, 7.27, 8.4, 13.1): "current_a" = the greatest rating within "limits_a" (the cable by the code, what the owner installs, an ordinary socket, a loop too high for a greater one); "rcd_ma" = the RCD that the line needs, true = any; "afdd" = it needs arc fault protection, one for the board will do; "curve" is null until the loops are measured: "loop_up_to_ohm" tells up to which loop B and C trip at once. '
+        + '"none_because" = there is no such breaker: "load" = the cable must be thicker or the line divided, "loop" = the cable must be thicker or shorter, "section" = a cable under 1.5 mm², "phases" = five cores and no poles of the breaker, "tn_c" = it needs an RCD, which TN-C forbids. "missing" = what to ask the user for, until then the worst case counts';
 
     define('get_line_calculations', {
         kind: 'read',

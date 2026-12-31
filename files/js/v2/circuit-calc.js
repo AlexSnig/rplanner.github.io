@@ -260,58 +260,74 @@ const circuitCalc = (() => {
     const SOCKET = 16; // A, what an ordinary socket is made for: ПУЕ 6.6.21
     const ORDINARY = ['socket', 'socket_ip44', 'floor_socket', 'ceiling_socket'];
 
-    // The breaker that a line needs, whatever stands there now. null = the line has no power cable that the tables know.
+    // The breaker that a line needs, whatever stands there now: what is chosen here has to pass both checks. null = the line has no power cable.
     //   ПУЕ:2026, 3.1.32: IB <= In <= Iz, I2 <= 1.3 Iz. The load gives the least rating, the thinnest cable the greatest one; the rule of the
-    //   owner and an ordinary socket may lower it. While nobody has said how the cable is laid, the worst way of laying counts, and while
-    //   nobody knows the phases of five cores, three loaded cores and all of the load on one phase.
+    //   owner and an ordinary socket may lower it. While nobody has said how the cable is laid, the worst way of laying counts.
     //   ДБН 8.4: it has to stand the load, which starts with a surge, and still trip at the least short circuit. So C where C surely trips at
-    //   once at the farthest point, else B, else a smaller one. Without a measured loop nobody can tell, then "loops" says up to which loop each will do.
-    // current = the rating, null when no breaker fits; least, greatest = the range by the norm; limits = what holds the rating down, A
-    // leakage = mA of the RCD that the norm demands, true when it demands one of any current; breaking = the least breaking capacity, A
-    // missing = what has to be asked for: 'phases' of five cores, 'laying', 'load', 'loop'
+    //   once at the farthest point, else B, else the same with an RCD against a fault to earth, else a smaller rating. Without a measured loop
+    //   nobody can tell, then "loops" says up to which loop B and C will do.
+    // current = the rating; least, greatest = the range by the norm; limits = what holds the rating down, A
+    // leakage = mA of the RCD that the line needs, true when any will do; afdd = it needs arc fault protection; breaking = the least breaking capacity, A
+    // obstacle = why there is no such breaker: 'section' of a cable below 1.5 mm², unknown 'phases' of five cores, 'load', 'loop', 'tn_c' that forbids the RCD
+    // missing = what has to be asked for: 'phases', 'laying', 'load', 'earthing', 'loop', 'loop_n'
     function choose(result, survey, reach = reaches(survey), consumers = checks.drawn()) {
-        const {board, line, three} = result, {cables} = survey.lines.get(line.id);
-        const wires = cables.map(({type}) => checks.sectionOf(type)).filter(wire => wire && checks.MM2.includes(wire.mm2));
+        const {board, line, three, phasesAreSure} = result;
+        const power = survey.lines.get(line.id).cables.map(({id, type}) => ({...checks.sectionOf(type), to: consumers.get(id) || []})).filter(({mm2}) => mm2);
+        const wires = power.filter(({mm2, to}) => mm2 >= 1.5 || !to.some(({kind}) => kind === 'strip')); // behind the driver of a strip it is not mains
         if (!wires.length) return null;
-        const to = cables.flatMap(({id}) => consumers.get(id) || []), has = kind => to.some(one => one.kind === kind), isLit = ({kind}) => kind === 'lamp' || kind === 'strip';
-        const greatest = Math.min(...wires.map(({mm2, cores}) => checks.highest(line.laying || 'A2', three && cores === 5 ? 3 : 2, mm2)));
+        const to = power.flatMap(({to}) => to), has = kind => to.some(one => one.kind === kind), isLit = ({kind}) => kind === 'lamp' || kind === 'strip', known = wires.filter(({mm2}) => checks.MM2.includes(mm2));
+        const greatest = known.length ? Math.min(...known.map(({mm2, cores}) => checks.highest(line.laying || 'A2', three && cores === 5 ? 3 : 2, mm2))) : null;
         const limits = {
-            cable: greatest, owner: Math.min(...wires.map(({mm2}) => checks.OWNER[mm2] ?? Infinity)),
+            cable: greatest ?? Infinity, owner: Math.min(...known.map(({mm2}) => checks.OWNER[mm2] ?? Infinity)),
             socket: to.some(({name}) => ORDINARY.includes(name)) ? SOCKET : Infinity
         };
-        const isSure = result.phasesAreSure, need = line.load ? result.current * (isSure ? 1 : 3) : null, least = need && (checks.RATINGS.find(rating => !exceeds(need, rating)) ?? null);
+        const need = line.load && phasesAreSure ? result.current : null, least = need && (checks.RATINGS.find(rating => !exceeds(need, rating)) ?? null);
         const most = Math.min(...Object.values(limits)), fitting = checks.RATINGS.filter(rating => rating <= most && !(need && exceeds(need, rating))).reverse();
 
-        const isWet = to.some(({kind, wet}) => wet && kind !== 'switch'), leakage = has('socket') || isWet ? 30 : has('heat') || null;
-        // With an RCD a fault to earth trips that. In TT it never trips the breaker.
-        const hasRcd = Boolean(leakage) || Boolean(line.device && waysOf(board, line.device)[0].some(checks.hasRcd)), inlet = inletOf(board, reach);
-        const isBare = !hasRcd && earthingOf(board) !== 'TT', way = reach.get(line.id), measured = [inlet.loopN, ...isBare ? [inlet.loop] : []];
-        const loopFor = (rating, curve) => way ? HEATED * VOLTAGE / (TRIPS[curve] * rating) - 2 * way.ohms : null;
-        const isKnown = Boolean(way) && measured.every(Boolean), highest = Math.max(...measured.map(Number));
-        let [current = null, curve = null] = [fitting[0]], isSlow = false;
-        if (isKnown && fitting.length) {
-            const pairs = fitting.flatMap(rating => ['C', 'B'].map(letter => [rating, letter])), sure = pairs.find(([rating, letter]) => highest <= loopFor(rating, letter));
-            [current, curve] = sure || [current, 'B'];
-            if (current < fitting[0]) limits.loop = current;
-            isSlow = !sure;
+        // In TT a fault to earth never trips a breaker: ПУЕ 1.7.62. In TN-C an RCD is forbidden: ПУЕ 1.7.81.
+        const earthing = earthingOf(board), isTT = earthing === 'TT', isTNC = earthing === 'TN-C';
+        const leakage = has('socket') || to.some(({wet}) => wet) ? 30 : has('heat') || isTT || null;
+        const {loop, loopN, least: closest} = inletOf(board, reach), way = reach.get(line.id);
+        const loopFor = (rating, curve) => HEATED * VOLTAGE / (TRIPS[curve] * rating) - 2 * way.ohms;
+        const obstacle = known.length < wires.length ? 'section' : !phasesAreSure ? 'phases' : !fitting.length ? 'load' : leakage && isTNC ? 'tn_c' : null;
+        const missing = [
+            !phasesAreSure && 'phases', !line.laying && 'laying', !line.load && 'load', !earthing && 'earthing',
+            !loop && !isTT && !(isTNC && leakage) && 'loop', !loopN && 'loop_n'
+        ].filter(Boolean);
+        const choice = {current: null, curve: null, least, greatest, limits, loops: null, poles: !phasesAreSure ? null : three ? '3' : to.some(one => isLit(one) && one.wet) ? '2' : '1', leakage,
+            afdd: has('heat') || to.some(one => one.wet && (one.kind === 'socket' || isLit(one))), breaking: null, obstacle, missing};
+        for (const [name, rating] of Object.entries(limits)) if (rating === Infinity) delete limits[name];
+        // Any of the two loops may give the greatest fault.
+        if (phasesAreSure && !missing.includes('loop') && loopN) choice.breaking = greatestFault(board, {least: closest});
+        if (obstacle) return choice;
+
+        if (!way) return {...choice, current: fitting[0]};
+        if (loopN && (leakage || loop)) {
+            const variants = leakage ? [['C', leakage], ['B', leakage]] : [['C', null], ['B', null], ...isTNC ? [] : [['C', true], ['B', true]]];
+            const sure = fitting.flatMap(rating => variants.map(([curve, rcd]) => [rating, curve, rcd])).find(([rating, curve, rcd]) => Math.max(loopN, rcd ? 0 : loop) <= loopFor(rating, curve));
+            if (!sure) return {...choice, current: null, obstacle: 'loop'};
+            [choice.current, choice.curve, choice.leakage] = sure;
+        } else {
+            choice.current = fitting.find(rating => loopFor(rating, 'B') > 0) ?? null; // the cable alone may be too long
+            if (!choice.current) return {...choice, obstacle: 'loop'};
         }
-        const fault = greatestFault(board, inlet);
-        return {
-            current, least, greatest, limits: Object.fromEntries(Object.entries(limits).filter(([, rating]) => rating < Infinity)), curve, isSlow,
-            loops: current && way ? {B: loopFor(current, 'B'), C: loopFor(current, 'C')} : null,
-            poles: !isSure ? null : three ? '3' : to.some(one => isLit(one) && one.wet) ? '2' : '1', leakage, breaking: fault,
-            missing: [...isSure ? [] : ['phases'], ...line.laying ? [] : ['laying'], ...line.load ? [] : ['load'], ...isKnown ? [] : ['loop']]
-        };
+        if (choice.current < fitting[0]) limits.loop = choice.current;
+        choice.loops = {B: loopFor(choice.current, 'B'), C: loopFor(choice.current, 'C')};
+        return choice;
     }
 
     // «C16 + УЗО 30 мА» for the window
     function describe(choice) {
         if (!choice) return '—';
-        const {current, least, limits, curve, isSlow, loops, poles, leakage} = choice, most = Math.min(...Object.values(limits));
-        if (!current) return `нет: нагрузке нужно ${least ? `${least}\u00a0А` : 'больше 63\u00a0А'}, а здесь можно не больше ${most}\u00a0А`;
+        const {current, least, limits, curve, loops, poles, leakage, afdd, obstacle} = choice;
+        if (obstacle) return 'нет: ' + {
+            section: 'есть кабель тоньше 1,5\u00a0мм²', phases: 'укажите полюса автомата, без них неизвестно, сколько фаз в пяти жилах',
+            load: `нагрузке нужно ${least ? `${least}\u00a0А` : 'больше 63\u00a0А'}, а здесь можно не больше ${Math.min(...Object.values(limits))}\u00a0А`,
+            loop: `замыкание в конце линии не отключит сразу даже B${least || checks.RATINGS[0]}`, tn_c: 'нужно УЗО, а в TN-C его ставить запрещено. Сначала нужен отдельный PE'
+        }[obstacle];
         const upTo = (letter, words = '') => loops?.[letter] > 0 ? `${letter} ${words}до ${comma(Math.floor(loops[letter] * 100) / 100)}\u00a0Ом` : '';
-        const name = `${poles && poles !== '1' ? poles + 'P ' : ''}${curve || ''}${current}${curve ? '' : '\u00a0А'}`, letters = curve ? '' : [upTo('C', 'при петле '), upTo('B', loops?.C > 0 ? '' : 'при петле ')].filter(Boolean).join(', ');
-        return name + (letters && `: ${letters}`) + (limits.loop ? ' из-за петли' : '') + (isSlow ? ', но замыкание в конце линии отключится не сразу' : '') + (leakage ? ` + УЗО${leakage > 1 ? ` ${leakage}\u00a0мА` : ''}` : '');
+        const name = `${poles !== '1' ? poles + 'P ' : ''}${curve || ''}${current}${curve ? '' : '\u00a0А'}`, letters = curve ? '' : [upTo('C', 'при петле '), upTo('B', loops?.C > 0 ? '' : 'при петле ')].filter(Boolean).join(', ');
+        return name + (letters && `: ${letters}`) + (limits.loop ? ' из-за петли' : '') + (leakage ? ` + УЗО${leakage > 1 ? ` ${leakage}\u00a0мА` : ''}` : '') + (afdd ? ' + УЗДП' : '');
     }
 
     // ---- remarks ----
