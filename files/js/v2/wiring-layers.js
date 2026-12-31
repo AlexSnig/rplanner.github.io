@@ -32,7 +32,7 @@ const wiringLayers = (() => {
         // centimetres that were counted up to the ceiling or down to the floor for nothing.
         savedInWall(line, alongCeiling) {
             const {pairs} = stretchesInWall(line);
-            return pairs.reduce((saved, [first, last]) => saved + mountingHeights.rise(first, alongCeiling) + mountingHeights.rise(last, alongCeiling) - Math.abs(heightOf(first) - heightOf(last)), 0);
+            return pairs.reduce((saved, [first, last]) => saved + mountingHeights.rise(first, alongCeiling) + mountingHeights.rise(last, alongCeiling) - Math.abs(aboveSlab(first) - aboveSlab(last)), 0);
         },
         // Such a cable has no way along the floor or the ceiling, so it is the same whichever of them the board says.
         staysInWall: line => stretchesInWall(line).isWhole || !is_empty(line.horizontalInstallationInWall()),
@@ -42,16 +42,10 @@ const wiringLayers = (() => {
             return boards.itemsOf(line).filter(id => ITEMS[id]).length === 2 && !line.vertexes.some(isLoose);
         },
         isOneWall: (first, last) => isOneWall(first, last),
-        // Is there a door, a window at the height of the cable, or a demolished part on the way along the wall from one device to the other?
+        // Is there a door, a window at the height of the cable, or a place without a wall on the way along the wall from one device to the other?
         isBlocked(first, last) {
-            const ends = [first, last].map(({props}) => props.projection), heights = [first, last].map(heightOf);
-            if (!ends.every(Boolean)) return false;
-            return Object.values(WALLS).some(wall => {
-                const {p1, p2, depth} = wall, length = LIB.distance(p1, p2), along = {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length};
-                if (!length || ends.some(({x, y}) => Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) > depth / 2 + 1)) return false;
-                const places = ends.map(({x, y}) => (x - p1.x) * along.x + (y - p1.y) * along.y);
-                return gapsIn(wall, heights).some(([from, to]) => Math.min(...places) < to && Math.max(...places) > from);
-            });
+            const ends = [first, last].map(({props}) => props.projection);
+            return ends.every(Boolean) && !isInsideWalls(ends, [first, last].map(heightOf));
         },
         get reserve() {
             return reserve;
@@ -71,18 +65,7 @@ const wiringLayers = (() => {
             if (!frame && plan === 'cables') frame = requestAnimationFrame(render);
         }
     };
-    const {heightOf} = mountingHeights;
-    const stretchOf = ({p1d, width}) => [p1d - width / 2, p1d + width / 2];
-    // Doors and windows that a cable at these heights would meet, as stretches of the axis of their wall.
-    const openingsAt = (holes, heights) => Object.values(holes || {}).filter(({type, height, door_height, floor_height, demount}) => {
-        const sill = Number(floor_height) || 0;
-        height ??= door_height; // a balcony block has a door and a window instead
-        return type !== 'ventHole' && !demount && Math.min(...heights) < sill + Number(height) && Math.max(...heights) > sill;
-    }).map(stretchOf);
-    // The same with what is demolished. On the sheet of the demolition such a wall is still whole and only marked, on later ones two pieces stand for it.
-    const gapsIn = ({p1, p2, holes, sectors, demount}, heights) => [
-        ...openingsAt(holes, heights), ...Object.values(sectors || {}).map(stretchOf), ...Number(demount) === 1 ? [[0, LIB.distance(p1, p2)]] : []
-    ];
+    const {heightOf} = mountingHeights, aboveSlab = item => mountingHeights.rise(item, false); // the screed is not the same in every room
     const facesOf = ({l1, l2, r1, r2}) => [LIB.l(l1, l2), LIB.l(r1, r2)];
     const isInWall = point => Object.values(WALLS).some(wall => LIB.isPointOverPolygon(point, [wall.l1, wall.l2, wall.r2, wall.r1]) || facesOf(wall).some(face => LIB.isPointOnLine(point, face)));
 
@@ -119,34 +102,41 @@ const wiringLayers = (() => {
     // The catalogue puts a camera on a wall too, but its cable ends at the ceiling.
     const areOnWalls = (...items) => items.every(item => global_tools[item.props.name]?.anchor === 'wall' && !mountingHeights.hangsOnCeiling(item));
 
-    // Does the cable go from a device on one wall to a device on another one round the corners between them? Then all of its way lies in
-    // walls that stand and are high enough, and no door and no window is there. A cable that cuts a corner through the room does not.
-    function turnsInWalls(first, last, bends) {
-        const ends = [first, last].map(({props}) => props.projection), heights = [first, last].map(heightOf);
-        if (!areOnWalls(first, last) || !ends.every(Boolean)) return false;
-        const SLACK = 1, STEP = 2; // cm
-        // A low partition takes a cable that comes down to the lower device before it, or goes up to the higher one behind it.
-        const isThere = ({archive, demount, height}) => Number(archive) !== 1 && Number(demount) !== 1 && !(Number(height) < Math.min(...heights));
-        const walls = Object.values(WALLS).filter(isThere).map(wall => {
-            const {p1, p2, depth, l1, l2, r1, r2} = wall, length = LIB.distance(p1, p2) || 1;
-            return {p1, length, outline: [l1, l2, r2, r1], side: depth / 2 + SLACK, along: {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length}, openings: gapsIn(wall, heights)};
-        });
+    // Does this way lie in walls that stand and are high enough, with no door and no window at the height of the cable?
+    function isInsideWalls(way, heights) {
+        const SLACK = 1, STEP = 2, low = Math.min(...heights), high = Math.max(...heights); // cm
+        const walls = Object.values(WALLS).filter(({archive, demount}) => Number(archive) !== 1 && Number(demount) !== 1).map(({p1, p2, depth, height, child, holes, sectors, l1, l2, r1, r2}) => {
+            const length = LIB.distance(p1, p2) || 1, openings = [], gaps = [];
+            for (const {type, height, door_height, floor_height, demount, p1d, width} of Object.values(holes || {})) {
+                const sill = Number(floor_height) || 0, stretch = [p1d - width / 2, p1d + width / 2];
+                if (demount) gaps.push(stretch); // until it is filled, nothing is there
+                else if (type !== 'ventHole' && low < sill + Number(height ?? door_height) && high > sill) openings.push(stretch); // a balcony block has a door and a window instead of a height
+            }
+            // On the sheet of the demolition the wall is still whole and only marked. On later ones pieces stand for it, but the core forgets how high they are.
+            for (const {p1d, width} of Object.values(sectors || {})) gaps.push([p1d - width / 2, p1d + width / 2]);
+            return {p1, length, openings, gaps, height: Number(WALLS[child]?.height ?? height), outline: [l1, l2, r2, r1], side: depth / 2 + SLACK, along: {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length}};
+        }).filter(({height}) => !(height < low)); // into a low partition the cable comes down before it, or goes up behind it
         const isFree = ({x, y}) => {
             let isInside = false;
-            for (const {p1, length, outline, side, along, openings} of walls) {
-                const place = (x - p1.x) * along.x + (y - p1.y) * along.y, isBeside = Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) <= side;
+            for (const {p1, length, outline, side, along, openings, gaps} of walls) {
+                const place = (x - p1.x) * along.x + (y - p1.y) * along.y, isBeside = Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) <= side, isAt = ([from, to]) => place > from && place < to;
                 // The outer half of a corner is beyond the ends of both axes, but inside the outlines of the walls.
                 if (!(isBeside && place >= -SLACK && place <= length + SLACK) && !LIB.isPointOverPolygon({x, y}, outline)) continue;
-                if (openings.some(([from, to]) => place > from && place < to)) return false;
-                isInside = true;
+                if (openings.some(isAt)) return false;
+                isInside ||= !gaps.some(isAt); // a new wall may stand in the gap
             }
             return isInside;
         };
-        const way = [ends[0], ...bends, ends[1]];
         return way.slice(1).every((to, i) => {
             const from = way[i], steps = Math.ceil(LIB.distance(from, to) / STEP) || 1;
             return Array.from({length: steps + 1}, (_, n) => n / steps).every(t => isFree({x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t}));
         });
+    }
+
+    // Does the cable go from a device on one wall to a device on another one round the corners between them? One that cuts a corner through the room does not.
+    function turnsInWalls(first, last, bends) {
+        const ends = [first, last].map(({props}) => props.projection);
+        return areOnWalls(first, last) && ends.every(Boolean) && isInsideWalls([ends[0], ...bends, ends[1]], [first, last].map(heightOf));
     }
 
     function isOneWall(first, last) {
