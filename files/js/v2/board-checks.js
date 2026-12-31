@@ -33,7 +33,6 @@ const boardChecks = (() => {
 
     const SECTIONS = {'05': 0.5, '07': 0.75, 15: 1.5, 25: 2.5, 40: 4, 60: 6, 100: 10};
 
-    const SOCKETS = ['socket', 'socket_ip44', 'socket_power', 'socket_380', 'floor_socket', 'ceiling_socket'];
     const BATHS = /^(bathtub|steel_bath|asym_bath|separate_bath|cabin_with_bath|cabin_with_sauna|(rectangular_|rounded_|quarter_)?shower_(cabin|system|set|panel|screen|ladder|pan|faucet)|hidden_shower_system|ceiling_shower|pentagonal_shower_corner|bath_mixer)/;
     const WET_NAMES = /ванн|душ|сануз|санвуз|с\/[ув]/i;
 
@@ -79,7 +78,7 @@ const boardChecks = (() => {
             if (!props) return null;
             const name = props.socket_group?.find(({id}) => id === postId)?.name || props.name;
             const {group} = global_tools[name] || {};
-            const kind = SOCKETS.includes(name) ? 'socket' : name === 'wire_stove' ? 'stove' : name === 'wire_light' || group === 'lights' ? 'lamp'
+            const kind = model.SOCKETS.includes(name) ? 'socket' : name === 'wire_stove' ? 'stove' : name === 'wire_light' || group === 'lights' ? 'lamp'
                 : name === 'socket_thermo' && heated.has(id) ? 'heat' : group === 'switches' ? 'switch' : group === 'wires' || /^fan/.test(name) ? 'other' : null;
             const room = roomOf(props);
             return kind && {kind, wet: wet.has(room) || (kind === 'heat' && heated.get(id).some(isInWet)), name, vertex: id, room: room?.id};

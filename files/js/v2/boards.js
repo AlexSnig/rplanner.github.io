@@ -66,6 +66,7 @@ const boards = (() => {
     const COMMON = ['kind', 'from', 'reserve', 'name', 'note', 'width'];
     const BOXES = ['electric_box', 'electric_box_wall'];
     const SYMBOLS = ['electric_shield', 'electric_shield_internal', 'electric_shield_old'];
+    const SOCKETS = ['socket', 'socket_ip44', 'socket_power', 'socket_380', 'floor_socket', 'ceiling_socket'];
 
     let state = new Map();
     let changed = () => {};
@@ -454,13 +455,17 @@ const boards = (() => {
         return Object.values(ITEMS).find(item => isSymbol(item) && item.polygon?.length && LIB.isPointOverPolygon(point, item.polygon))?.props.id || null;
     }
 
+    // IDs of the points next to a point of a cable. A bend that was dropped on a box or a board stays in the cable as one more point with the ID of
+    // that symbol. The core looks only at the first of such points, and the way on may begin at another one.
+    const nextTo = (cable, id) => cable.vertexes.flatMap((vertex, i) => vertex.id === id ? cable.vertexes.filter((other, j) => cable.matrix?.[i]?.[j] && other.id !== id) : []).map(({id}) => id);
+
     // Junction boxes and boards that a cable reaches → how many of its ends meet there. The core joins a cable only to what
     // lay there when it was drawn. When a box is put or moved over a ready cable, a free point inside its symbol is in it too.
     function reached(cable) {
         const places = new Map(cable.vertexes.map(({id, type, point}) => [id, placeOf(id, type, point)]));
         const found = new Map();
         for (const [id, place] of places) {
-            if (place) found.set(place, (found.get(place) || 0) + cable.getConnectedVertexes(id).filter(other => places.get(other) !== place).length);
+            if (place) found.set(place, (found.get(place) || 0) + nextTo(cable, id).filter(other => places.get(other) !== place).length);
         }
         return found;
     }
@@ -477,18 +482,24 @@ const boards = (() => {
                 return one === other;
             });
         };
-        const pairs = cable.vertexes.flatMap(({id}) => cable.getConnectedVertexes(id).filter(other => id < other).map(other => [places.get(id), places.get(other)])).filter(([one, other]) => one !== other);
+        const pairs = [...places.keys()].flatMap(id => nextTo(cable, id).filter(other => id < other).map(other => [places.get(id), places.get(other)])).filter(([one, other]) => one !== other);
         if (!isRing(pairs)) return null;
         // It goes through this place if there is no ring without it.
         return [...reached(cable).keys()].find(place => !isRing(pairs.filter(pair => !pair.includes(place)))) || null;
     }
 
+    const itemOf = id => id.split('|s|')[0];
+
+    // The catalogue name of what a vertex of a cable is joined to. Every device of a frame has a vertex of its own.
+    function nameAt(id) {
+        const [item, post] = id.split('|s|'), props = ITEMS[item]?.props;
+        return props?.socket_group?.find(({id}) => id === post)?.name || props?.name;
+    }
+
     // What a vertex of a cable is joined to: {keys} of a switch, {isLamp} or {isOther}. Nothing for a free point.
     function loadOf({id, type}) {
         if (type === 'node') return {};
-        const [item, post] = id.split('|s|'), props = ITEMS[item]?.props;
-        const name = props?.socket_group?.find(({id}) => id === post)?.name || props?.name;
-        const keys = cabling.switches_list[name];
+        const item = itemOf(id), name = nameAt(id), keys = cabling.switches_list[name];
         if (keys) return {keys: keys > 3 ? 1 : keys}; // the core gives a dimmer 1000 keys, which means "no limit"
         const isLamp = LED_STRIPS[item] || LINE_STRIPS[item] || STRIPES_LIGHT[item] || name === 'wire_light' || global_tools[name]?.group === 'lights';
         return isLamp ? {isLamp: true} : {isOther: true};
@@ -502,7 +513,7 @@ const boards = (() => {
         const goesOn = (id, box) => Object.values(CABLES_SOCKET).some(other => other !== cable && other.vertexes.some(vertex => vertex.id === id) && !reached(other).has(box));
         for (const [start, box] of places) {
             if (!BOXES.includes(ITEMS[box]?.props.name)) continue;
-            for (const first of cable.getConnectedVertexes(start)) {
+            for (const first of nextTo(cable, start)) {
                 if (places.get(first) === box) continue;
                 const way = new Set([start, first]), end = {to: 'other', keys: 0};
                 let isLamp = false, isOther = false;
@@ -527,9 +538,26 @@ const boards = (() => {
         return found;
     }
 
+    // Sockets of a cable: {id, frame, place, ends} for each one that it goes to. "id" = the vertex, "place" = its number in the frame, "ends" = how
+    // many ends of the cable come there. Their neighbours in the frame without any cable are fed by a jumper from the nearest socket that has
+    // one, from the left one if two are as near: {id, frame, place, from}. "fed" = vertexes of all power cables.
+    function socketsOf(cable, fed) {
+        const own = new Set(cable.vertexes.map(({id}) => id));
+        return [...new Set([...own].map(itemOf))].flatMap(frame => {
+            const posts = ITEMS[frame]?.props.socket_group, row = posts?.length ? posts.map(({id}) => `${frame}|s|${id}`) : [frame];
+            const isSocket = id => SOCKETS.includes(nameAt(id)), sources = row.filter(id => isSocket(id) && fed.has(id));
+            return row.flatMap((id, place) => {
+                if (!isSocket(id)) return [];
+                if (own.has(id)) return [{id, frame, place, ends: cable.getConnectedVertexes(id).length}];
+                const far = source => Math.abs(row.indexOf(source) - place), [from] = [...sources].sort((one, other) => far(one) - far(other));
+                return !fed.has(id) && own.has(from) ? [{id, frame, place, from}] : [];
+            });
+        });
+    }
+
     // For the core: IDs of everything a cable is joined to, and of the boxes and boards where it has a free point.
     function itemsOf(cable) {
-        const joined = Object.keys(cable.items).map(id => id.split('|s|')[0]);
+        const joined = Object.keys(cable.items).map(itemOf);
         return [...joined, ...[...reached(cable).keys()].filter(id => !joined.includes(id))];
     }
 
@@ -537,6 +565,7 @@ const boards = (() => {
     function wiring() {
         // When a height changes, the core counts again only the cables of the open sheet.
         for (const cable of Object.values(CABLES_SOCKET)) cable.updateCablesLength();
+        const fed = new Set(Object.values(CABLES_SOCKET).filter(({type}) => isPower(type)).flatMap(({vertexes}) => vertexes.map(({id}) => id)));
         return {
             boxes: new Set(Object.keys(ITEMS).filter(id => BOXES.includes(ITEMS[id].props?.name))),
             cables: Object.values(CABLES_SOCKET).map(cable => [cable, [...reached(cable)]]).map(([cable, places]) => ({
@@ -544,6 +573,7 @@ const boards = (() => {
                 length: (cable.length_cables || 0) + (cable.length_lifting || 0),
                 ends: itemsOf(cable),
                 branches: branchesOf(cable),
+                sockets: socketsOf(cable, fed),
                 // How many ends meet in each board: a cable that leaves it twice has two.
                 exits: Object.fromEntries(places.filter(([id]) => SYMBOLS.includes(ITEMS[id].props.name)))
             }))
@@ -720,8 +750,8 @@ const boards = (() => {
     }
 
     return {
-        FIELDS, KINDS, LAYING, SUPPLY, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        FIELDS, KINDS, LAYING, SUPPLY, SYMBOLS, SOCKETS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, nextTo, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

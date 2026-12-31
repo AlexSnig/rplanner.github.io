@@ -2720,7 +2720,7 @@ const agentCommands = (() => {
 
     define('get_board_parts', {
         kind: 'read',
-        description: 'What to buy for a board: devices with the article of Hager when the catalogue has exactly such a device, fork comb busbars with the lengths of the pieces in modules, N bars for the inlet and for each RCD and the PE bar with the number of conductors and holes, blanks for the free places, WAGO connectors for the junction boxes on its lines. "hager_terminal" is a terminal of Hager that can replace the bars. "warnings" are in Ukrainian, as printed.',
+        description: 'What to buy for a board: devices with the article of Hager when the catalogue has exactly such a device, fork comb busbars with the lengths of the pieces in modules, N bars for the inlet and for each RCD and the PE bar with the number of conductors and holes, blanks for the free places, WAGO connectors for its lines: "lines" tells how many of them are in the junction boxes of each line, "earth_in_sockets" how many join the earth in the back boxes of its sockets where the chain goes on, both by the number of the line. "hager_terminal" is a terminal of Hager that can replace the bars. "warnings" are in Ukrainian, as printed.',
         input: {board: text('ID of the board.')},
         required: ['board'],
         run({board}, bridge) {
@@ -2731,7 +2731,9 @@ const agentCommands = (() => {
                 devices: devices.map(({title, codes, article, breaking}) => ({title, codes, count: codes.length, hager: article || null, ...(breaking && {breaking_capacity_ka: breaking})})),
                 combs: combs.map(({poles, places, article, count, pieces, feeds}) => ({poles, modules: places, hager: article, count, pieces: pieces.map((modules, i) => ({modules, fed_by: feeds[i]}))})),
                 bars: bars.map(({kind, of, needed, holes, article}) => ({kind, ...(kind === 'N' && {behind_rcd: of}), conductors: needed, holes, hager_terminal: article})),
-                connectors: connectors.map(({article, ways, upTo, count, lines}) => ({wago: article, conductors: ways, up_to_mm2: upTo, count, lines: Object.fromEntries(lines)}))
+                connectors: connectors.map(({article, ways, upTo, count, lines, sockets}) => ({
+                    wago: article, conductors: ways, up_to_mm2: upTo, count, lines: Object.fromEntries(lines), ...(sockets.size && {earth_in_sockets: Object.fromEntries(sockets)})
+                }))
             };
         }
     });

@@ -1,4 +1,5 @@
-// What to buy for a board and its lines: devices with their Hager articles, comb busbars, N and PE bars, blanks, WAGO connectors for the boxes.
+// What to buy for a board and its lines: devices with their Hager articles, comb busbars, N and PE bars, blanks, WAGO connectors for the junction
+// boxes and for the earth in the back boxes of sockets.
 // The browser and Node.js both load this file. boards-ui.js shows the sheets and saves them as a PDF of their own, agent-commands.js gives them to agents.
 //
 //   parts(board, {survey}) returns {devices, combs, bars, blanks, connectors, warnings}
@@ -183,7 +184,7 @@ const boardParts = (() => {
         return list.map(bar => ({...bar, holes: barsFor(bar.needed), article: TERMINALS[bar.kind].find(([holes]) => holes >= bar.needed)?.[1] || null}));
     }
 
-    // ---- junction boxes ----
+    // ---- junction boxes and back boxes ----
 
     // WAGO 221 by the thickest wire, mm², https://www.wago.com/global/p/221-412 and so on: for 2, 3 and 5 conductors.
     const WAGO = [{upTo: 4, articles: {2: '221-412', 3: '221-413', 5: '221-415'}}, {upTo: 6, articles: {2: '221-612', 3: '221-613', 5: '221-615'}}];
@@ -202,36 +203,76 @@ const boardParts = (() => {
         return [...(wide ? share(single, 3).map(own => own + wide) : [single]), others.length + lamps.length, earth, ...(keys ? share(back, keys).map(own => own + 1) : [])].filter(wires => wires > 1);
     }
 
-    // Connectors in the boxes on the lines of a board.
+    // Things that are joined to one another, directly or through others. join() tells whether it was news.
+    function joiner() {
+        const above = new Map(), rootOf = id => above.has(id) ? rootOf(above.get(id)) : id;
+        const join = (one, other) => {
+            const [from, to] = [one, other].map(rootOf);
+            if (from !== to) above.set(from, to);
+            return from !== to;
+        };
+        return {join, rootOf};
+    }
+
+    // The earth in the back boxes of the sockets on one line: [{mm2, joints}], "joints" = how many wires meet in every box that needs a connector.
+    // The phase and the neutral go on through the terminals of a socket. The earth must not depend on them, so it branches off: the cable that
+    // comes, the one that goes on or a jumper to the next socket of the frame, and a tail to the socket. Where nothing goes on, the core goes
+    // straight to the terminal.
+    function earths(cables) {
+        const drawn = joiner(), jumpers = joiner(), found = new Map(), before = new Map(), rows = new Map();
+        for (const {ends, sockets, mm2} of cables) {
+            const points = [...ends.filter(id => sockets.every(({frame}) => frame !== id)), ...sockets.filter(({from}) => !from).map(({id}) => id)];
+            for (const point of points) drawn.join(point, points[0]);
+            for (const socket of sockets) {
+                const known = found.get(socket.id);
+                found.set(socket.id, {...socket, ends: (socket.ends || 0) + (known?.ends || 0), mm2: Math.max(mm2, known?.mm2 || 0)});
+            }
+        }
+        // A jumper feeds a socket without a cable, and it joins two parts of the line that no cable joins on the drawing. Frame by frame, so that the
+        // order of the cables changes nothing. A jumper that is drawn as a cable is counted as a cable.
+        for (const {id, frame, from} of [...found.values()].sort((one, other) => one.frame.localeCompare(other.frame) || one.place - other.place)) {
+            if (from) jumpers.join(id, from);
+            else {
+                if (before.has(frame) && drawn.join(id, before.get(frame))) jumpers.join(id, before.get(frame));
+                before.set(frame, id);
+            }
+        }
+        for (const socket of found.values()) rows.set(jumpers.rootOf(socket.id), [...rows.get(jumpers.rootOf(socket.id)) || [], socket]);
+        // The wires of a row with jumpers are shared out evenly. The drawing may bring both ends of a cable to its first socket, but in the wall
+        // the cable comes in at one side of the row and goes on at the other.
+        return [...rows.values()].map(row => {
+            const wires = row.reduce((sum, {ends}) => sum + ends, 3 * row.length - 2); // the cables, a tail to every socket, both ends of the jumpers
+            return {mm2: Math.max(...row.map(({mm2}) => mm2)), joints: row.map((_, i) => Math.floor((wires + i) / row.length)).filter(own => own > 2)};
+        });
+    }
+
+    // Connectors on the lines of a board. "lines" = how many in the junction boxes of each line, "sockets" = how many for the earth of its sockets.
     function connectors(board, survey) {
-        const found = new Map(), thick = new Set();
+        const found = new Map(), thick = {lines: new Set(), sockets: new Set()};
         for (const line of board.lines) {
-            const boxes = new Map();
-            for (const {type, branches = {}} of survey.lines.get(line.id).cables) {
+            const boxes = new Map(), withEarth = [];
+            for (const {type, ends, branches = {}, sockets = []} of survey.lines.get(line.id).cables) {
                 const {cores, mm2} = checks.sectionOf(type) || {};
                 if (!cores) continue;
                 for (const [id, ends] of Object.entries(branches)) boxes.set(id, [...boxes.get(id) || [], ...ends.map(end => ({...end, cores, mm2}))]);
+                if (cores > 2) withEarth.push({ends, sockets, mm2});
             }
             const breaker = line.device && model.upstream(board, line.device).find(({kind, curve}) => ['breaker', 'rcbo'].includes(kind) || (kind === 'afdd' && curve));
             const isThree = !['1', '1N', '2'].includes(breaker?.poles); // five cores behind a single-phase breaker are one phase with several switched cores
-            for (const ends of boxes.values()) {
-                if (ends.length < 2) continue;
-                const row = WAGO.find(({upTo}) => Math.max(...ends.map(({mm2}) => mm2)) <= upTo);
-                if (!row) {
-                    thick.add(line.number);
-                    continue;
+            const put = (place, mm2, joints) => {
+                const row = WAGO.find(({upTo}) => mm2 <= upTo);
+                if (!row && joints.length) thick[place].add(line.number);
+                for (const ways of row ? joints.flatMap(wires => fit(wires, [2, 3, 5])) : []) {
+                    const article = row.articles[ways], own = found.get(article) || {article, ways, upTo: row.upTo, count: 0, lines: new Map(), sockets: new Map()};
+                    own.count++;
+                    own[place].set(line.number, (own[place].get(line.number) || 0) + 1);
+                    found.set(article, own);
                 }
-                for (const wires of joints(ends, isThree)) {
-                    for (const ways of fit(wires, [2, 3, 5])) {
-                        const article = row.articles[ways], own = found.get(article) || {article, ways, upTo: row.upTo, count: 0, lines: new Map()};
-                        own.count++;
-                        own.lines.set(line.number, (own.lines.get(line.number) || 0) + 1);
-                        found.set(article, own);
-                    }
-                }
-            }
+            };
+            for (const ends of boxes.values()) if (ends.length > 1) put('lines', Math.max(...ends.map(({mm2}) => mm2)), joints(ends, isThree));
+            for (const {mm2, joints} of earths(withEarth)) put('sockets', mm2, joints);
         }
-        return {list: [...found.values()].sort((a, b) => a.article.localeCompare(b.article)), thick: [...thick]};
+        return {list: [...found.values()].sort((a, b) => a.article.localeCompare(b.article)), thick};
     }
 
     // ---- the list ----
@@ -253,7 +294,9 @@ const boardParts = (() => {
         if (unknown.length) warnings.push(`Ширину не вказано: ${unknown.join(', ')}. Заглушки не пораховано.`);
         if (free < 0) warnings.push(`У щиті бракує місць: ${-free} мод.`);
         const {list, thick} = connectors(board, survey);
-        if (thick.length) warnings.push(`У коробках ліній ${thick.map(number => 'Л' + number).join(', ')} є проводи понад 6 мм²: WAGO 221 для них немає, з'єднання не пораховано.`);
+        for (const [where, lines] of [['коробках', thick.lines], ['підрозетниках', thick.sockets]]) {
+            if (lines.size) warnings.push(`У ${where} ліній ${[...lines].map(number => 'Л' + number).join(', ')} є проводи понад 6 мм²: WAGO 221 для них немає, з'єднання не пораховано.`);
+        }
         return {devices: [...groups.values()], connectors: list, combs: combs(board, codes, warnings), bars: bars(board, survey, codes), blanks: free > 0 ? free : 0, warnings};
     }
 
@@ -276,8 +319,10 @@ const boardParts = (() => {
             }
         }
         if (blanks) rows.push({title: 'Заглушка на вільне місце, 1 мод.', places: '', count: blanks, article: '—'});
-        for (const {article, ways, upTo, count, lines} of connectors) {
-            rows.push({title: `З'єднувач WAGO 221 на ${ways} проводи, до ${upTo} мм²`.replace('5 проводи', '5 проводів'), places: 'коробки ліній: ' + [...lines].map(([number, own]) => `Л${number} (${own})`).join(', '), count, article});
+        for (const {article, ways, upTo, count, lines, sockets} of connectors) {
+            const places = [['коробки ліній', lines], ['земля в підрозетниках ліній', sockets]].filter(([, own]) => own.size)
+                .map(([where, own]) => `${where}: ${[...own].map(([number, count]) => `Л${number} (${count})`).join(', ')}`).join('; ');
+            rows.push({title: `З'єднувач WAGO 221 на ${ways} проводи, до ${upTo} мм²`.replace('5 проводи', '5 проводів'), places, count, article});
         }
         return rows;
     }
@@ -293,7 +338,8 @@ const boardParts = (() => {
                 found.devices.some(({breaking}) => breaking) && 'Вимикальну здатність автоматів, 6 чи 10 кА, звірте зі струмом короткого замикання на вводі.',
                 found.combs.length && 'Гребінки KDN вилкові. Зрізані кінці закрийте кришками: KZN021 для 1P, KZN023 для 2P і 3P, KZN024 для 4P.',
                 found.bars.length && 'Отвори шин: по одному проводу в отвір, разом із вводом. Дві шини з\'єднує перемичка, вона займає отвір у кожній.',
-                found.connectors.length && 'WAGO: фаза в коробці йде до вимикачів, нуль і земля — до світильників, кожна клавіша має свій з\'єднувач. Прохідні вимикачі пораховано як звичайні. Звірте зі своєю схемою.'
+                found.connectors.some(({lines}) => lines.size) && 'WAGO: фаза в коробці йде до вимикачів, нуль і земля — до світильників, кожна клавіша має свій з\'єднувач. Прохідні вимикачі пораховано як звичайні. Звірте зі своєю схемою.',
+                found.connectors.some(({sockets}) => sockets.size) && 'WAGO в підрозетниках: по одному там, де шлейф іде далі, лише для землі (кабель, наступний кабель чи перемичка, провід до розетки). Фаза й нуль ідуть через клеми розетки. З\'єднання в підрозетниках вимикачів не пораховано.'
             ].filter(Boolean).map(value => ({value, fill: '#444'}))
         ].map(({value, fill}) => ({fill, lines: diagram.wrap(value, INNER, SIZE)}));
         const step = SIZE * LEADING, bottom = SPACE - notes.reduce((sum, {lines}) => sum + lines.length, 0) * step - 4;

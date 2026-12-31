@@ -346,7 +346,7 @@ const boardsUi = (() => {
     const sheets = (board, survey) => folded(board, survey, 'diagram', 'sheets', 'Схема и DIN-рейка');
 
     const parts = (board, survey) => folded(board, survey, 'parts', 'parts', 'Спецификация щита', el('div', {className: 'boards_settings'},
-        el('p', {className: 'boards_hint', textContent: 'Аппараты с артикулами Hager, гребёнки, шины N и PE на 8 и 12 отверстий, заглушки, соединители WAGO для коробок. Артикул есть, только если заданы полюса, ток и характеристика, а для УЗО — ток утечки и тип.'}),
+        el('p', {className: 'boards_hint', textContent: 'Аппараты с артикулами Hager, гребёнки, шины N и PE на 8 и 12 отверстий, заглушки, соединители WAGO для коробок и для земли в подрозетниках, где шлейф идёт дальше. Артикул есть, только если заданы полюса, ток и характеристика, а для УЗО — ток утечки и тип.'}),
         el('div', {className: 'boards_actions'}, button('parts_pdf', 'Скачать спецификацию (PDF)', () => savePdf(board, 'parts')))));
 
     function labels(board, survey) {

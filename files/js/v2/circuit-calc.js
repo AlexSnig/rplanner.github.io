@@ -91,7 +91,7 @@ const circuitCalc = (() => {
             };
             let flat = 0;
             for (const id of points.keys()) {
-                for (const next of drawn.getConnectedVertexes(id)) {
+                for (const next of model.nextTo(drawn, id)) {
                     if (nodeOf(id) === nodeOf(next)) continue;
                     const metres = LIB.distance(points.get(id).point, points.get(next).point) / 100;
                     join(nodeOf(id), nodeOf(next), {metres, cable});

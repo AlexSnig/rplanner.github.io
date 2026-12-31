@@ -113,16 +113,18 @@ test('bars of 8 and 12 holes: a joint takes a hole in both', () => {
   assert.deepEqual([1, 8, 9, 12, 13, 14, 15, 18, 19, 22, 23].map(barsFor), [[8], [8], [12], [12], [8, 8], [8, 8], [12, 8], [12, 8], [12, 12], [12, 12], [12, 8, 8]]);
 });
 
+const to = (...ends) => ({ branches: Object.fromEntries(ends.map(([box, ...list]) => [box, list.map(([to, keys = 0]) => ({ to, keys }))])) });
+// Connectors for one line with these cables.
+const joined = (poles, ...cables) => {
+  boards.load({});
+  board = boards.setBoard({});
+  const own = line(add('breaker', null, { poles, current: 16, curve: 'C' }));
+  cables.forEach((cable, i) => boards.assign('c' + i, own));
+  const { connectors, warnings } = list(wiring(...cables.map(([type, more], i) => ['c' + i, type, [], more])));
+  return [...connectors.map(({ article, count }) => `${count} × ${article}`), ...warnings];
+};
+
 test('in a box the cores are joined the way the circuit goes', () => {
-  const to = (...ends) => ({ branches: Object.fromEntries(ends.map(([box, ...list]) => [box, list.map(([to, keys = 0]) => ({ to, keys }))])) });
-  const joined = (poles, ...cables) => {
-    boards.load({});
-    board = boards.setBoard({});
-    const own = line(add('breaker', null, { poles, current: 16, curve: 'C' }));
-    cables.forEach((cable, i) => boards.assign('c' + i, own));
-    const { connectors, warnings } = list(wiring(...cables.map(([type, more], i) => ['c' + i, type, [], more])));
-    return [...connectors.map(({ article, count }) => `${count} × ${article}`), ...warnings];
-  };
   const feed = ['wire_3_15', to(['A', ['other']])], lamp = ['wire_3_15', to(['A', ['lamp']])];
   // Phase to the key, neutral and earth to the lamp, the key back to the lamp: four joints of two wires.
   assert.deepEqual(joined('1', feed, ['wire_2_15', to(['A', ['switch', 1]])], lamp), ['4 × 221-412']);
@@ -138,6 +140,65 @@ test('in a box the cores are joined the way the circuit goes', () => {
   // One cable goes on as another.
   assert.deepEqual(joined('3', ['wire_5_60', to(['C', ['other']])], ['wire_5_60', to(['C', ['other']])]), ['5 × 221-612']);
   assert.deepEqual(joined('1', ['wire_3_100', to(['C', ['other'], ['other']])]), ['У коробках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+});
+
+// Sockets that a cable goes to, A2 = the second one in frame A: {A1: how many ends of the cable come there}. A2: 'A1' = no cable goes there, a jumper from A1 does.
+const feeds = sockets => ({ sockets: Object.entries(sockets).map(([id, own]) => ({ id, frame: id[0], place: Number(id[1]), ...(own in sockets ? { from: own } : { ends: own }) })) });
+
+test('the earth of a chain is joined in every back box where the chain goes on', () => {
+  const one = (type, sockets) => joined('1', [type, feeds(sockets)]);
+  // Three sockets in a chain: cable, cable and a tail in the first two. The core goes straight to the last socket, and to a single one.
+  assert.deepEqual(one('wire_3_25', { A1: 2, B1: 2, C1: 1 }), ['2 × 221-413']);
+  assert.deepEqual(one('wire_3_25', { A1: 1 }), []);
+  assert.deepEqual(one('wire_3_25', { A1: 3 }), ['1 × 221-415'], 'the cable branches in the back box');
+  // A frame of three at the end of a cable: two jumpers. In the middle of a chain the cable comes in at one side and goes on at the other.
+  assert.deepEqual(one('wire_3_25', { A1: 1, A2: 'A1', A3: 'A1' }), ['2 × 221-413']);
+  assert.deepEqual(one('wire_3_25', { A1: 2, A2: 'A1', A3: 'A1' }), ['3 × 221-413']);
+  assert.deepEqual(one('wire_3_25', { A1: 3, A2: 'A1' }), ['1 × 221-413', '1 × 221-415']);
+  // A cable of two cores has no earth. Three phases still have one earth.
+  assert.deepEqual(one('wire_2_25', { A1: 2, B1: 1 }), []);
+  assert.deepEqual(joined('3', ['wire_5_40', feeds({ A1: 2, B1: 1 })]), ['1 × 221-413']);
+  assert.deepEqual(one('wire_3_100', { A1: 2, B1: 1 }), ['У підрозетниках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+  assert.deepEqual(one('wire_3_100', { A1: 1 }), []);
+});
+
+test('a jumper joins the sockets of a frame only where no cable joins them', () => {
+  const cable = (sockets, ends = [], type = 'wire_3_25') => [type, { ...feeds(sockets), ends: ['A', ...ends] }], feeder = ['wire_3_25', { ends: ['panel', 'box'] }];
+  // The chain goes on as another cable, from the same socket or from its neighbour in the frame, near or far.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, B1: 1 })), ['1 × 221-413']);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1, B1: 1 })), ['2 × 221-413']);
+  assert.deepEqual(joined('1', cable({ A1: 1, A2: 'A1' }, ['panel']), cable({ A4: 1, A3: 'A4', B1: 1 })), ['4 × 221-413']);
+  // Two sockets with a cable each from the board, directly or through a box, need no jumper. Then every back box has the wires of its own cables.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1 }, ['panel'])), []);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1 }, ['box']), feeder), []);
+  assert.deepEqual(joined('1', feeder, cable({ A1: 3, B1: 1, C1: 1 }, ['box']), cable({ A2: 1 }, ['box'])), ['1 × 221-415']);
+  assert.deepEqual(joined('1', cable({ A1: 1, A2: 'A1' }, ['panel']), cable({ A4: 1, A3: 'A4' }, ['panel'])), ['2 × 221-413']);
+  // A jumper that is drawn as a cable is counted as it is drawn: here three cables meet in the first back box.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, A2: 1 })), ['1 × 221-413']);
+  assert.deepEqual(joined('1', cable({ A1: 2, B1: 1 }, ['panel']), cable({ A1: 1, A2: 1 })), ['1 × 221-415']);
+  // One jumper is enough for two frames that a cable joins, and the order of the cables does not choose the frame.
+  const [far, near, between] = [cable({ A2: 2, C1: 1 }, ['box']), cable({ B2: 1 }, ['box']), cable({ A1: 1, B1: 1 })];
+  for (const order of [[far, near, between], [near, far, between], [between, near, far], [near, between, far]]) assert.deepEqual(joined('1', feeder, ...order), ['1 × 221-413', '1 × 221-415']);
+  // The thickest wire of a back box chooses the connector, and a row with jumpers has wires of one thickness.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel'], 'wire_3_60'), cable({ A1: 1, B1: 1 }, [], 'wire_3_40')), ['1 × 221-613']);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel'], 'wire_3_60'), cable({ A2: 1, B1: 1 }, [], 'wire_3_40')), ['2 × 221-613']);
+  assert.deepEqual(joined('1', cable({ A1: 2, B1: 1 }, ['panel'], 'wire_3_60'), cable({ A2: 2, C1: 1 }, ['panel'])), ['1 × 221-413', '1 × 221-613']);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, B1: 1 }, [], 'wire_2_25')), []);
+});
+
+test('the sheet tells the connectors of boxes from those of back boxes', () => {
+  const [a, b] = [line(breaker(null)), line(breaker(null))];
+  for (const [id, cable] of [[a, 'c1'], [a, 'c2'], [b, 'c3'], [b, 'c4']]) boards.assign(cable, id);
+  // Two lines in one frame, a socket each: only the second goes on from there. In the box of the first line three cables meet.
+  const given = wiring(['c1', 'wire_3_25', [], { ...to(['X', ['other'], ['other'], ['other']]), ...feeds({ A1: 1 }) }], ['c2', 'wire_utp', [], feeds({ A1: 1 })],
+    ['c3', 'wire_3_25', [], feeds({ A2: 1 })], ['c4', 'wire_3_25', [], feeds({ A2: 1, B1: 1 })]);
+  assert.deepEqual(list(given).connectors.map(({ article, count, lines, sockets }) => [article, count, [...lines], [...sockets]]), [['221-413', 4, [[1, 3]], [[2, 1]]]]);
+  const print = given => sheets(board, given)[0].svg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(print(given), /З'єднувач WAGO 221 на 3 проводи, до 4 мм² коробки ліній: Л1 \(3\); земля в підрозетниках ліній: Л2 \(1\) 4 221-413/);
+  assert.match(print(given), /WAGO: фаза в коробці.*WAGO в підрозетниках/);
+  const chain = wiring(['c1', 'wire_3_25', [], feeds({ A1: 2 })]);
+  assert.match(print(chain), / земля в підрозетниках ліній: Л1 \(1\) 1 221-413/);
+  assert.doesNotMatch(print(chain), /коробки ліній|фаза в коробці/);
 });
 
 test('a voltage relay and the coil of a contactor take a hole on the N bar', () => {

@@ -81,7 +81,7 @@ const wiringLayers = (() => {
         for (const start of vertexes.keys()) {
             const first = deviceAt(start);
             if (!first) continue;
-            for (let next of line.getConnectedVertexes(start)) {
+            for (let next of boards.nextTo(line, start)) {
                 const bends = [];
                 let from = start;
                 while (!deviceAt(next) && vertexes.get(next).type === 'node') {
