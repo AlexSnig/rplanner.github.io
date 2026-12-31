@@ -252,10 +252,15 @@ test('a cable counts as inside a wall only where the wall stands and is high eno
   const [bare, covered] = [await post(await place('socket', 600, 440)), await post(await place('socket', 490, 560))];
   await cable('wire_3_15', bare, at(580, 450), at(500, 450), at(500, 540), covered);
   near(await added('wire_3_15'), 0.3);
+  const [west, east] = [await post(await place('socket', 440, 690)), await post(await place('socket', 560, 690))]; // on one wall, the partition ends between them
+  await cable('wire_3_25', west, at(460, 698), at(540, 698), east);
+  const level = await added('wire_3_25');
+  near(level, 0.25); // the core takes the straight way here too
   const room = await page.evaluate(id => ITEMS[id.split('|s|')[0]].props.id_room, covered);
   await call('set_finish', { room, type: 'cap_wet', height: 8 });
   near(await added('wire_3_15'), 0.3 + 0.08);
-  for (let i = 0; i < 5; i++) await call('history', { direction: 'undo' });
+  near(await added('wire_3_25'), level + 0.08);
+  for (let i = 0; i < 8; i++) await call('history', { direction: 'undo' });
 
   // A camera hangs on the ceiling, though the catalogue puts it on a wall.
   for (const [x, y, ...bends] of [[600, 210, at(202, 260), at(202, 202), at(600, 202)], [210, 600, at(202, 340), at(202, 560)]]) {
