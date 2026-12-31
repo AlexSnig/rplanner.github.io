@@ -68,7 +68,7 @@ test('a preview tells the metres and the remarks, and leaves everything as it wa
 test('a preview right after the page has opened, before the core has worked out the outline of the flat', async () => {
   await page.evaluate(() => { window.drawings = []; });
   const was = await records();
-  assert.match((await call('draw_wiring', { ...whole(), preview: true })).preview, /^Nothing has been drawn/);
+  assert.match((await call('draw_wiring', { ...whole(), revision: was.revision, preview: true })).preview, /^Nothing has been drawn/);
   assert.deepEqual(await records(), was);
   assert(await page.evaluate(() => window.drawings.length) > 0, 'the preview has worked it out');
 });
