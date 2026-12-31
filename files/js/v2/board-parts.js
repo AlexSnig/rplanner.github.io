@@ -228,8 +228,9 @@ const boardParts = (() => {
                 found.set(socket.id, {...socket, ends: (socket.ends || 0) + (known?.ends || 0), mm2: Math.max(mm2, known?.mm2 || 0)});
             }
         }
-        // A jumper feeds a socket without a cable, and it joins two parts of the line that no cable joins on the drawing.
-        for (const {id, frame, from} of [...found.values()].sort((one, other) => one.place - other.place)) {
+        // A jumper feeds a socket without a cable, and it joins two parts of the line that no cable joins on the drawing. Frame by frame, so that the
+        // order of the cables changes nothing. A jumper that is drawn as a cable is counted as a cable.
+        for (const {id, frame, from} of [...found.values()].sort((one, other) => one.frame.localeCompare(other.frame) || one.place - other.place)) {
             if (from) jumpers.join(id, from);
             else {
                 if (before.has(frame) && drawn.join(id, before.get(frame))) jumpers.join(id, before.get(frame));

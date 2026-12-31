@@ -173,8 +173,12 @@ test('a jumper joins the sockets of a frame only where no cable joins them', () 
   assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1 }, ['box']), feeder), []);
   assert.deepEqual(joined('1', feeder, cable({ A1: 3, B1: 1, C1: 1 }, ['box']), cable({ A2: 1 }, ['box'])), ['1 × 221-415']);
   assert.deepEqual(joined('1', cable({ A1: 1, A2: 'A1' }, ['panel']), cable({ A4: 1, A3: 'A4' }, ['panel'])), ['2 × 221-413']);
-  // A jumper may be drawn as a cable too.
+  // A jumper that is drawn as a cable is counted as it is drawn: here three cables meet in the first back box.
   assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, A2: 1 })), ['1 × 221-413']);
+  assert.deepEqual(joined('1', cable({ A1: 2, B1: 1 }, ['panel']), cable({ A1: 1, A2: 1 })), ['1 × 221-415']);
+  // One jumper is enough for two frames that a cable joins, and the order of the cables does not choose the frame.
+  const [far, near, between] = [cable({ A2: 2, C1: 1 }, ['box']), cable({ B2: 1 }, ['box']), cable({ A1: 1, B1: 1 })];
+  for (const order of [[far, near, between], [near, far, between], [between, near, far], [near, between, far]]) assert.deepEqual(joined('1', feeder, ...order), ['1 × 221-413', '1 × 221-415']);
   // The thickest wire of a back box chooses the connector, and a row with jumpers has wires of one thickness.
   assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel'], 'wire_3_60'), cable({ A1: 1, B1: 1 }, [], 'wire_3_40')), ['1 × 221-613']);
   assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel'], 'wire_3_60'), cable({ A2: 1, B1: 1 }, [], 'wire_3_40')), ['2 × 221-613']);
