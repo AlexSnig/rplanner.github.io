@@ -92,3 +92,13 @@ test('a second inlet of the grid is measured as well', () => {
   const [svg] = draw();
   assert.deepEqual([row(svg, 1).slice(0, 3), row(svg, 1, 1).slice(0, 3)], [['Л1', 'Котёл', 'QF1 C40'], ['Л1', 'те саме, живлення через QF2', 'QF2 C25']]);
 });
+
+test('the earthing system is filled in when it is known', () => {
+  const feeder = line(add('breaker', null, { current: 16, curve: 'C' }), 'Гараж');
+  assert(texts(draw()[0]).includes('Заземлення (TN-S, TN-C-S, TT):'), 'a place to write on');
+  boards.setBoard({ id: board.id, earthing: 'TN-C-S' });
+  board = boards.setBoard({ name: 'ЩГ', fed_by: feeder }); // it has the system of the board above
+  line(add('breaker', null, { current: 10, curve: 'B' }), 'Світло');
+  const all = texts(draw()[0]), at = all.indexOf('Система заземлення:');
+  assert.deepEqual([all[at + 1], all.includes('Заземлення (TN-S, TN-C-S, TT):')], ['TN-C-S', false]);
+});

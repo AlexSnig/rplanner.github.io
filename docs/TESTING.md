@@ -50,7 +50,7 @@ node --test --test-name-pattern="length of a cable" mcp/tests/electrical.test.mj
 | Групи світла, клавіші, кабелі й підсумки | — | [electrical.test.mjs](../mcp/tests/electrical.test.mjs) |
 | Висоти, стяжка, зміна стелі та прорізи | — | [mounting-heights.test.mjs](../mcp/tests/mounting-heights.test.mjs) |
 | Коробки, приєднання кабелів і креслення мишею | — | [junction-boxes.test.mjs](../mcp/tests/junction-boxes.test.mjs) |
-| Щити, апарати, лінії та кабелі | [boards.test.mjs](../tests/boards.test.mjs) | [boards.test.mjs](../mcp/tests/boards.test.mjs) |
+| Щити, апарати, лінії та кабелі | [boards.test.mjs](../tests/boards.test.mjs), місце захисту на вигаданих щитах [boards-random.test.mjs](../tests/boards-random.test.mjs) | [boards.test.mjs](../mcp/tests/boards.test.mjs) |
 | Перевірка щита за нормами | [board-checks.test.mjs](../tests/board-checks.test.mjs) | [board-checks.test.mjs](../mcp/tests/board-checks.test.mjs) |
 | Розрахунок ліній | [circuit-calc.test.mjs](../tests/circuit-calc.test.mjs) | [circuit-calc.test.mjs](../mcp/tests/circuit-calc.test.mjs) |
 | База норм, перевірка файлу `.plan`, Jev | [norms.test.mjs](../tests/norms.test.mjs) | [norms.test.mjs](../mcp/tests/norms.test.mjs) |

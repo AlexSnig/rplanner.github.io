@@ -31,11 +31,11 @@ const boardProtocol = (() => {
         return board.devices.filter(device => !named.has(device) && chains.some(chain => chain.includes(device)));
     }
 
-    // Places to write on: [title, width] in a row, each with a rule after the title.
+    // Places to write on: [title, width, value] in a row, each with a rule after the title. A value that is known stands on the rule.
     function blanks(y, ...fields) {
         let x = 0;
-        return fields.map(([title, width]) => {
-            const from = x + measure(title, SIZE) + 1.5, drawn = text(x, y, title, {size: SIZE}) + line(from, y + 0.8, x + width - 4, y + 0.8, {width: 0.2});
+        return fields.map(([title, width, value]) => {
+            const from = x + measure(title, SIZE) + 1.5, drawn = text(x, y, title, {size: SIZE}) + (value ? text(from + 1, y, value, {size: SIZE}) : '') + line(from, y + 0.8, x + width - 4, y + 0.8, {width: 0.2});
             x += width;
             return drawn;
         }).join('');
@@ -66,7 +66,8 @@ const boardProtocol = (() => {
             'Межі для петлі, струму й часу ПЗВ візьміть із проєкту та паспорта апарата: програма їх не розраховує.'
         ].flatMap(note => wrap(note, INNER, SIZE));
         const bottom = SPACE - SIGNATURE - notes.length * SIZE * LEADING - 2;
-        const head = blanks(4, ["Об'єкт:", 150], ['Дата:', 47], ['Заземлення (TN-S, TN-C-S, TT):', 80]) +
+        const earthing = model.earthingOf(board);
+        const head = blanks(4, ["Об'єкт:", 150], ['Дата:', 47], earthing ? ['Система заземлення:', 80, earthing] : ['Заземлення (TN-S, TN-C-S, TT):', 80]) +
             blanks(12, ['Прилад, №, повірка:', 150], ['Напруга L–N, В:', 47], ['R заземлювача, Ом:', 80]) +
             blanks(20, ['Умови, зауваження:', 277]);
         return finish(table(columns, rows, {top: TABLE, bottom, size: SIZE, least: 8}).map(({content, width, end}) => ({

@@ -208,7 +208,7 @@ test('the breaker of the second inlet carries the lines too', () => {
   const device = add('breaker', change, { poles: '1', current: 16, curve: 'B' }), id = line(device, 'wire_3_25', 5, { load: 2760 }); // 12 A
   const found = () => [...only('load_breaker'), ...only('load_upstream')];
   assert.deepEqual(found().map(({ level, device }) => [level, device]), [['advice', two]], 'often it is weaker on purpose');
-  assert.match(found()[0].text, /При питании от второго ввода .* рассчитан на 10\u00a0А, а нужно Л1 — 12\u00a0А/);
+  assert.match(found()[0].text, /При питании по другому пути .* рассчитан на 10\u00a0А, а нужно Л1 — 12\u00a0А/);
   boards.setLine(board, { id, load: 1840 }); // 8 A
   assert.deepEqual(found(), []);
   line(add('breaker', change, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', 5, { load: 1840 });
@@ -278,6 +278,53 @@ test('a reserve of one phase carries what three phases carried', () => {
   assert.deepEqual([only('load_upstream'), only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)])], [[], [['advice', two, true]]]);
   boards.setDevice(board, { id: change, from: two, reserve: one }); // and the other way round
   assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)]), [['must', two, true]]);
+  // The user says that the inlet has one phase. Three phases of the second inlet still share it, 7.9 A each. Three poles at the first one do not.
+  boards.setBoard({ id: board, phases: '1' });
+  boards.setDevice(board, { id: two, current: 25 });
+  boards.setDevice(board, { id: one, current: 16 });
+  assert.deepEqual(only('inlet_current'), []);
+  boards.setDevice(board, { id: one, current: 6 });
+  assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /это 7,9\u00a0А на фазу, а/.test(text)]), [['advice', one, true]]);
+  boards.setDevice(board, { id: change, from: one, reserve: null });
+  assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)]), [['must', one, true]]);
+  // Behind three poles of the second inlet a change-over switch of two poles leaves one phase for everything.
+  boards.setDevice(board, { id: one, poles: '2', current: 40 });
+  boards.setDevice(board, { id: two, poles: '3', current: 16 });
+  boards.setDevice(board, { id: change, poles: '2', reserve: two });
+  assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)]), [['advice', two, true]]);
+  // The same with three phases at the inlet, for the breaker before the board too.
+  boards.setBoard({ id: board, phases: '3', inlet: 16 });
+  boards.remove(two);
+  boards.setDevice(board, { id: one, poles: '4', current: 16 });
+  assert.deepEqual(only('inlet_current').map(({ level, device, text }) => [level, device, /это 23,6\u00a0А, а/.test(text)]), [['must', one, true], ['must', undefined, true]]);
+  boards.setDevice(board, { id: change, poles: '4' });
+  assert.deepEqual(only('inlet_current'), []);
+});
+
+test('the breaker before an inverter is chosen for the inverter, whichever input of the change-over switch it has', () => {
+  boards.setBoard({ id: board, phases: '1', dwelling: 'gas' }); // 5 kW, 23.6 A
+  const meter = add('meter', null, { poles: '2' }), charge = add('breaker', meter, { poles: '2', current: 16, curve: 'C' }), inverter = add('inverter', charge, { poles: '2' });
+  const change = add('changeover', meter, { poles: '2', reserve: inverter }), output = add('breaker', change, { poles: '2', current: 25, curve: 'C' });
+  for (const load of [920, 4600]) line(add('breaker', output, { poles: '1', current: 25, curve: 'B' }), 'wire_3_40', 5, { load }); // 4 A and 20 A
+  const found = () => remarks().filter(({ rule }) => /^(inlet_current|load_)/.test(rule)).map(({ level, rule, device }) => `${level}:${rule}:${device === charge}`).sort();
+  assert.deepEqual(found(), ['advice:inlet_current:true', 'advice:load_upstream:true']);
+  boards.setDevice(board, { id: change, from: inverter, reserve: meter });
+  assert.deepEqual(found(), ['advice:inlet_current:true', 'advice:load_upstream:true']);
+  // Without a way past the inverter everything goes through that breaker.
+  boards.setDevice(board, { id: change, from: inverter, reserve: null });
+  assert.deepEqual(found(), ['must:inlet_current:true', 'must:load_breaker:true']);
+});
+
+test('an inverter of one phase makes no single-phase board of one with a way of three phases past it', () => {
+  boards.setBoard({ id: board, phases: '3', inlet: 16 });
+  const meter = add('meter', null, { poles: '4' }), inverter = add('inverter', meter, { poles: '2' }), change = add('changeover', inverter, { poles: '4', reserve: meter });
+  for (const phase of ['L1', 'L2']) line(add('breaker', change, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', 5, { load: 2300 }); // 10 A each
+  assert.deepEqual(only('load_upstream'), []);
+  const before = remarks();
+  boards.setDevice(board, { id: change, from: meter, reserve: inverter });
+  assert.deepEqual(remarks(), before, 'the inputs may be swapped');
+  boards.setDevice(board, { id: meter, poles: '2' }); // now everything goes through one pole
+  assert.equal(only('load_upstream').length, 1);
 });
 
 test('one remark for a breaker names a line that is too much and a phase that is too much', () => {
@@ -289,7 +336,7 @@ test('one remark for a breaker names a line that is too much and a phase that is
   const change = add('changeover', add('breaker', null, { poles: '3', current: 63, curve: 'C' }), { poles: '4', current: 63, reserve: main });
   for (const { id } of boards.get(board).lines) boards.remove(id);
   for (const [phase, load] of [['L1', 4140], ['L2', 2070], ['L2', 2070]]) line(add('breaker', change, { poles: '1', current: 20, curve: 'B', phase }), 'wire_3_40', 5, { load });
-  assert.deepEqual([only('load_breaker'), only('load_upstream').map(({ device, text }) => [device, /второго ввода .* — 18\u00a0А\. Линиям .* вместе нужно 18\u00a0А на фазе L2/.test(text)])], [[], [[main, true]]]);
+  assert.deepEqual([only('load_breaker'), only('load_upstream').map(({ device, text }) => [device, /по другому пути .* — 18\u00a0А\. Линиям .* вместе нужно 18\u00a0А на фазе L2/.test(text)])], [[], [[main, true]]]);
   line(add('breaker', change, { poles: '1', current: 20, curve: 'B', phase: 'L2' }), 'wire_3_40', 5, { load: 4140 });
   assert.match(only('load_upstream')[0].text, /вместе нужно 36\u00a0А на фазе L2/, 'the sum of a phase holds that line too');
 });
@@ -848,4 +895,131 @@ test('the choice in words', () => {
   consumers.set(cables[1].id, [{ kind: 'lamp', wet: true }]);
   assert.equal(words(light), '2P C10 + УЗО 30 мА + УЗДП');
   assert.equal(words(line(null, 'wire_5_15', 5)), 'нет: укажите полюса автомата, без них неизвестно, сколько фаз в пяти жилах');
+});
+
+test('phases and the main breaker as the user has told them, before any device is there', () => {
+  boards.setBoard({ id: board, dwelling: 'stove_large' }); // 12 kW
+  const need = fields => { boards.setBoard({ id: board, ...fields }); const { phases, current } = calc.supply(boards.get(board)); return [phases, current && Math.round(current * 10) / 10]; };
+  assert.deepEqual(need({}), [null, null]);
+  assert.deepEqual(need({ phases: '1' }), [1, 56.1]); // 12000 / (230 * 0.93)
+  assert.deepEqual(rules(), ['must:three_phase']);
+  assert.deepEqual(need({ phases: '3' }), [3, 18.7]);
+  assert.deepEqual(rules(), []);
+  const inlet = value => { boards.setBoard({ id: board, inlet: value }); return only('inlet_current').map(({ level, device, text }) => [level, device, /18,7\u00a0А на фазу/.test(text) && /16\u00a0А/.test(text)]); };
+  assert.deepEqual([inlet(20), inlet(16)], [[], [['must', undefined, true]]]);
+  // One in the board does not take the other one away: both have to carry it.
+  const main = add('breaker', null, { poles: '3', current: 25, curve: 'C' });
+  for (const phase of ['L1', 'L2']) line(add('breaker', main, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', 5);
+  assert.deepEqual([inlet(16), inlet(20)], [[['must', undefined, true]], []]);
+  boards.setDevice(board, { id: main, current: 16 });
+  assert.deepEqual(only('inlet_current').map(({ device }) => device), [main]);
+  // The one that the user puts into an empty board as the main breaker is compared at once. Another one may be the first of the groups.
+  for (const { id } of [...boards.get(board).lines, ...boards.get(board).devices]) boards.remove(id);
+  const [own] = boards.protect(board, 'breaker', 16);
+  assert.deepEqual(only('inlet_current').map(({ level, device }) => [level, device]), [['must', own.id]]);
+  boards.remove(own.id);
+  add('breaker', null, { poles: '1', current: 16 });
+  assert.deepEqual(only('inlet_current'), []);
+});
+
+test('a main breaker before the board has to carry every line too', () => {
+  boards.setBoard({ id: board, phases: '1', inlet: 16 });
+  const id = line(add('breaker', null, { poles: '1', current: 25, curve: 'C' }), 'wire_3_40', 5, { load: 4600, laying: 'C' }), about = () => only('load_breaker').map(({ level, device, text }) => [level, device, /16 А, а нужно Л1 — 20 А/.test(text)]);
+  assert.deepEqual(about(), [['must', undefined, true]]); // 4600 / 230
+  boards.setBoard({ id: board, inlet: 20 });
+  assert.deepEqual(about(), []);
+  // The same breaker in the board.
+  const [main] = boards.protect(board, 'breaker', 16);
+  assert.deepEqual(about(), [['must', main.id, true]]);
+  // With another one before the board both have to carry it, also when the one in the board has come there by hand.
+  boards.setDevice(board, { id: main.id, current: 32 });
+  boards.setBoard({ id: board, inlet: 16 });
+  assert.deepEqual(about(), [['must', undefined, true]]);
+  boards.setDevice(board, { id: main.id, current: 16 });
+  assert.deepEqual(about(), [['must', main.id, true], ['must', undefined, true]]);
+  // A board behind this one, and a line that only the generator feeds.
+  boards.remove(main.id);
+  boards.setBoard({ id: board, inlet: 16 });
+  boards.setLine(board, { id, load: 2300 });
+  const next = boards.setBoard({ name: 'ЩГ', fed_by: line(null, 'wire_3_60', 5) }).id;
+  line(add('breaker', null, { poles: '1', current: 32, curve: 'C' }, next), 'wire_3_60', 5, { load: 4600, laying: 'C', to: next });
+  assert.deepEqual(only('load_breaker').map(({ board, text }) => [board, /Л1 \(ЩГ\) — 20 А/.test(text)]), [[board, true]]);
+  for (const line of [...boards.get(next).lines]) boards.remove(line.id);
+  line(add('breaker', add('generator', null), { poles: '1', current: 25, curve: 'C' }), 'wire_3_40', 5, { load: 4600, laying: 'C' });
+  assert.deepEqual(only('load_breaker'), []);
+});
+
+test('all lines together may be too much for the main breaker before the board', () => {
+  boards.setBoard({ id: board, phases: '1', inlet: 16 });
+  const main = add('breaker', null, { poles: '2', current: 32, curve: 'C' });
+  for (let i = 0; i < 2; i++) line(add('breaker', main, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', 5, { load: 2300, laying: 'C' });
+  const about = () => only('load_upstream').map(({ level, device, text }) => [level, device, text.match(/вместе нужно .*?\./)[0].replaceAll('\u00a0', ' ')]);
+  const before = 'вместе нужно 20 А, а вводной автомат до щита рассчитан на 16 А.';
+  assert.deepEqual(about(), [['advice', undefined, before]]);
+  boards.setBoard({ id: board, phases: null });
+  assert.deepEqual(about(), [['advice', undefined, before]], 'two poles that all goes through tell it as well');
+  boards.setDevice(board, { id: main, poles: null });
+  assert.deepEqual(about(), [], 'nobody knows how many phases there are');
+  boards.setBoard({ id: board, phases: '1' });
+  // The smaller one of the two is enough to tell, whichever it is.
+  boards.setDevice(board, { id: main, poles: '2', current: 16 });
+  assert.deepEqual(about().map(([, device]) => device), [main]);
+  boards.setBoard({ id: board, inlet: 32 });
+  assert.deepEqual(about().map(([, device]) => device), [main]);
+  // Its poles are not given, but the user has said that there is one phase.
+  boards.setDevice(board, { id: main, poles: null });
+  assert.deepEqual(about().map(([, device]) => device), [main]);
+  boards.setDevice(board, { id: main, current: 32 });
+  boards.setBoard({ id: board, inlet: 16 });
+  assert.deepEqual(about(), [['advice', undefined, before]]);
+  boards.setBoard({ id: board, phases: null });
+  assert.deepEqual(about(), []);
+  boards.setBoard({ id: board, phases: '1' });
+  // That says nothing about a generator.
+  const own = add('breaker', add('generator', null), { current: 16, curve: 'C' }), fed = boards.get(board).lines.map(({ device }) => device);
+  for (const id of fed) boards.setDevice(board, { id, from: own });
+  assert.deepEqual(about(), []);
+  boards.setDevice(board, { id: own, poles: '2' });
+  assert.deepEqual(about().map(([, device]) => device), [own]);
+  for (const id of fed) boards.setDevice(board, { id, from: main });
+  boards.remove(own);
+  boards.setDevice(board, { id: main, poles: '2' });
+  // Three poles are three phases, also behind a second inlet: 10 A on each of two of them.
+  const three = add('breaker', null, { poles: '4', current: 16, curve: 'C' });
+  for (const [i, id] of fed.entries()) boards.setDevice(board, { id, from: three, phase: ['L1', 'L2'][i] });
+  boards.setBoard({ id: board, inlet: null });
+  assert.deepEqual(about(), []);
+  for (const id of fed) boards.setDevice(board, { id, from: main, phase: null });
+  boards.remove(three);
+  // What a second inlet feeds does not go through the breaker before the first one.
+  boards.setDevice(board, { id: main, current: 32 });
+  boards.setBoard({ id: board, inlet: 16 });
+  const [one, other] = boards.get(board).lines.map(({ device }) => device), grid = add('breaker', null, { poles: '2', current: 40 }), change = add('changeover', main, { reserve: grid, poles: '2', transfer: 'manual' });
+  boards.setDevice(board, { id: one, from: change });
+  assert.deepEqual(about().map(([, device]) => device), [undefined], 'both still hang on the first one');
+  boards.setDevice(board, { id: other, from: grid });
+  assert.deepEqual(about(), []);
+  boards.setDevice(board, { id: other, from: main });
+  for (const id of [change, grid]) boards.remove(id);
+  // The design power of a dwelling has a rule of its own.
+  boards.setDevice(board, { id: main, current: 32 });
+  boards.setBoard({ id: board, inlet: 16, dwelling: 'gas' });
+  assert.deepEqual([about(), only('inlet_current').map(({ device }) => device)], [[], [undefined]]);
+  // Three phases, each for itself.
+  boards.setBoard({ id: board, dwelling: null, phases: '3' });
+  boards.setDevice(board, { id: main, poles: '4' });
+  const [first, second] = boards.get(board).lines.map(({ device }) => device), phases = (one, other) => { boards.setDevice(board, { id: first, phase: one }); boards.setDevice(board, { id: second, phase: other }); return about(); };
+  assert.deepEqual([phases('L1', 'L2'), phases('L2', 'L2'), phases(null, null)], [[], [['advice', undefined, 'вместе нужно 20 А на фазе L2, а вводной автомат до щита рассчитан на 16 А.']], []]);
+});
+
+test('the phases of the inlet settle what the poles leave open', () => {
+  loops(0.4);
+  const id = line(add('breaker', null, { current: 16, curve: 'C' }), 'wire_5_25', 20, { load: 3450 });
+  const found = value => { boards.setBoard({ id: board, phases: value }); const { three, phasesAreSure, current } = result(id); return [three, phasesAreSure, current]; };
+  assert.deepEqual([found(null), found('3')], [[true, false, 5], [true, false, 5]], 'five cores behind three phases may still be one phase');
+  assert.deepEqual(found('1'), [false, true, 15]);
+  // The fault between three phases is twice as strong: 1.1 * 230 / 0.4 = 632.5 A.
+  const greatest = value => { boards.setBoard({ id: board, phases: value }); return calc.greatestFault(boards.get(board), calc.inletOf(boards.get(board), reach)); };
+  near(greatest('1'), 632.5);
+  near(greatest('3'), 1265);
 });

@@ -263,3 +263,27 @@ test('two generators never hang on the inlet', () => {
   const found = texts(draw()[0].svg);
   assert.deepEqual([found.filter(text => text === 'II від G2').length, found.filter(text => text === 'II від G1').length], [1, 0]);
 });
+
+test('the inlet tells what the user has said about it', () => {
+  add('breaker', add('rcd'));
+  const told = () => { const all = texts(draw()[0].svg); return all.slice(all.indexOf('Ввід') + 1, all.indexOf('QD1')); };
+  assert.deepEqual(told(), []);
+  boards.setBoard({ id: board.id, earthing: 'TN-C-S', phases: '1', inlet: 40, allowed: 5.5 });
+  assert.deepEqual(told(), ['TN-C-S', '1 фаза', 'автомат 40 А', 'до щита', 'дозволено', '5,5 кВт']);
+  boards.setBoard({ id: board.id, earthing: null, phases: '3', allowed: null });
+  assert.deepEqual(told(), ['3 фази', 'автомат 40 А', 'до щита']);
+  // The lines stay above the table even over a single device.
+  boards.load({});
+  board = boards.setBoard({ name: 'ЩО-1', earthing: 'TN-C-S', phases: '1', inlet: 40, allowed: 5 });
+  add('switch');
+  const { svg } = draw()[0], y = value => Number(svg.match(new RegExp(`y="([\\d.]+)"[^>]*>${value}<`))[1]);
+  assert(y('5 кВт') < y('№ лінії') - 3, `${y('5 кВт')} and ${y('№ лінії')}`);
+  // One in the board does not take the other one away. A board behind another one has only an earthing system of its own.
+  boards.setDevice(board.id, { kind: 'breaker', from: board.devices[0].id, current: 25 });
+  assert(texts(draw()[0].svg).includes('до щита'));
+  const feeder = boards.setLine(board.id, { device: board.devices[1].id }).id;
+  board = boards.setBoard({ name: 'ЩГ', fed_by: feeder, earthing: 'TT', phases: '1', inlet: 16 });
+  add('rcd');
+  const all = texts(draw()[0].svg);
+  assert(all.includes('TT') && !all.includes('1 фаза') && !all.includes('автомат 16 А'));
+});
