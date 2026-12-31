@@ -259,6 +259,9 @@ test('an old outline of the walls is no change of the plan', async () => {
   const was = await revision(), size = await page.evaluate(() => { const { length } = window.borders_init; window.borders_init = []; return length; });
   assert(size > 0);
   assert.equal(await revision(), was);
+  // Nor is the outline of the flat, which can be empty after the page has opened.
+  assert(await page.evaluate(() => { const { length } = window.drawings; window.drawings = []; return length; }) > 0);
+  assert.equal(await revision(), was);
 });
 
 test('clients are told which tools can lose work', async () => {

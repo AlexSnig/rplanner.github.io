@@ -3,7 +3,8 @@ const agentBridge = (() => {
     const STORAGE_KEY = 'agent_access';
     // Counters and logs that move while the drawing itself stays the same.
     // The core draws the outlines of the walls, "borders", anew. After an undo the old ones stay for a while.
-    const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'borders', 'borders_init', 'smeta_water_pipes'];
+    // "drawings" is the outline of the whole flat. After a page has opened, it can be empty until something is drawn.
+    const VOLATILE = ['log_plan', 'errors', 'signals', 'session', 'version', 'is_forced', 'params', 'drawing', 'drawings', 'borders', 'borders_init', 'smeta_water_pipes'];
     // Caches inside records that the core fills in when a sheet is drawn, sometimes a moment later:
     // layouts, positions kept for dragging, the rooms on both sides of an opening and whether elevations show it, the walls along an edge and next to a wall,
     // whether a wall lies inside a room of the open sheet, which way a room turns at its corners (next to a slanting wall another way every time),
