@@ -59,6 +59,112 @@ test('a plan without boards keeps no trace of them', async () => {
   assert.equal(await page.isVisible('#wiring_free'), false, 'who does not use boards is not told about lines');
 });
 
+test('a board that stands on the plan is in the window before anybody fills it', async () => {
+  await openWindow();
+  const tabs = page.locator('#boards_tabs button'), text = () => page.innerText('#boards_content');
+  assert.deepEqual(await tabs.evaluateAll(all => all.map(({ dataset }) => dataset.key)), ['symbol:' + symbol, 'symbol:' + garageSymbol, 'add']);
+  assert.match(await text(), /стоит на плане, но ещё не наполнен/);
+  await field('symbol:' + garageSymbol).click();
+  await page.waitForFunction(id => document.querySelector(`[data-key="symbol:${id}"]`).ariaPressed === 'true', garageSymbol);
+  await field('create').click();
+  await page.waitForFunction(() => document.querySelector('#boards_tabs [data-key^="tab:"]'));
+  assert.deepEqual((await report()).map(({ item }) => item), [garageSymbol], 'the tab that was open, not the first one');
+  assert.deepEqual((await call('get_boards')).symbols_without_board, [symbol]);
+  assert.equal(await field('symbol:' + symbol).count(), 1, 'the other one still waits');
+  // An agent fills the board whose tab is open.
+  await field('symbol:' + symbol).click();
+  await field('create').waitFor();
+  await page.evaluate(() => document.activeElement.blur());
+  await call('get_overview');
+  const { board } = await call('set_board', { item: symbol });
+  await page.waitForFunction(id => document.querySelector(`[data-key="tab:${id}"]`)?.ariaPressed === 'true', board);
+  await closeWindow();
+  await call('delete_from_boards', { ids: (await report()).map(({ id }) => id) });
+});
+
+test('the open tab and the plan behind the window stay as they were after a board is filled', async () => {
+  const pressed = key => page.waitForFunction(key => document.querySelector('#boards_tabs [aria-pressed="true"]').dataset.key.startsWith(key), key);
+  const step = async keys => {
+    await page.keyboard.press(keys);
+    await page.waitForFunction(() => !undo_redo_process && !document.querySelector('#planner_container.plan_change'));
+  };
+  await call('show_sheet', { sheet: 'sockets' });
+  const corner = await page.evaluate(id => ITEMS[id].props.pc, symbol);
+  await menuAt(corner.x, corner.y + 11); // the core takes this symbol for the selected one
+  await page.click('#cm-furniture--board');
+  await pressed('symbol:' + symbol);
+  await field('symbol:' + garageSymbol).click();
+  await pressed('symbol:' + garageSymbol);
+  await field('create').click();
+  await pressed('tab:');
+  // The pressed button is gone, so nothing in the window has the focus.
+  await page.keyboard.press('Delete');
+  assert.deepEqual(await page.evaluate(ids => ids.map(id => id in ITEMS), [symbol, garageSymbol]), [true, true], 'Delete does not reach the plan');
+  assert.equal(await page.evaluate(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }))), false, 'Ctrl+S saves the plan and not the page');
+  const [{ id: board, item }] = await report();
+  assert.equal(item, garageSymbol);
+  await step('Control+z');
+  await pressed('symbol:' + garageSymbol);
+  await step('Control+Shift+z');
+  await pressed('tab:' + board);
+  // Two boards without a symbol come back to their tabs too, one by one.
+  await step('Control+z');
+  await pressed('symbol:' + garageSymbol);
+  const added = [];
+  for (let count = 1; count < 3; count++) {
+    await field('add').click();
+    await page.waitForFunction(count => document.querySelectorAll('#boards_tabs [data-key^="tab:"]').length === count, count);
+    added.push(await page.evaluate(() => document.querySelector('#boards_tabs [aria-pressed="true"]').dataset.key));
+  }
+  assert.deepEqual((await report()).map(({ id, item }) => ['tab:' + id, item]), added.map(key => [key, null]), 'nobody knows which of the two symbols is meant');
+  await step('Control+z');
+  await pressed(added[0]);
+  await step('Control+z');
+  await pressed('symbol:');
+  for (const key of added) {
+    await step('Control+Shift+z');
+    await pressed(key);
+  }
+  await closeWindow();
+  await call('get_overview');
+  await call('delete_from_boards', { ids: (await report()).map(({ id }) => id) });
+});
+
+test('only a board that stays on the plan can be filled', async () => {
+  const waiting = async () => (await call('get_boards')).symbols_without_board;
+  const { ids: [old] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(885, 450) }] });
+  const inMenu = async () => {
+    await call('show_sheet', { sheet: 'init' });
+    const { x, y } = await page.evaluate(id => ITEMS[id].props.pc, old);
+    await menuAt(x, y);
+    await page.waitForSelector('#cm-furniture', { state: 'visible' });
+    return page.isVisible('#cm-furniture--board');
+  };
+  assert((await waiting()).includes(old), 'an old board may stay');
+  assert.equal(await inMenu(), true);
+  await page.evaluate(() => RESET());
+  await call('demolish', { items: [old] });
+  assert(!(await waiting()).includes(old), 'nobody fills a board that is taken down');
+  assert.equal(await inMenu(), false);
+  await page.evaluate(() => RESET());
+  const twin = await place('electric_shield', 885, 300);
+  await openWindow();
+  const titles = await page.locator('#boards_tabs .boards_waiting').evaluateAll(all => all.map(({ dataset, textContent }) => [dataset.key, textContent]));
+  assert.deepEqual(titles.map(([key]) => key), [symbol, garageSymbol, twin].map(id => 'symbol:' + id));
+  assert.deepEqual(titles.slice(1).map(([, title]) => title.slice(-4)), [' (1)', ' (2)'], 'two boards of one kind are told apart');
+  await field('symbol:' + twin).click();
+  await page.waitForFunction(id => document.querySelector(`[data-key="symbol:${id}"]`).ariaPressed === 'true', twin);
+  await page.evaluate(() => document.activeElement.blur());
+  await call('get_overview');
+  await call('delete_objects', { collection: 'items', ids: [twin] });
+  await field('create').click(); // the tab is still open
+  await page.waitForFunction(() => document.querySelector('.boards_message').textContent.includes('щита на плане уже нет'));
+  assert.equal(await field('symbol:' + twin).count(), 0);
+  assert.deepEqual(await report(), [], 'no board for a symbol that is gone');
+  await closeWindow();
+  await call('delete_objects', { collection: 'items', ids: [old] });
+});
+
 test('an agent fills a board in one step', async () => {
   main = (await call('set_board', { item: symbol, places: 12 })).board;
   const { devices } = await call('set_board_devices', { board: main, devices: [

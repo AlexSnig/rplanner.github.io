@@ -2646,7 +2646,7 @@ const agentCommands = (() => {
                 revision: bridge.revisionOf(bridge.copy()), boards: list.map(board => boardReport(board, survey)),
                 cables_without_line: survey.free.map(({id, type, length}) => ({id, type, length_with_lifting_m: round(length)})),
                 cables_between_lines: [...survey.conflicts].map(([id, lines]) => ({id, lines})),
-                symbols_without_board: Object.values(ITEMS).filter(({props}) => boardModel.SYMBOLS.includes(props.name) && !list.some(({item}) => item === props.id)).map(({props}) => props.id)
+                symbols_without_board: boardModel.unfilled()
             };
         }
     });
