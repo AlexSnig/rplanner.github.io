@@ -134,6 +134,47 @@ test('a cable inside a wall goes from device to device, however many there are, 
   await route(FLOOR);
 });
 
+test('a cable inside the walls goes round their corners too, but not through a door or across the room', async () => {
+  const corner = at(898, 698), way = [at(898, 600), corner, at(600, 698)];
+  for (const value of [CEILING, FLOOR]) {
+    await route(value);
+    await cable('wire_3_25', socketB, ...way, socketC);
+    near(await added('wire_3_25'), 0.3);
+    await call('history', { direction: 'undo' });
+    // Round two corners, from the board at 120 cm to a socket at 30 cm.
+    await cable('wire_3_25', board, at(202, 260), at(202, 202), at(898, 202), at(898, 260), socketA);
+    near(await added('wire_3_25'), 0.3 + 0.9);
+    await call('history', { direction: 'undo' });
+  }
+  await route(CEILING);
+  await cable('wire_3_25', board, at(500, 300), socketA, at(898, 400), socketB, ...way, socketC); // only the first stretch lies on the ceiling
+  near(await added('wire_3_25'), 0.6 + 1.5 + 2.4);
+  await call('history', { direction: 'undo' });
+  for (const bends of [[at(898, 600), at(800, 698)], [corner, at(600, 698), at(600, 600)], [at(800, 600)]]) { // cuts the corner, comes out of the wall, never was in one
+    await cable('wire_3_25', socketB, ...bends, socketC);
+    near(await added('wire_3_25'), 0.3 + 2 * 2.4);
+    await call('history', { direction: 'undo' });
+  }
+
+  await cable('wire_3_25', socketB, ...way, socketC);
+  for (const [opening, isShut] of [[{ type: 'doorway', width: 80 }, true], [{ type: 'window', width: 80, height: 100, floor_height: 100 }, false], [{ type: 'window', width: 80, height: 200, floor_height: 10 }, true]]) {
+    await call('add_opening', { wall: south, distance: 900 - 760, ...opening });
+    near(await added('wire_3_25'), 0.3 + (isShut ? 2 * 2.4 : 0));
+    await call('history', { direction: 'undo' });
+  }
+  await call('add_opening', { wall: south, distance: 900 - 300, type: 'doorway', width: 80 }); // behind the last socket
+  near(await added('wire_3_25'), 0.3);
+  await call('history', { direction: 'undo' });
+
+  // From a wall into a partition that ends on it, away from any end of the wall.
+  await call('add_walls', { walls: [{ p1: at(400, 700), p2: at(400, 450) }] });
+  const [beside, inside] = [await post(await place('socket', 460, 690)), await post(await place('socket', 408, 560))];
+  await cable('wire_3_15', beside, at(430, 698), at(400, 698), at(400, 600), inside);
+  near(await added('wire_3_15'), 0.3);
+  for (let i = 0; i < 4; i++) await call('history', { direction: 'undo' });
+  await route(FLOOR);
+});
+
 test('the reserve is added apart from the calculated length and stays with the project', async () => {
   await cable('wire_3_25', board, socketA);
   await call('show_sheet', { sheet: 'cables' });

@@ -50,12 +50,7 @@ const wiringLayers = (() => {
                 const length = LIB.distance(p1, p2), along = {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length};
                 if (!length || ends.some(({x, y}) => Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) > depth / 2 + 1)) return false;
                 const places = ends.map(({x, y}) => (x - p1.x) * along.x + (y - p1.y) * along.y);
-                return Object.values(holes || {}).some(({type, p1d, width, height, door_height, floor_height, demount}) => {
-                    const sill = Number(floor_height) || 0;
-                    height ??= door_height; // a balcony block has a door and a window instead
-                    return type !== 'ventHole' && !demount && Math.min(...places) < p1d + width / 2 && Math.max(...places) > p1d - width / 2 &&
-                        Math.min(...heights) < sill + Number(height) && Math.max(...heights) > sill;
-                });
+                return openingsAt(holes, heights).some(([from, to]) => Math.min(...places) < to && Math.max(...places) > from);
             });
         },
         get reserve() {
@@ -77,6 +72,12 @@ const wiringLayers = (() => {
         }
     };
     const {heightOf} = mountingHeights;
+    // Doors and windows that a cable at these heights would meet, as stretches of the axis of their wall.
+    const openingsAt = (holes, heights) => Object.values(holes || {}).filter(({type, height, door_height, floor_height, demount}) => {
+        const sill = Number(floor_height) || 0;
+        height ??= door_height; // a balcony block has a door and a window instead
+        return type !== 'ventHole' && !demount && Math.min(...heights) < sill + Number(height) && Math.max(...heights) > sill;
+    }).map(({p1d, width}) => [p1d - width / 2, p1d + width / 2]);
     const facesOf = ({l1, l2, r1, r2}) => [LIB.l(l1, l2), LIB.l(r1, r2)];
     const isInWall = point => Object.values(WALLS).some(wall => LIB.isPointOverPolygon(point, [wall.l1, wall.l2, wall.r2, wall.r1]) || facesOf(wall).some(face => LIB.isPointOnLine(point, face)));
 
@@ -102,15 +103,45 @@ const wiringLayers = (() => {
                     [from, next] = [next, further[0]];
                 }
                 const last = deviceAt(next);
-                if (!last || !bends.length || !isOneWall(first, last) || !bends.every(isInWall) || layers.isBlocked(first, last)) others++;
+                const isInside = last && bends.length && bends.every(isInWall) && (isOneWall(first, last) ? !layers.isBlocked(first, last) : turnsInWalls(first, last, bends));
+                if (!isInside) others++;
                 else if (start < next) pairs.push([first, last]);
             }
         }
         return {pairs, isWhole: pairs.length > 0 && !others};
     }
 
+    const areOnWalls = (...items) => items.every(({props}) => global_tools[props.name]?.anchor === 'wall');
+
+    // Does the cable go from a device on one wall to a device on another one round the corners between them? Then all of its way lies in
+    // walls, and no door and no window is there. A cable that cuts a corner through the room does not.
+    function turnsInWalls(first, last, bends) {
+        const ends = [first, last].map(({props}) => props.projection), heights = [first, last].map(heightOf);
+        if (!areOnWalls(first, last) || !ends.every(Boolean)) return false;
+        const SLACK = 1, STEP = 2; // cm
+        const walls = Object.values(WALLS).map(({p1, p2, depth, holes}) => {
+            const length = LIB.distance(p1, p2) || 1;
+            return {p1, length, side: depth / 2 + SLACK, along: {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length}, openings: openingsAt(holes, heights)};
+        });
+        const isFree = ({x, y}) => {
+            let isInside = false;
+            for (const {p1, length, side, along, openings} of walls) {
+                const place = (x - p1.x) * along.x + (y - p1.y) * along.y;
+                if (place < -SLACK || place > length + SLACK || Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) > side) continue;
+                if (openings.some(([from, to]) => place > from && place < to)) return false;
+                isInside = true;
+            }
+            return isInside;
+        };
+        const way = [ends[0], ...bends, ends[1]];
+        return way.slice(1).every((to, i) => {
+            const from = way[i], steps = Math.ceil(LIB.distance(from, to) / STEP) || 1;
+            return Array.from({length: steps + 1}, (_, n) => n / steps).every(t => isFree({x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t}));
+        });
+    }
+
     function isOneWall(first, last) {
-        if (![first, last].every(({props}) => global_tools[props.name]?.anchor === 'wall')) return false;
+        if (!areOnWalls(first, last)) return false;
         const [one, other] = [first.props, last.props];
         if (one.id_wall && one.id_wall === other.id_wall) return true;
         const face = one.projection && other.projection && Object.values(WALLS).flatMap(facesOf).find(face => LIB.isPointOnLine(one.projection, face));
