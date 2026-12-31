@@ -51,3 +51,28 @@ test('connectors, holes and tags follow the cables of the plan', async () => {
   await call('set_board_lines', { board, lines: [{ name: 'Коридор', device: devices[1], cables: passing }] });
   assert.deepEqual((await call('get_board_parts', { board })).connectors.find(({ wago }) => wago === '221-412').lines, { 1: 4, 2: 3, 3: 3 });
 });
+
+test('the earth of sockets is counted by frames, and every line has its own', async () => {
+  await editor.addRoom(1000, 200, 1700, 700);
+  const frame = async (x, y, name, ...posts) => {
+    const { ids: [id] } = await call('add_items', { items: [{ name, ...(posts.length && { posts }), ...at(x, y) }] });
+    return (await call('list_objects', { collection: 'items' })).objects.find(item => item.id === id).posts.map(({ id }) => id);
+  };
+  const symbol = await place('electric_shield_internal', 1015, 300);
+  const pair = await frame(1200, 215, 'socket', 'socket'), three = await frame(1400, 215, 'socket_ip44', 'socket', 'socket'), mixed = await frame(1600, 215, 'socket', 'light_switch', 'socket', 'socket', 'socket_tv');
+  const last = await frame(1685, 400, 'socket'), jumper = await frame(1200, 685, 'socket', 'socket'), key = await frame(1500, 685, 'socket', 'light_switch'), lamp = await place('bra', 1685, 600);
+  const lay = async (type, ...path) => (await call('connect', { type, path: path.map(step => typeof step === 'string' ? { id: step } : step) })).created.cables_socket;
+  const cables = {
+    chain: await lay('wire_3_25', symbol, pair[0], three[1]), // both ends come to the first socket of the pair, the one in the middle feeds the other two
+    near: await lay('wire_3_25', symbol, mixed[0]), far: await lay('wire_3_25', symbol, mixed[3], last[0]), // two lines in one frame, a socket without a cable between them
+    drawn: await lay('wire_3_25', symbol, jumper[0], at(1200, 650), jumper[1]), // the jumper is a part of the cable
+    light: await lay('wire_3_15', symbol, key[0], at(1500, 650), key[1], lamp), // from a socket to the switch beside it and on to a lamp
+  };
+  const { board } = await call('set_board', { name: 'ЩО-2', item: symbol });
+  await call('set_board_lines', { board, lines: ['chain', 'near', 'far', 'drawn', 'light'].map(name => ({ name, cables: cables[name] })) });
+  const counted = async () => (await call('get_board_parts', { board })).connectors;
+  // Line 1 needs one in each back box of the pair and two in the frame of three. The socket without a cable hangs on its left neighbour, over the switch.
+  assert.deepEqual(await counted(), [{ wago: '221-413', conductors: 3, up_to_mm2: 4, count: 8, lines: {}, earth_in_sockets: { 1: 4, 2: 1, 3: 1, 4: 1, 5: 1 } }]);
+  await call('delete_objects', { collection: 'cables_socket', ids: cables.far });
+  assert.deepEqual((await counted()).map(({ count, earth_in_sockets }) => [count, earth_in_sockets]), [[8, { 1: 4, 2: 2, 4: 1, 5: 1 }]]);
+});

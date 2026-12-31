@@ -113,16 +113,18 @@ test('bars of 8 and 12 holes: a joint takes a hole in both', () => {
   assert.deepEqual([1, 8, 9, 12, 13, 14, 15, 18, 19, 22, 23].map(barsFor), [[8], [8], [12], [12], [8, 8], [8, 8], [12, 8], [12, 8], [12, 12], [12, 12], [12, 8, 8]]);
 });
 
+const to = (...ends) => ({ branches: Object.fromEntries(ends.map(([box, ...list]) => [box, list.map(([to, keys = 0]) => ({ to, keys }))])) });
+// Connectors for one line with these cables.
+const joined = (poles, ...cables) => {
+  boards.load({});
+  board = boards.setBoard({});
+  const own = line(add('breaker', null, { poles, current: 16, curve: 'C' }));
+  cables.forEach((cable, i) => boards.assign('c' + i, own));
+  const { connectors, warnings } = list(wiring(...cables.map(([type, more], i) => ['c' + i, type, [], more])));
+  return [...connectors.map(({ article, count }) => `${count} × ${article}`), ...warnings];
+};
+
 test('in a box the cores are joined the way the circuit goes', () => {
-  const to = (...ends) => ({ branches: Object.fromEntries(ends.map(([box, ...list]) => [box, list.map(([to, keys = 0]) => ({ to, keys }))])) });
-  const joined = (poles, ...cables) => {
-    boards.load({});
-    board = boards.setBoard({});
-    const own = line(add('breaker', null, { poles, current: 16, curve: 'C' }));
-    cables.forEach((cable, i) => boards.assign('c' + i, own));
-    const { connectors, warnings } = list(wiring(...cables.map(([type, more], i) => ['c' + i, type, [], more])));
-    return [...connectors.map(({ article, count }) => `${count} × ${article}`), ...warnings];
-  };
   const feed = ['wire_3_15', to(['A', ['other']])], lamp = ['wire_3_15', to(['A', ['lamp']])];
   // Phase to the key, neutral and earth to the lamp, the key back to the lamp: four joints of two wires.
   assert.deepEqual(joined('1', feed, ['wire_2_15', to(['A', ['switch', 1]])], lamp), ['4 × 221-412']);
@@ -138,6 +140,50 @@ test('in a box the cores are joined the way the circuit goes', () => {
   // One cable goes on as another.
   assert.deepEqual(joined('3', ['wire_5_60', to(['C', ['other']])], ['wire_5_60', to(['C', ['other']])]), ['5 × 221-612']);
   assert.deepEqual(joined('1', ['wire_3_100', to(['C', ['other'], ['other']])]), ['У коробках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+});
+
+test('the earth of a chain is joined in every back box where the chain goes on', () => {
+  // [frame, ends of the cable that come there, sockets they go to, their neighbours without a cable]
+  const feeds = (...frames) => ({ sockets: Object.fromEntries(frames.map(([frame, ends, joined, alone = []]) => [frame, { ends, joined, alone }])) });
+  const one = (type, ...frames) => joined('1', [type, feeds(...frames)]);
+  // Three sockets in a chain: cable, cable and a tail in the first two. The core goes straight to the last socket, and to a single one.
+  assert.deepEqual(one('wire_3_25', ['A', 2, ['a']], ['B', 2, ['b']], ['C', 1, ['c']]), ['2 × 221-413']);
+  assert.deepEqual(one('wire_3_25', ['A', 1, ['a']]), []);
+  assert.deepEqual(one('wire_3_25', ['A', 3, ['a']]), ['1 × 221-415'], 'the cable branches in the back box');
+  // A frame of three at the end of a cable: two jumpers. In the middle of a chain the cable comes in at one side and goes on at the other.
+  assert.deepEqual(one('wire_3_25', ['A', 1, ['a'], ['b', 'c']]), ['2 × 221-413']);
+  assert.deepEqual(one('wire_3_25', ['A', 2, ['a'], ['b', 'c']]), ['3 × 221-413']);
+  assert.deepEqual(one('wire_3_25', ['A', 3, ['a'], ['b']]), ['1 × 221-413', '1 × 221-415']);
+  // The chain goes on as another cable, from the same socket or from its neighbour in the frame.
+  const [toA, fromA, toB] = [['a'], ['a'], ['b']].map(own => ['wire_3_25', { ends: ['A'], ...feeds(['A', 1, own]) }]), fromPanel = ([type, more]) => [type, { ...more, ends: ['panel', 'A'] }];
+  assert.deepEqual(joined('1', fromPanel(toA), fromA), ['1 × 221-413']);
+  assert.deepEqual(joined('1', fromPanel(toA), toB), ['2 × 221-413']);
+  // Two sockets of a frame with a cable each from the board, directly or through a box, need no jumper. A jumper may be drawn as a cable too.
+  assert.deepEqual(joined('1', fromPanel(toA), fromPanel(toB)), []);
+  assert.deepEqual(joined('1', fromPanel(toA), [toB[0], { ...toB[1], ends: ['A', 'box'] }], ['wire_3_25', { ends: ['panel', 'box'] }]), []);
+  assert.deepEqual(joined('1', fromPanel(toA), ['wire_3_25', { ends: ['A'], ...feeds(['A', 2, ['a', 'b']]) }]), ['1 × 221-413']);
+  // A cable of two cores has no earth. The thickest wire chooses the connector, and three phases still have one earth.
+  assert.deepEqual(one('wire_2_25', ['A', 2, ['a']], ['B', 1, ['b']]), []);
+  assert.deepEqual(joined('1', toA, ['wire_2_25', fromA[1]]), []);
+  assert.deepEqual(joined('1', ['wire_3_60', toA[1]], ['wire_3_40', fromA[1]]), ['1 × 221-613']);
+  assert.deepEqual(joined('3', ['wire_5_40', feeds(['A', 2, ['a']], ['B', 1, ['b']])]), ['1 × 221-413']);
+  assert.deepEqual(one('wire_3_100', ['A', 2, ['a']], ['B', 1, ['b']]), ['У підрозетниках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+  assert.deepEqual(one('wire_3_100', ['A', 1, ['a']]), []);
+});
+
+test('the sheet tells the connectors of boxes from those of back boxes', () => {
+  const [a, b] = [line(breaker(null)), line(breaker(null))], comes = (...joined) => ({ ends: joined.length, joined, alone: [] });
+  for (const [id, cable] of [[a, 'c1'], [a, 'c2'], [b, 'c3'], [b, 'c4']]) boards.assign(cable, id);
+  // Two lines in one frame, a socket each: only the second goes on from there. In the box of the first line three cables meet.
+  const given = wiring(['c1', 'wire_3_25', [], { ...to(['X', ['other'], ['other'], ['other']]), sockets: { A: comes('a') } }], ['c2', 'wire_utp', [], { sockets: { A: comes('a') } }],
+    ['c3', 'wire_3_25', [], { sockets: { A: comes('b') } }], ['c4', 'wire_3_25', [], { sockets: { A: comes('b'), B: comes('z') } }]);
+  assert.deepEqual(list(given).connectors.map(({ article, count, lines, sockets }) => [article, count, [...lines], [...sockets]]), [['221-413', 4, [[1, 3]], [[2, 1]]]]);
+  const print = given => sheets(board, given)[0].svg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(print(given), /З'єднувач WAGO 221 на 3 проводи, до 4 мм² коробки ліній: Л1 \(3\); земля в підрозетниках ліній: Л2 \(1\) 4 221-413/);
+  assert.match(print(given), /WAGO: фаза в коробці.*WAGO в підрозетниках/);
+  const chain = wiring(['c1', 'wire_3_25', [], { sockets: { A: { ends: 2, joined: ['a'], alone: [] } } }]);
+  assert.match(print(chain), / земля в підрозетниках ліній: Л1 \(1\) 1 221-413/);
+  assert.doesNotMatch(print(chain), /коробки ліній|фаза в коробці/);
 });
 
 test('a voltage relay and the coil of a contactor take a hole on the N bar', () => {
