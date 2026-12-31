@@ -455,13 +455,17 @@ const boards = (() => {
         return Object.values(ITEMS).find(item => isSymbol(item) && item.polygon?.length && LIB.isPointOverPolygon(point, item.polygon))?.props.id || null;
     }
 
+    // IDs of the points next to a point of a cable. A bend that was dropped on a box or a board stays in the cable as one more point with the ID of
+    // that symbol. The core looks only at the first of such points, and the way on may begin at another one.
+    const nextTo = (cable, id) => cable.vertexes.flatMap((vertex, i) => vertex.id === id ? cable.vertexes.filter((other, j) => cable.matrix?.[i]?.[j] && other.id !== id) : []).map(({id}) => id);
+
     // Junction boxes and boards that a cable reaches → how many of its ends meet there. The core joins a cable only to what
     // lay there when it was drawn. When a box is put or moved over a ready cable, a free point inside its symbol is in it too.
     function reached(cable) {
         const places = new Map(cable.vertexes.map(({id, type, point}) => [id, placeOf(id, type, point)]));
         const found = new Map();
         for (const [id, place] of places) {
-            if (place) found.set(place, (found.get(place) || 0) + cable.getConnectedVertexes(id).filter(other => places.get(other) !== place).length);
+            if (place) found.set(place, (found.get(place) || 0) + nextTo(cable, id).filter(other => places.get(other) !== place).length);
         }
         return found;
     }
@@ -478,7 +482,7 @@ const boards = (() => {
                 return one === other;
             });
         };
-        const pairs = cable.vertexes.flatMap(({id}) => cable.getConnectedVertexes(id).filter(other => id < other).map(other => [places.get(id), places.get(other)])).filter(([one, other]) => one !== other);
+        const pairs = [...places.keys()].flatMap(id => nextTo(cable, id).filter(other => id < other).map(other => [places.get(id), places.get(other)])).filter(([one, other]) => one !== other);
         if (!isRing(pairs)) return null;
         // It goes through this place if there is no ring without it.
         return [...reached(cable).keys()].find(place => !isRing(pairs.filter(pair => !pair.includes(place)))) || null;
@@ -509,7 +513,7 @@ const boards = (() => {
         const goesOn = (id, box) => Object.values(CABLES_SOCKET).some(other => other !== cable && other.vertexes.some(vertex => vertex.id === id) && !reached(other).has(box));
         for (const [start, box] of places) {
             if (!BOXES.includes(ITEMS[box]?.props.name)) continue;
-            for (const first of cable.getConnectedVertexes(start)) {
+            for (const first of nextTo(cable, start)) {
                 if (places.get(first) === box) continue;
                 const way = new Set([start, first]), end = {to: 'other', keys: 0};
                 let isLamp = false, isOther = false;
@@ -744,7 +748,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SUPPLY, SYMBOLS, SOCKETS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, nextTo, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

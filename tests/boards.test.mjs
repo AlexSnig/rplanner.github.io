@@ -9,6 +9,24 @@ const cable = (id, type, length, ...ends) => ({ id, type, title: type, length, e
 
 beforeEach(() => boards.load({}));
 
+test('a cable may have several points of one box, and the way on begins at any of them', () => {
+  const cable = (...ids) => {
+    const matrix = ids.map((_, i) => ids.map((_, j) => Math.abs(i - j) === 1 ? { length: 1 } : null)); // one after another
+    return {
+      vertexes: ids.map(id => ({ id, type: id === 'box' ? 'multi' : 'node', point: { x: 0, y: 0 } })), matrix,
+      getConnectedVertexes: id => ids.filter((_, i) => matrix[ids.indexOf(id)][i]), // like the core, which looks at the first point with this ID
+    };
+  };
+  globalThis.ITEMS = { box: { props: { id: 'box', name: 'electric_box' } } };
+  try {
+    const dropped = cable('box', 'box', 'a', 'z'), ring = cable('box', 'a', 'z', 'box'); // a bend was dropped on the box; the cable comes back to it
+    assert.deepEqual([[...boards.reached(dropped)], boards.returnsTo(dropped)], [[['box', 1]], null]);
+    assert.deepEqual([[...boards.reached(ring)], boards.returnsTo(ring)], [[['box', 2]], 'box']);
+  } finally {
+    delete globalThis.ITEMS;
+  }
+});
+
 test('devices form a tree and a loop is refused', () => {
   const { id } = boards.setBoard({ name: ' ЩО-1 ' });
   const add = (kind, from, fields) => boards.setDevice(id, { kind, from, ...fields }).id;

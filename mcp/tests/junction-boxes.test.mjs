@@ -187,3 +187,45 @@ test('a divided or joined cable keeps its line', async () => {
   assert.deepEqual(others, []);
   assert.equal(await page.evaluate(id => CABLES_SOCKET[id].vertexes.length, whole), 8);
 });
+
+test('a bend dropped on a board or on a box takes no end away from it', async () => {
+  // On the right wall: a board, a box and two sockets. The core keeps such a bend in the cable as one more point of the symbol.
+  const item = await place('electric_shield_internal', 885, 260), joint = await place('electric_box_wall', 600, 215);
+  const near = await place('socket', 885, 400), far = await place('socket', 885, 560), other = await place('socket', 700, 685);
+  const chain = await feed({ id: item }, at(900, 300), at(900, 340), { id: near }, at(900, 480), { id: far });
+  const branches = [await feed({ id: item }, at(750, 260), { id: joint }), await feed({ id: joint }, at(640, 300), { id: other }), await feed({ id: joint }, at(560, 300))];
+  const { board: second } = await call('set_board', { name: 'ЩО-2', item });
+  const { devices } = await call('set_board_devices', { board: second, devices: [{ kind: 'breaker', poles: '1', current: 16, curve: 'C' }] });
+  const { lines } = await call('set_board_lines', { board: second, lines: [{ name: 'Шлейф', device: devices[0], cables: [chain] }, { name: 'Коробка', device: devices[0], cables: branches }] });
+  const state = async () => ({
+    connectors: (await call('get_board_parts', { board: second })).connectors.map(({ wago, count, lines, earth_in_sockets }) => [wago, count, lines, earth_in_sockets]),
+    ...await page.evaluate(([chain, lines]) => {
+      const reach = circuitCalc.reaches(boards.survey()), { length_lifting } = CABLES_SOCKET[chain];
+      return { inWall: wiringLayers.staysInWall(CABLES_SOCKET[chain]), lifting: length_lifting.toFixed(2), isClear: lines.map(id => !reach.get(id).whole) };
+    }, [chain, lines]),
+  });
+  const before = await state();
+  assert.deepEqual([before.connectors, before.inWall, before.isClear], [[['221-413', 4, { 2: 3 }, { 1: 1 }]], true, [true, true]]);
+
+  await call('show_sheet', { sheet: 'cables' });
+  // Moves the bend of a cable that is nearest to the symbol onto it.
+  const drop = async (cable, symbol) => {
+    const [from, to] = await page.evaluate(([cable, symbol]) => {
+      const { pc } = ITEMS[symbol].props, bends = CABLES_SOCKET[cable].vertexes.filter(({ type }) => type === 'node').map(({ point }) => point);
+      return [bends.sort((a, b) => LIB.distance(a, pc) - LIB.distance(b, pc))[0], pc].map(({ x, y }) => ({ x, y }));
+    }, [cable, symbol]);
+    const [x, y] = await screen(from);
+    await page.mouse.move(x - 30, y + 30);
+    await page.mouse.move(x, y, { steps: 5 });
+    await page.mouse.down();
+    await page.mouse.move(...await screen(to), { steps: 10 });
+    await page.mouse.up();
+    await idle();
+    await call('get_overview');
+    assert.equal(await page.evaluate(([cable, symbol]) => CABLES_SOCKET[cable].vertexes.filter(({ id }) => id === symbol).length, [cable, symbol]), 2);
+  };
+  await drop(chain, item);
+  await drop(branches[0], item);
+  await drop(branches[1], joint);
+  assert.deepEqual(await state(), before);
+});
