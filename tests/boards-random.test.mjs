@@ -147,10 +147,11 @@ test('what is common for a board stays so while the user puts it together step b
     // Does all that this inlet feeds go through a device, on every way or on some? What stands before it and surge protection aside.
     const isCovered = (guard, isEvery, isAside = () => false) => board().devices.filter(device => !leadsToSurge(device) && !boards.upstream(board(), guard.id).includes(device) && !isAside(device))
       .every(({ id }) => waysOfGrid(id)[isEvery ? 'every' : 'some'](way => way.includes(guard)) || !waysOfGrid(id).length);
-    if (chance(0.3)) log.push('start ' + steps.device('charged'));
+    if (chance(0.3)) log.push('start ' + [...chance(0.4) ? [pick(['generator', 'second inlet'])] : [], 'charged'].map(kind => steps.device(kind)).join(' and '));
     for (let step = 0; step < 9; step++) {
       const before = boards.protectionOf(board()), all = trunk().map(id => boards.findDevice(id).device), relay = all.findIndex(({ phase }) => phase), common = (relay < 0 ? all : all.slice(0, relay)).map(({ id }) => id), name = pick(['protect', 'protect', 'protect', 'device', 'device', 'relay', 'group', 'group', 'aside', 'aside', 'spare', 'surge', 'outside', 'swap', 'remove']);
-      const apart = board().devices.filter(device => device.kind === 'spd' && isApart(device) && !isBehindRcd(device)), ways = board().lines.filter(({ device }) => device).flatMap(({ device }) => boards.routes(board(), device));
+      // An RCD for three phases stands before a relay of one phase, also when the user has hung surge protection on that phase.
+      const apart = board().devices.filter(device => device.kind === 'spd' && isApart(device) && !isBehindRcd(device) && !boards.upstream(board(), device.id).some(({ phase }) => phase)), ways = board().lines.filter(({ device }) => device).flatMap(({ device }) => boards.routes(board(), device));
       // Is there a change-over switch or an inverter that all lines are behind: on every way, or at least on the way from the grid?
       const isBehindJoint = ways => ways.length > 0 && ways[0].some(one => (one.reserve || boards.isSource(one)) && ways.every(way => way.includes(one)));
       const fed = board().lines.filter(({ device }) => device).map(({ device }) => boards.upstream(board(), device)), onEvery = isBehindJoint(ways), onGrid = isBehindJoint(fed);
@@ -159,10 +160,13 @@ test('what is common for a board stays so while the user puts it together step b
       // A breaker that is not the main one may begin a group as soon as an RCD, arc fault protection or a breaker outside stands before it, unless a
       // change-over switch or a meter behind it shows that it is there for all.
       const doubtful = all.findIndex((device, i) => device.kind === 'breaker' && device !== before.breaker[0] && !all.slice(i + 1).some(({ kind }) => ['changeover', 'inverter', 'meter'].includes(kind)));
+      // An inverter at the inlet is the way of the grid as long as nothing else there feeds something. A main breaker feeds both.
+      const isBesideInverter = all[0] && boards.isSource(all[0]) && board().devices.some(device => !device.from && !boards.isSource(device) && !leadsToSurge(device));
       log.push([name, steps[name]()].filter(Boolean).join(' '));
       const say = `board ${i}: ${log.join(', ')}`, now = boards.protectionOf(board()), isNew = what => name === 'protect' && !before[what].length && now[what].length;
       const isSeen = ({ id, kind }) => kind === 'spd' || common.includes(id);
       if (['protect', 'outside'].includes(name) && doubtful >= 0) common.splice(doubtful);
+      if (name === 'protect' && isBesideInverter) common.length = 0;
       // What the user puts beside the common devices may take them their place, and so may a removal.
       if (!['aside', 'spare', 'remove'].includes(name)) {
         for (const what of Object.keys(CHOICES)) for (const device of before[what].filter(isSeen)) assert.equal(now[what][0]?.id, device.id, `${say}: ${what} is not seen any more`);
@@ -178,7 +182,15 @@ test('what is common for a board stays so while the user puts it together step b
         if (onEvery && isForAll) assert(board().lines.every(({ device }) => !device || boards.routes(board(), device).every(way => way.includes(now[what][0]))), `${say}: ${what} does not work on every supply`);
         const isBehindRelay = boards.upstream(board(), now[what][0].id).some(({ phase }) => phase), isOnePhase = all.slice(relay).some(({ kind }) => ['changeover', 'inverter', 'breaker'].includes(kind)); // all of them stand behind one phase
         assert(!isBehindRelay || (isOnePhase && now[what][0].poles === '2'), `${say}: ${what} for three phases stands behind one of them`);
-        if ((onGrid && isForAll) || (all[0] && boards.isSource(all[0]))) continue; // or the grid comes through an inverter
+        const joint = onGrid && isForAll && fed[0].find(one => (one.reserve || boards.isSource(one)) && fed.every(way => way.includes(one))), above = boards.upstream(board(), now[what][0].id);
+        if (joint) { // the last one that all lines are behind: all that it feeds goes through the guard too, for example the charger of the next inverter
+          assert(above.includes(joint), `${say}: ${what} stands before the change-over switch or the inverter that all lines are behind`);
+          for (const device of board().devices.filter(device => !above.includes(device) && !leadsToSurge(device))) {
+            for (const way of boards.routes(board(), device.id)) if (way.includes(joint)) assert(way.includes(now[what][0]), `${say}: ${what} does not cover everything behind the last change-over switch or inverter of all lines`);
+          }
+          continue;
+        }
+        if (all[0] && boards.isSource(all[0])) continue; // the grid comes through an inverter
         assert(isCovered(now[what][0], false, device => boards.routes(board(), now[what][0].id).flat().includes(device) || (boards.isSource(device) && isSpare(device))), `${say}: ${what} does not cover everything`);
       }
     }

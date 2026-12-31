@@ -676,16 +676,20 @@ test('the main breaker goes before the charger of an inverter and before the way
 });
 
 test('common protection covers the charger of an inverter when a group hangs on the way past it', () => {
-  for (const isSwapped of [false, true]) for (const order of orders([['spd', '2'], ['rcd', '300'], ['afdd', 'common']])) {
+  // The way past the inverter has an isolator or a breaker. A generator or a second inlet may come in before all of it.
+  for (const past of ['switch', 'breaker']) for (const other of [null, 'generator', 'breaker']) for (const isSwapped of [false, true]) for (const order of orders([['spd', '2'], ['rcd', '300'], ['afdd', 'common']])) {
     boards.load({});
     const { id } = boards.setBoard({ phases: '1' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
-    const main = boards.protect(id, 'breaker', 40)[0].id, inverter = add('inverter', add('breaker', main, { current: 25 })), isolator = add('switch', main, { current: 63 });
-    const change = add('changeover', isSwapped ? isolator : inverter, { reserve: isSwapped ? inverter : isolator });
+    const main = boards.protect(id, 'breaker', 40)[0].id, start = other ? add('changeover', main, { reserve: add(other, null) }) : main;
+    const charger = add('breaker', start, { current: 25 }), inverter = add('inverter', charger), way = add(past, start, { current: 63 });
+    const change = add('changeover', isSwapped ? way : inverter, { reserve: isSwapped ? inverter : way });
     for (const current of [16, 10]) boards.setLine(id, { device: add('breaker', change, { current }) });
-    boards.setLine(id, { device: add('breaker', isolator, { current: 32 }) });
+    boards.setLine(id, { device: add('breaker', way, { current: 32 }) });
     for (const [what, choice] of order) boards.protect(id, what, choice);
-    assert.deepEqual(outline(id).slice(0, 4), ['breaker 40 А', '  spd тип 2', '  afdd 2P', '    rcd 2P · 300 мА · S'], order.map(([what]) => what).join(', '));
-    assert.equal(outline(id).slice(4, -1).filter(text => /^ {6}\S/.test(text)).length, 2, 'the breaker of the charger and the isolator');
+    const { spd: [spd], afdd: [afdd], rcd: [rcd] } = boards.protectionOf(boards.get(id)), say = [past, other, isSwapped, ...order.map(([what]) => what)].join(', ');
+    assert.deepEqual([spd.from, afdd.from, rcd.from], [main, start, afdd.id], say);
+    assert.deepEqual([charger, way].map(id => boards.findDevice(id).device.from), [rcd.id, rcd.id], say);
+    assert.equal(boards.trunkOf(boards.get(id)).at(-1).id, rcd.id, `${say}: the next group goes behind the RCD`);
   }
 });
 

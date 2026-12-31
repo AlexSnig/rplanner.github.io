@@ -380,6 +380,9 @@ const boards = (() => {
         return reserve && rank(ways[0]) > rank(ways[1]) ? ways.reverse() : ways;
     }
 
+    // Does a device join two supplies: a change-over switch, or an inverter with its battery?
+    const isJoint = device => device.kind === 'changeover' || isSource(device);
+
     // ID of the device through which the grid feeds this one, null at the inlet.
     const feederOf = (board, device) => device.reserve ? inputsOf(board, device)[0][0]?.id ?? null : device.from;
 
@@ -418,7 +421,7 @@ const boards = (() => {
     // input of a change-over switch joins the first one there. Beside the way to the joint of all lines, see jointOf(), spare breakers do not count.
     function onward(board, way, joint = jointOf(board)) {
         const from = way.at(-1)?.id ?? null, spare = spareOf(board), toMain = chainOf(board, board.main), isFirst = !way.some(hasBreaker), toJoint = joint && !way.includes(joint) ? chainOf(board, joint.id) : [];
-        const mayBeMain = ({kind}) => isFirst && (kind === 'switch' || (!isGuarded(board) && !way.some(device => device.kind === 'changeover' || isSource(device))));
+        const mayBeMain = ({kind}) => isFirst && (kind === 'switch' || (!isGuarded(board) && !way.some(isJoint)));
         const feeds = ({id}) => board.devices.some(device => feederOf(board, device) === id) || board.lines.some(({device}) => device === id);
         const next = board.devices.filter(device => feederOf(board, device) === from && device.kind !== 'spd' && !spare.has(device.id) && (!isSource(device) || (device.kind !== 'generator' && feeds(device))));
         const inverters = from ? [] : next.filter(isSource), others = next.filter(device => !inverters.includes(device)), groups = others.filter(device => !isSurgeBranch(board, device));
@@ -432,11 +435,12 @@ const boards = (() => {
     // The first breaker behind the last change-over switch or inverter of a way from the inlet, when other breakers stand behind it, here or in a board
     // that it feeds. It is for every supply what the main breaker is for the grid.
     function outputOf(board, way) {
-        const joint = way.findLastIndex(device => device.kind === 'changeover' || isSource(device)), found = joint < 0 ? null : way.slice(joint + 1).find(hasBreaker);
+        const joint = way.findLastIndex(isJoint), found = joint < 0 ? null : way.slice(joint + 1).find(hasBreaker);
         return found && (feedsBreaker(board, found) || board.lines.some(line => feedsBoard(line) && chainOf(board, line.device).includes(found))) ? found : null;
     }
 
-    // Devices that stand at the inlet for the whole board, from there on: the way down to where it branches or feeds a line. The groups begin earlier
+    // Devices that stand at the inlet for the whole board, from there on: the way down to where it branches or feeds a line. The way to the
+    // other input of a change-over switch is a branch too, unless this one reaches that switch, where both join. The groups begin earlier
     // at a breaker behind the main one, an RCD or an inverter. But not before a meter, a change-over switch, an inverter and the common breaker behind
     // it, an RCD of type S or of more than 30 mA, surge protection, nor before the breaker that the user has called the main one: those are for the
     // whole board, and so is all before them. When the main breaker stands before the board, one that feeds no other breaker begins a group too.
@@ -452,6 +456,8 @@ const boards = (() => {
             way.push(next[0]);
             lines = board.lines.filter(({device}) => device === next[0].id);
         }
+        const last = way.findLastIndex(isJoint), branch = way.findIndex((device, i) => i > last && !isBeforeAll(board, device, way[last]));
+        if (branch >= 0) way.splice(branch);
         const output = outputOf(board, way), common = way.findLastIndex(device => isCommon(device) || device === output), group = way.findIndex((device, i) => i > common && ['breaker', 'rcbo'].includes(device.kind) &&
             (way.slice(0, i).some(beginsGroups) || (isGuarded(board) && !feedsBreaker(board, device))));
         if (group >= 0) return way.slice(0, group);
@@ -460,13 +466,13 @@ const boards = (() => {
     }
 
     // Does all that this inlet of the grid feeds go through a device? Only surge protection may hang before it. Nothing behind an inverter stands before
-    // all, because the grid charges that one too.
-    function isBeforeAll(board, device) {
-        const above = chainOf(board, device.id), second = secondInletOf(board), fed = new Set([null]); // all that the grid still feeds without this device
+    // all, because the grid charges that one too. With a joint that the device stands behind it is about all that the joint feeds.
+    function isBeforeAll(board, device, joint = null) {
+        const above = chainOf(board, device.id), second = secondInletOf(board), fed = new Set([joint?.id ?? null]); // all that still has a supply without this device
         for (const id of fed) for (const other of board.devices) {
             if (other !== device && (other.from === id || (id && other.reserve === id)) && (id || (!isSource(other) && !second.has(other.id)))) fed.add(other.id);
         }
-        return !above.some(isSource) && board.devices.every(other => !fed.has(other.id) || above.includes(other) || isSurgeBranch(board, other));
+        return (joint || !above.some(isSource)) && board.devices.every(other => !fed.has(other.id) || above.includes(other) || isSurgeBranch(board, other));
     }
 
     // A board and all boards that feed it.
@@ -601,7 +607,7 @@ const boards = (() => {
         const counted = trunk.find(({poles}) => poles), phases = phasesOf(board) || (counted && (hasThreePoles(counted) ? 3 : 1));
         // Three phases do not go through a device of one phase, for example a voltage relay: those of the other phases come beside it. So the place is
         // before it, unless there is one phase already behind the main breaker, a change-over switch or an inverter.
-        const isJoint = device => device.kind === 'changeover' || isSource(device), last = Math.max(main, trunk.findLastIndex(isJoint)), single = trunk.findIndex((device, i) => i > last && isSinglePhase(device));
+        const last = Math.max(main, trunk.findLastIndex(isJoint)), single = trunk.findIndex((device, i) => i > last && isSinglePhase(device));
         const common = phases === 3 && single >= 0 ? trunk.slice(0, single) : trunk;
         const polesBehind = after => phases === 1 || trunk.slice(0, trunk.indexOf(after) + 1).some(isSinglePhase) ? '2' : null;
         const arc = {kind: 'afdd', poles: phases === 1 ? '2' : null};
@@ -612,9 +618,7 @@ const boards = (() => {
             const after = common.findLast((device, i) => i === main || isJoint(device) || device === outputOf(board, trunk)) || lead;
             return add(after, {...arc, poles: polesBehind(after)});
         }
-        // Before a change-over switch that stands for a part of the lines the RCD has to cover the charger of the inverter too, not only the way past it.
-        const after = common.some(isJoint) ? common.at(-1) : common.findLast(isShared);
-        return add(after, {kind: 'rcd', leakage: Number(choice), selective: true, poles: polesBehind(after) || (phases ? '4' : null)});
+        return add(common.at(-1), {kind: 'rcd', leakage: Number(choice), selective: true, poles: polesBehind(common.at(-1)) || (phases ? '4' : null)});
     }
 
     // Moves a device one step among those fed from the same place.
