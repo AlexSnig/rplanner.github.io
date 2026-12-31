@@ -10,7 +10,7 @@ after(editor.close);
 const page = await editor.openPage();
 const [, , south] = await editor.addRoom(200, 200, 900, 700);
 
-const place = async (name, x, y) => (await call('add_items', { items: [{ name, ...at(x, y) }] })).ids[0];
+const place = async (name, x, y, more) => (await call('add_items', { items: [{ name, ...at(x, y), ...more }] })).ids[0];
 const post = async id => (await call('list_objects', { collection: 'items' })).objects.find(item => item.id === id).posts[0].id;
 const board = await place('electric_shield_internal', 215, 300);
 const socketA = await post(await place('socket', 885, 300));
@@ -131,6 +131,144 @@ test('a cable inside a wall goes from device to device, however many there are, 
   await call('add_opening', { wall: south, type: 'window', distance: 900 - 695, width: 60, height: 100, floor_height: 100 });
   near(await added('wire_3_15'), 0.45 + 0.6); // it passes under the window
   await call('history', { direction: 'undo' });
+  await route(FLOOR);
+});
+
+test('a cable inside the walls goes round their corners too, but not through a door or across the room', async () => {
+  const corner = at(898, 698), way = [at(898, 600), corner, at(600, 698)];
+  for (const value of [CEILING, FLOOR]) {
+    await route(value);
+    await cable('wire_3_25', socketB, ...way, socketC);
+    near(await added('wire_3_25'), 0.3);
+    await call('history', { direction: 'undo' });
+    // Round two corners, from the board at 120 cm to a socket at 30 cm.
+    await cable('wire_3_25', board, at(202, 260), at(202, 202), at(898, 202), at(898, 260), socketA);
+    near(await added('wire_3_25'), 0.3 + 0.9);
+    await call('history', { direction: 'undo' });
+  }
+  await route(CEILING);
+  await cable('wire_3_25', board, at(500, 300), socketA, at(898, 400), socketB, ...way, socketC); // only the first stretch lies on the ceiling
+  near(await added('wire_3_25'), 0.6 + 1.5 + 2.4);
+  await call('history', { direction: 'undo' });
+  for (const bends of [[at(898, 600), at(800, 698)], [corner, at(600, 698), at(600, 600)], [at(800, 600)]]) { // cuts the corner, comes out of the wall, never was in one
+    await cable('wire_3_25', socketB, ...bends, socketC);
+    near(await added('wire_3_25'), 0.3 + 2 * 2.4);
+    await call('history', { direction: 'undo' });
+  }
+
+  await cable('wire_3_25', socketB, ...way, socketC);
+  for (const [opening, isShut] of [[{ type: 'doorway', width: 80 }, true], [{ type: 'window', width: 80, height: 100, floor_height: 100 }, false], [{ type: 'window', width: 80, height: 200, floor_height: 10 }, true]]) {
+    await call('add_opening', { wall: south, distance: 900 - 760, ...opening });
+    near(await added('wire_3_25'), 0.3 + (isShut ? 2 * 2.4 : 0));
+    await call('history', { direction: 'undo' });
+  }
+  await call('add_opening', { wall: south, distance: 900 - 300, type: 'doorway', width: 80 }); // behind the last socket
+  near(await added('wire_3_25'), 0.3);
+  await call('history', { direction: 'undo' });
+
+  // From a wall into a partition that ends on it, away from any end of the wall.
+  await call('add_walls', { walls: [{ p1: at(400, 700), p2: at(400, 450) }] });
+  const [beside, inside] = [await post(await place('socket', 460, 690)), await post(await place('socket', 408, 560))];
+  await cable('wire_3_15', beside, at(430, 698), at(400, 698), at(400, 600), inside);
+  near(await added('wire_3_15'), 0.3);
+  for (let i = 0; i < 4; i++) await call('history', { direction: 'undo' });
+  await route(FLOOR);
+});
+
+test('a cable counts as inside a wall only where the wall stands and is high enough', async () => {
+  await route(CEILING);
+  // The outer half of the corner belongs to the walls as well.
+  await cable('wire_3_25', socketB, at(905, 600), at(905, 705), at(600, 705), socketC);
+  near(await added('wire_3_25'), 0.3);
+  await call('history', { direction: 'undo' });
+
+  // On the sheet of the demolition the wall is still whole, on the sheet of cables two pieces stand for it.
+  const beside = await post(await place('socket', 850, 690));
+  for (const [inside, ...path] of [[0.3, socketB, at(898, 600), at(898, 698), at(600, 698), socketC], [0.25, beside, at(840, 698), at(600, 698), socketC]]) { // 5 cm: on one wall the core takes the straight way
+    await cable('wire_3_25', ...path);
+    near(await added('wire_3_25'), inside);
+    await call('demolish', { section: { wall: south, from: 100, to: 200 } });
+    for (const sheet of ['break_walls', 'cables']) {
+      await call('show_sheet', { sheet });
+      near(await added('wire_3_25'), 0.3 + 2 * 2.4);
+    }
+    await call('history', { direction: 'undo' });
+    near(await added('wire_3_25'), inside);
+    await call('history', { direction: 'undo' });
+  }
+  // An opening that has been taken out is a gap as well, until something is built there. A new wall in the gap carries the cable again.
+  const { id: door } = await call('add_opening', { wall: south, type: 'doorway', distance: 150, width: 80 });
+  await cable('wire_3_25', beside, at(840, 698), at(600, 698), socketC);
+  near(await added('wire_3_25'), 0.3 + 2 * 2.4);
+  await call('demolish', { openings: [door] });
+  for (const sheet of ['break_walls', 'cables']) {
+    await call('show_sheet', { sheet });
+    near(await added('wire_3_25'), 0.3 + 2 * 2.4);
+  }
+  for (let i = 0; i < 3; i++) await call('history', { direction: 'undo' });
+  await cable('wire_3_25', beside, at(840, 698), at(600, 698), socketC);
+  await call('demolish', { section: { wall: south, from: 100, to: 200 } });
+  await call('add_walls', { walls: [{ p1: at(800, 700), p2: at(700, 700) }], stage: 'new' });
+  for (const sheet of ['break_walls', 'cables']) {
+    await call('show_sheet', { sheet });
+    near(await added('wire_3_25'), 0.25);
+  }
+  for (let i = 0; i < 4; i++) await call('history', { direction: 'undo' });
+
+  // A partition of 90 cm between two devices: at 30 cm there is a way in it, at 120 cm there is none.
+  for (const [height, over] of [[90, true], [130, false], [undefined, false]]) {
+    await call('add_walls', { walls: [{ p1: at(500, 200), p2: at(500, 700), ...(height && { height }) }] });
+    for (const [over_floor, isOutside] of [[120, over], [30, false]]) {
+      const high = { props: { over_floor: { value: over_floor } } };
+      const [one, other] = [await post(await place('socket', 560, 210, high)), await post(await place('socket', 560, 690, high))];
+      await cable('wire_3_15', one, at(540, 202), at(500, 202), at(500, 698), at(540, 698), other);
+      near(await added('wire_3_15'), 0.3 + (isOutside ? 2 * (2.7 - over_floor / 100) : 0));
+      if (height === 90) { // what stays of it is as high as before
+        const { id: low } = (await call('list_objects', { collection: 'walls' })).objects.find(wall => wall.height === 90);
+        await call('demolish', { section: { wall: low, from: 200, to: 300 } });
+        await call('show_sheet', { sheet: 'cables' });
+        near(await added('wire_3_15'), 0.3 + 2 * (2.7 - over_floor / 100));
+        await call('history', { direction: 'undo' });
+      }
+      for (let i = 0; i < 3; i++) await call('history', { direction: 'undo' });
+    }
+    await call('history', { direction: 'undo' });
+  }
+
+  // A low partition with a high one on it, and a device at 120 cm on the high one. The low one keeps its height when another part of it goes.
+  await call('add_walls', { walls: [{ p1: at(500, 200), p2: at(500, 700), height: 90 }] });
+  await call('add_walls', { walls: [{ p1: at(500, 450), p2: at(900, 450) }] });
+  const [upper, lower] = [await post(await place('socket', 560, 210, { props: { over_floor: { value: 120 } } })), await post(await place('socket', 600, 460, { props: { over_floor: { value: 120 } } }))];
+  await cable('wire_3_15', upper, at(540, 202), at(500, 202), at(500, 450), at(580, 450), lower);
+  near(await added('wire_3_15'), 0.3 + 2 * 1.5);
+  const { id: low } = (await call('list_objects', { collection: 'walls' })).objects.find(wall => wall.height === 90);
+  await call('demolish', { section: { wall: low, from: 350, to: 450 } });
+  await call('show_sheet', { sheet: 'cables' });
+  near(await added('wire_3_15'), 0.3 + 2 * 1.5);
+  for (let i = 0; i < 6; i++) await call('history', { direction: 'undo' });
+
+  // Heights are counted from the finished floor, and only one of the two rooms has a screed of 8 cm.
+  await call('add_walls', { walls: [{ p1: at(500, 450), p2: at(900, 450) }, { p1: at(500, 200), p2: at(500, 700) }] });
+  const [bare, covered] = [await post(await place('socket', 600, 440)), await post(await place('socket', 490, 560))];
+  await cable('wire_3_15', bare, at(580, 450), at(500, 450), at(500, 540), covered);
+  near(await added('wire_3_15'), 0.3);
+  const [west, east] = [await post(await place('socket', 440, 690)), await post(await place('socket', 560, 690))]; // on one wall, the partition ends between them
+  await cable('wire_3_25', west, at(460, 698), at(540, 698), east);
+  const level = await added('wire_3_25');
+  near(level, 0.25); // the core takes the straight way here too
+  const room = await page.evaluate(id => ITEMS[id.split('|s|')[0]].props.id_room, covered);
+  await call('set_finish', { room, type: 'cap_wet', height: 8 });
+  near(await added('wire_3_15'), 0.3 + 0.08);
+  near(await added('wire_3_25'), level + 0.08);
+  for (let i = 0; i < 8; i++) await call('history', { direction: 'undo' });
+
+  // A camera hangs on the ceiling, though the catalogue puts it on a wall.
+  for (const [x, y, ...bends] of [[600, 210, at(202, 260), at(202, 202), at(600, 202)], [210, 600, at(202, 340), at(202, 560)]]) {
+    const camera = await place('dome_camera', x, y);
+    await cable('wire_utp', board, ...bends, camera);
+    near(await added('wire_utp'), 0.3 + 1.5);
+    for (let i = 0; i < 2; i++) await call('history', { direction: 'undo' });
+  }
   await route(FLOOR);
 });
 
