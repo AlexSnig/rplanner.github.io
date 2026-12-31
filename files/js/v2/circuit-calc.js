@@ -4,6 +4,7 @@
 //
 //   results(survey, reaches) returns [{board, line, current, basis, metres, ohms, drop, trip, fault, faultN, highestLoop, …}], see calculate()
 //   supply(board) returns {power, current, cos, phases, …} of the inlet of a dwelling
+//   choose(result, survey, reaches, consumers) returns the breaker that a line needs by the norms, whatever stands there now
 //   check(survey, reaches, consumers) returns remarks in the form of board-checks.js, each with source: 'calculation'
 //
 // What nobody can know from a drawing is asked for and never guessed: the impedance of the loops at the inlet, the load of a line, the
@@ -252,9 +253,69 @@ const circuitCalc = (() => {
         return {main: first(all.map(([way]) => way)), reserve: first(all.map(([way, ...others]) => others.flat().filter(device => !way.includes(device))))};
     }
 
+    const exceeds = (need, rating) => need > rating + 1e-6; // 16.000000000000004 A are 16 A
+
+    // ---- the choice of a breaker ----
+
+    const SOCKET = 16; // A, what an ordinary socket is made for: ПУЕ 6.6.21
+    const ORDINARY = ['socket', 'socket_ip44', 'floor_socket', 'ceiling_socket'];
+
+    // The breaker that a line needs, whatever stands there now. null = the line has no power cable that the tables know.
+    //   ПУЕ:2026, 3.1.32: IB <= In <= Iz, I2 <= 1.3 Iz. The load gives the least rating, the thinnest cable the greatest one; the rule of the
+    //   owner and an ordinary socket may lower it. While nobody has said how the cable is laid, the worst way of laying counts, and while
+    //   nobody knows the phases of five cores, three loaded cores and all of the load on one phase.
+    //   ДБН 8.4: it has to stand the load, which starts with a surge, and still trip at the least short circuit. So C where C surely trips at
+    //   once at the farthest point, else B, else a smaller one. Without a measured loop nobody can tell, then "loops" says up to which loop each will do.
+    // current = the rating, null when no breaker fits; least, greatest = the range by the norm; limits = what holds the rating down, A
+    // leakage = mA of the RCD that the norm demands, true when it demands one of any current; breaking = the least breaking capacity, A
+    // missing = what has to be asked for: 'phases' of five cores, 'laying', 'load', 'loop'
+    function choose(result, survey, reach = reaches(survey), consumers = checks.drawn()) {
+        const {board, line, three} = result, {cables} = survey.lines.get(line.id);
+        const wires = cables.map(({type}) => checks.sectionOf(type)).filter(wire => wire && checks.MM2.includes(wire.mm2));
+        if (!wires.length) return null;
+        const to = cables.flatMap(({id}) => consumers.get(id) || []), has = kind => to.some(one => one.kind === kind), isLit = ({kind}) => kind === 'lamp' || kind === 'strip';
+        const greatest = Math.min(...wires.map(({mm2, cores}) => checks.highest(line.laying || 'A2', three && cores === 5 ? 3 : 2, mm2)));
+        const limits = {
+            cable: greatest, owner: Math.min(...wires.map(({mm2}) => checks.OWNER[mm2] ?? Infinity)),
+            socket: to.some(({name}) => ORDINARY.includes(name)) ? SOCKET : Infinity
+        };
+        const isSure = result.phasesAreSure, need = line.load ? result.current * (isSure ? 1 : 3) : null, least = need && (checks.RATINGS.find(rating => !exceeds(need, rating)) ?? null);
+        const most = Math.min(...Object.values(limits)), fitting = checks.RATINGS.filter(rating => rating <= most && !(need && exceeds(need, rating))).reverse();
+
+        const isWet = to.some(({kind, wet}) => wet && kind !== 'switch'), leakage = has('socket') || isWet ? 30 : has('heat') || null;
+        // With an RCD a fault to earth trips that. In TT it never trips the breaker.
+        const hasRcd = Boolean(leakage) || Boolean(line.device && waysOf(board, line.device)[0].some(checks.hasRcd)), inlet = inletOf(board, reach);
+        const isBare = !hasRcd && earthingOf(board) !== 'TT', way = reach.get(line.id), measured = [inlet.loopN, ...isBare ? [inlet.loop] : []];
+        const loopFor = (rating, curve) => way ? HEATED * VOLTAGE / (TRIPS[curve] * rating) - 2 * way.ohms : null;
+        const isKnown = Boolean(way) && measured.every(Boolean), highest = Math.max(...measured.map(Number));
+        let [current = null, curve = null] = [fitting[0]], isSlow = false;
+        if (isKnown && fitting.length) {
+            const pairs = fitting.flatMap(rating => ['C', 'B'].map(letter => [rating, letter])), sure = pairs.find(([rating, letter]) => highest <= loopFor(rating, letter));
+            [current, curve] = sure || [current, 'B'];
+            if (current < fitting[0]) limits.loop = current;
+            isSlow = !sure;
+        }
+        const fault = greatestFault(board, inlet);
+        return {
+            current, least, greatest, limits: Object.fromEntries(Object.entries(limits).filter(([, rating]) => rating < Infinity)), curve, isSlow,
+            loops: current && way ? {B: loopFor(current, 'B'), C: loopFor(current, 'C')} : null,
+            poles: !isSure ? null : three ? '3' : to.some(one => isLit(one) && one.wet) ? '2' : '1', leakage, breaking: fault,
+            missing: [...isSure ? [] : ['phases'], ...line.laying ? [] : ['laying'], ...line.load ? [] : ['load'], ...isKnown ? [] : ['loop']]
+        };
+    }
+
+    // «C16 + УЗО 30 мА» for the window
+    function describe(choice) {
+        if (!choice) return '—';
+        const {current, least, limits, curve, isSlow, loops, poles, leakage} = choice, most = Math.min(...Object.values(limits));
+        if (!current) return `нет: нагрузке нужно ${least ? `${least}\u00a0А` : 'больше 63\u00a0А'}, а здесь можно не больше ${most}\u00a0А`;
+        const upTo = (letter, words = '') => loops?.[letter] > 0 ? `${letter} ${words}до ${comma(Math.floor(loops[letter] * 100) / 100)}\u00a0Ом` : '';
+        const name = `${poles && poles !== '1' ? poles + 'P ' : ''}${curve || ''}${current}${curve ? '' : '\u00a0А'}`, letters = curve ? '' : [upTo('C', 'при петле '), upTo('B', loops?.C > 0 ? '' : 'при петле ')].filter(Boolean).join(', ');
+        return name + (letters && `: ${letters}`) + (limits.loop ? ' из-за петли' : '') + (isSlow ? ', но замыкание в конце линии отключится не сразу' : '') + (leakage ? ` + УЗО${leakage > 1 ? ` ${leakage}\u00a0мА` : ''}` : '');
+    }
+
     // ---- remarks ----
 
-    const exceeds = (need, rating) => need > rating + 1e-6; // 16.000000000000004 A are 16 A
     const amps = (list, watts = one => one.line.load / (one.three ? 3 : 1)) => Math.hypot(total(list.map(watts)), total(list.map(one => watts(one) * Math.sqrt(1 / (one.line.cos || 1) ** 2 - 1)))) / VOLTAGE;
 
     // Which loads every breaker carries: device → its lines, also those of the boards behind it. A line to another board with a load of its
@@ -401,6 +462,6 @@ const circuitCalc = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {DWELLINGS, OHMS, reaches, farthest, results, supply, greatestFault, check, inletOf};
+    return {DWELLINGS, OHMS, reaches, farthest, results, choose, describe, supply, greatestFault, check, inletOf};
 })();
 if (typeof module !== 'undefined') module.exports = circuitCalc;

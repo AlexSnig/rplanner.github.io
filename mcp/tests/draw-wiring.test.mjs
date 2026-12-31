@@ -73,6 +73,23 @@ test('a preview counts the lines too, with the load that they are given', async 
   assert((await rules(4600)).includes('must:load_breaker'), '20 A for 16 A');
 });
 
+test('a preview without devices tells the breaker for every line, and what is drawn with them passes', async () => {
+  const { devices, lines: [sockets, light], ...rest } = whole(), lines = [{ ...sockets, laying: 'C' }, { ...light, laying: 'C' }].map(({ device, ...line }) => line);
+  const { breakers } = await call('draw_wiring', { ...rest, lines, preview: true });
+  assert.deepEqual(breakers.map(({ name, current_a, curve, poles, rcd_ma, greatest_by_code_a, limits_a, missing }) => [name, current_a, curve, poles, rcd_ma, greatest_by_code_a, limits_a, missing]), [
+    ['Розетки', 16, null, '1', 30, 20, { cable: 20, owner: 16, socket: 16 }, ['load', 'loop']], ['Світло', 10, null, '1', null, 16, { cable: 16, owner: 10 }, ['load', 'loop']],
+  ]);
+  assert(breakers.every(({ loop_up_to_ohm: { B, C } }) => B > C && C > 0));
+  const board = { ...rest.board, earthing: 'TN-S', loop: 0.4, loop_n: 0.4 }, measured = (await call('draw_wiring', { ...rest, board, lines, preview: true })).breakers;
+  assert.deepEqual(measured.map(({ curve, breaking_ka, loop_up_to_ohm, missing }) => [curve, breaking_ka, loop_up_to_ohm, missing]), [['C', 0.7, undefined, ['load']], ['C', 0.7, undefined, ['load']]]);
+  const drawn = await call('draw_wiring', {
+    ...rest, board, devices: [{ key: 'rcd', kind: 'rcd', poles: '2', current: 40, leakage: measured[0].rcd_ma, rcd_type: 'A' }, ...measured.map(({ current_a, curve, poles }, i) => ({ key: 'q' + i, kind: 'breaker', from: 'rcd', current: current_a, curve, poles, breaking: 6 }))],
+    lines: lines.map((line, i) => ({ ...line, device: 'q' + i }))
+  });
+  assert.deepEqual(drawn.findings.filter(({ rule }) => /breaker|laying|owner|fault|loop|breaking|socket_rcd/.test(rule)), []);
+  await undo();
+});
+
 test('a path into a cable of the user is refused with everything else', async () => {
   const into = { cables: [cable('good', 'wire_3_25', shield, sockets[0]), cable('bad', 'wire_3_25', shield, sockets[1], users)] };
   await refused(() => call('draw_wiring', into), new RegExp(`Cable "bad": this path would join "${usersCable}"`));

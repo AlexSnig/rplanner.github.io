@@ -2665,12 +2665,24 @@ const agentCommands = (() => {
         }
     });
 
+    // The breaker that the codes ask for, for agents. null = the line has no power cable.
+    function breakerOf(result, survey, reach, consumers) {
+        const choice = circuitCalc.choose(result, survey, reach, consumers), down = (value, digits = 2) => value === null ? null : Math.floor(value * 10 ** digits) / 10 ** digits;
+        if (!choice) return null;
+        const {current, least, greatest, limits, curve, isSlow, loops, poles, leakage, breaking, missing} = choice;
+        return {
+            current_a: current, curve, poles, rcd_ma: leakage, breaking_ka: breaking && Math.ceil(breaking / 100) / 10, least_a: least, greatest_by_code_a: greatest, limits_a: limits,
+            ...(!curve && loops && {loop_up_to_ohm: {B: down(loops.B), C: down(loops.C)}}), ...(isSlow && {trips_at_once: false}), missing
+        };
+    }
+    const BREAKER = '"breaker" of a line = what the codes ask for, whatever stands there now (ПУЕ:2026 3.1.32, ДБН 7.24, 7.25, 7.27, 8.4): "current_a" = the greatest rating within "limits_a" (the cable by the code, what the owner installs, an ordinary socket, a loop too high for a greater one), null = none fits the load, so the cable must be thicker or the line divided; "rcd_ma" = the RCD it needs, true = any; "curve" is null until the loops are measured: "loop_up_to_ohm" tells up to which loop B and C trip at once; "missing" = what to ask the user for, until then the worst case counts';
+
     define('get_line_calculations', {
         kind: 'read',
-        description: 'Calculates every line of the boards from the drawing. "current_a" goes by the load, or by the rating of the breaker while "load" is not given ("basis"). "voltage_drop_percent" is from the inlet to the farthest point; "drop_is_highest_possible" tells that a load is missing or phases may be unequal. "fault_a" and "fault_neutral_a" = short circuit L-PE and L-N there, "trip_a" = current that surely trips the breaker at once, "highest_loop_ohm" = the greatest impedance of either loop at the board with which it still does. "supply" = design power and current of the dwelling by ДБН В.2.5-23:2025, 6.1. null = something is missing: a measured loop, a load, the kind of the dwelling. Set them with set_board and set_board_lines, and never make them up: ask the user. check_boards tells which results break a rule.',
+        description: 'Calculates every line of the boards from the drawing. "current_a" goes by the load, or by the rating of the breaker while "load" is not given ("basis"). "voltage_drop_percent" is from the inlet to the farthest point; "drop_is_highest_possible" tells that a load is missing or phases may be unequal. "fault_a" and "fault_neutral_a" = short circuit L-PE and L-N there, "trip_a" = current that surely trips the breaker at once, "highest_loop_ohm" = the greatest impedance of either loop at the board with which it still does. "supply" = design power and current of the dwelling by ДБН В.2.5-23:2025, 6.1. null = something is missing: a measured loop, a load, the kind of the dwelling. Set them with set_board and set_board_lines, and never make them up: ask the user. check_boards tells which results break a rule. ' + BREAKER + '.',
         run(args, bridge) {
             manager_lining.project_update_length();
-            const survey = boardModel.survey(), reach = circuitCalc.reaches(survey), results = circuitCalc.results(survey, reach);
+            const survey = boardModel.survey(), reach = circuitCalc.reaches(survey), results = circuitCalc.results(survey, reach), consumers = boardChecks.drawn();
             const known = (value, digits = 2, way = Math.round) => value === null || value === undefined ? null : way(value * 10 ** digits) / 10 ** digits;
             return {
                 revision: bridge.revisionOf(bridge.copy()),
@@ -2679,10 +2691,10 @@ const agentCommands = (() => {
                     return {
                         id: board.id, name: board.name, loop_ohm: known(inlet.loop, 4), loop_n_ohm: known(inlet.loopN, 4), greatest_fault_a: known(circuitCalc.greatestFault(board, inlet), 0),
                         supply: supply && {power_kw: known(supply.power), current_a: known(supply.current, 1), power_factor: supply.cos, phases: supply.phases, allowed_kw: board.allowed ?? null},
-                        lines: results.filter(result => result.board === board).map(({line, three, current, basis, metres, whole, drop, why, trip, fault, faultN, highestLoop}) => ({
+                        lines: results.filter(result => result.board === board).map(result => [result, breakerOf(result, survey, reach, consumers)]).map(([{line, three, current, basis, metres, whole, drop, why, trip, fault, faultN, highestLoop}, breaker]) => ({
                             id: line.id, number: line.number, name: line.name, phases: three ? 3 : 1, current_a: known(current, 1), basis, to_farthest_point_m: known(metres), ...(whole && {all_cables_counted: true}),
                             voltage_drop_percent: known(drop), ...(why.length && {drop_is_highest_possible: true}), trip_a: trip, fault_a: known(fault, 0, Math.floor), fault_neutral_a: known(faultN, 0, Math.floor),
-                            highest_loop_ohm: known(highestLoop, 2, Math.floor)
+                            highest_loop_ohm: known(highestLoop, 2, Math.floor), breaker
                         }))
                     };
                 })
@@ -2749,7 +2761,7 @@ const agentCommands = (() => {
 
     define('set_board_devices', {
         kind: 'edit',
-        description: 'Add devices to a board, or change those whose "id" is given. Chain them with "from". An RCD may feed several breakers; a surge protection device (spd) is a branch and feeds nothing. New devices go last; "order" rearranges them. Ratings are never guessed: ask the user or leave them out.',
+        description: 'Add devices to a board, or change those whose "id" is given. Chain them with "from". An RCD may feed several breakers; a surge protection device (spd) is a branch and feeds nothing. New devices go last; "order" rearranges them. Never guess a rating: take what "breaker" of get_line_calculations gives for the line, ask the user for what it misses, or leave it out.',
         input: {
             board: text('Board ID'),
             devices: list(object({
@@ -2913,7 +2925,7 @@ const agentCommands = (() => {
         destructive: true, // "may_extend", and an entry of "lines" or "devices" with "id"
         description: 'Draw the wiring of many devices as one undo step: junction boxes, power cables, light groups, and the devices and lines of one board. Either all of it is drawn or nothing. '
             + 'Cables and light groups that are on the plan already stay exactly as they are: a path that would join one is refused, unless "may_extend" names it. '
-            + 'With "preview": true nothing stays on the plan, and the reply tells the metres and what check_boards would find: compare variants this way and show them to the user before drawing. '
+            + 'With "preview": true nothing stays on the plan, and the reply tells the metres and what check_boards would find: compare variants this way and show them to the user before drawing. With "lines" it tells the breaker for each of them too, see get_line_calculations: leave "device" out, look, then draw with "devices". '
             + 'Cables that meet at a socket or a lamp become one cable; at a board or a junction box each stays a cable of its own.',
         input: {
             boxes: list(object({key: KEY, name: {enum: ['electric_box_wall', 'electric_box'], description: 'electric_box_wall = in a wall (default), electric_box = free, on the ceiling or the floor'},
@@ -3083,6 +3095,10 @@ const agentCommands = (() => {
             const keysFor = id => [...cablesOf].flatMap(([key, ids]) => ids.includes(id) && typeof key === 'string' ? [key] : []), totals = {};
             for (const id of own) totals[CABLES_SOCKET[id].type] = round((totals[CABLES_SOCKET[id].type] || 0) + metresOf(id));
             const report = {...(ways.length && {routes: ways}), cables: own.map(id => ({...(!preview && {id}), keys: keysFor(id), type: CABLES_SOCKET[id].type, length_with_lifting_m: metresOf(id)})), metres_by_type: totals};
+            if (lines.length) {
+                const survey = boardModel.survey(), reach = circuitCalc.reaches(survey), consumers = boardChecks.drawn();
+                report.breakers = circuitCalc.results(survey, reach).filter(found => found.board.id === result.board).map(found => ({number: found.line.number, name: found.line.name, ...breakerOf(found, survey, reach, consumers)}));
+            }
             if (board) report.findings = boardFindings().filter(finding => finding.board === result.board).map(({level, rule, clause, text, line}) => ({level, rule, clause, text, ...(!preview && line && {line})}));
             return preview ? {preview: 'Nothing has been drawn. Repeat the call without "preview" to draw it.', boxes: Object.fromEntries([...placed].map(([key, id]) => [key, position(ITEMS[id].props.pc)])), ...report} : {...result, ...report};
         }
