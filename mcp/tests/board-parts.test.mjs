@@ -71,8 +71,9 @@ test('the earth of sockets is counted by frames, and every line has its own', as
   const { board } = await call('set_board', { name: 'ЩО-2', item: symbol });
   await call('set_board_lines', { board, lines: ['chain', 'near', 'far', 'drawn', 'light'].map(name => ({ name, cables: cables[name] })) });
   const counted = async () => (await call('get_board_parts', { board })).connectors;
-  // Line 1 needs one in each back box of the pair and two in the frame of three. The socket without a cable hangs on its left neighbour, over the switch.
-  assert.deepEqual(await counted(), [{ wago: '221-413', conductors: 3, up_to_mm2: 4, count: 8, lines: {}, earth_in_sockets: { 1: 4, 2: 1, 3: 1, 4: 1, 5: 1 } }]);
+  // Line 1 needs one in each back box of the pair and two in the frame of three. In the mixed frame the lone socket hangs on the one beside it, and without
+  // the cable of line 3 both hang on the first one, over the switch.
+  assert.deepEqual(await counted(), [{ wago: '221-413', conductors: 3, up_to_mm2: 4, count: 8, lines: {}, earth_in_sockets: { 1: 4, 3: 2, 4: 1, 5: 1 } }]);
   await call('delete_objects', { collection: 'cables_socket', ids: cables.far });
   assert.deepEqual((await counted()).map(({ count, earth_in_sockets }) => [count, earth_in_sockets]), [[8, { 1: 4, 2: 2, 4: 1, 5: 1 }]]);
 });

@@ -142,46 +142,57 @@ test('in a box the cores are joined the way the circuit goes', () => {
   assert.deepEqual(joined('1', ['wire_3_100', to(['C', ['other'], ['other']])]), ['У коробках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
 });
 
+// Sockets that a cable goes to, A2 = the second one in frame A: {A1: how many ends of the cable come there}. A2: 'A1' = no cable goes there, a jumper from A1 does.
+const feeds = sockets => ({ sockets: Object.entries(sockets).map(([id, own]) => ({ id, frame: id[0], place: Number(id[1]), ...(own in sockets ? { from: own } : { ends: own }) })) });
+
 test('the earth of a chain is joined in every back box where the chain goes on', () => {
-  // [frame, ends of the cable that come there, sockets they go to, their neighbours without a cable]
-  const feeds = (...frames) => ({ sockets: Object.fromEntries(frames.map(([frame, ends, joined, alone = []]) => [frame, { ends, joined, alone }])) });
-  const one = (type, ...frames) => joined('1', [type, feeds(...frames)]);
+  const one = (type, sockets) => joined('1', [type, feeds(sockets)]);
   // Three sockets in a chain: cable, cable and a tail in the first two. The core goes straight to the last socket, and to a single one.
-  assert.deepEqual(one('wire_3_25', ['A', 2, ['a']], ['B', 2, ['b']], ['C', 1, ['c']]), ['2 × 221-413']);
-  assert.deepEqual(one('wire_3_25', ['A', 1, ['a']]), []);
-  assert.deepEqual(one('wire_3_25', ['A', 3, ['a']]), ['1 × 221-415'], 'the cable branches in the back box');
+  assert.deepEqual(one('wire_3_25', { A1: 2, B1: 2, C1: 1 }), ['2 × 221-413']);
+  assert.deepEqual(one('wire_3_25', { A1: 1 }), []);
+  assert.deepEqual(one('wire_3_25', { A1: 3 }), ['1 × 221-415'], 'the cable branches in the back box');
   // A frame of three at the end of a cable: two jumpers. In the middle of a chain the cable comes in at one side and goes on at the other.
-  assert.deepEqual(one('wire_3_25', ['A', 1, ['a'], ['b', 'c']]), ['2 × 221-413']);
-  assert.deepEqual(one('wire_3_25', ['A', 2, ['a'], ['b', 'c']]), ['3 × 221-413']);
-  assert.deepEqual(one('wire_3_25', ['A', 3, ['a'], ['b']]), ['1 × 221-413', '1 × 221-415']);
-  // The chain goes on as another cable, from the same socket or from its neighbour in the frame.
-  const [toA, fromA, toB] = [['a'], ['a'], ['b']].map(own => ['wire_3_25', { ends: ['A'], ...feeds(['A', 1, own]) }]), fromPanel = ([type, more]) => [type, { ...more, ends: ['panel', 'A'] }];
-  assert.deepEqual(joined('1', fromPanel(toA), fromA), ['1 × 221-413']);
-  assert.deepEqual(joined('1', fromPanel(toA), toB), ['2 × 221-413']);
-  // Two sockets of a frame with a cable each from the board, directly or through a box, need no jumper. A jumper may be drawn as a cable too.
-  assert.deepEqual(joined('1', fromPanel(toA), fromPanel(toB)), []);
-  assert.deepEqual(joined('1', fromPanel(toA), [toB[0], { ...toB[1], ends: ['A', 'box'] }], ['wire_3_25', { ends: ['panel', 'box'] }]), []);
-  assert.deepEqual(joined('1', fromPanel(toA), ['wire_3_25', { ends: ['A'], ...feeds(['A', 2, ['a', 'b']]) }]), ['1 × 221-413']);
-  // A cable of two cores has no earth. The thickest wire chooses the connector, and three phases still have one earth.
-  assert.deepEqual(one('wire_2_25', ['A', 2, ['a']], ['B', 1, ['b']]), []);
-  assert.deepEqual(joined('1', toA, ['wire_2_25', fromA[1]]), []);
-  assert.deepEqual(joined('1', ['wire_3_60', toA[1]], ['wire_3_40', fromA[1]]), ['1 × 221-613']);
-  assert.deepEqual(joined('3', ['wire_5_40', feeds(['A', 2, ['a']], ['B', 1, ['b']])]), ['1 × 221-413']);
-  assert.deepEqual(one('wire_3_100', ['A', 2, ['a']], ['B', 1, ['b']]), ['У підрозетниках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
-  assert.deepEqual(one('wire_3_100', ['A', 1, ['a']]), []);
+  assert.deepEqual(one('wire_3_25', { A1: 1, A2: 'A1', A3: 'A1' }), ['2 × 221-413']);
+  assert.deepEqual(one('wire_3_25', { A1: 2, A2: 'A1', A3: 'A1' }), ['3 × 221-413']);
+  assert.deepEqual(one('wire_3_25', { A1: 3, A2: 'A1' }), ['1 × 221-413', '1 × 221-415']);
+  // A cable of two cores has no earth. Three phases still have one earth.
+  assert.deepEqual(one('wire_2_25', { A1: 2, B1: 1 }), []);
+  assert.deepEqual(joined('3', ['wire_5_40', feeds({ A1: 2, B1: 1 })]), ['1 × 221-413']);
+  assert.deepEqual(one('wire_3_100', { A1: 2, B1: 1 }), ['У підрозетниках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);
+  assert.deepEqual(one('wire_3_100', { A1: 1 }), []);
+});
+
+test('a jumper joins the sockets of a frame only where no cable joins them', () => {
+  const cable = (sockets, ends = [], type = 'wire_3_25') => [type, { ...feeds(sockets), ends: ['A', ...ends] }], feeder = ['wire_3_25', { ends: ['panel', 'box'] }];
+  // The chain goes on as another cable, from the same socket or from its neighbour in the frame, near or far.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, B1: 1 })), ['1 × 221-413']);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1, B1: 1 })), ['2 × 221-413']);
+  assert.deepEqual(joined('1', cable({ A1: 1, A2: 'A1' }, ['panel']), cable({ A4: 1, A3: 'A4', B1: 1 })), ['4 × 221-413']);
+  // Two sockets with a cable each from the board, directly or through a box, need no jumper. Then every back box has the wires of its own cables.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1 }, ['panel'])), []);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A2: 1 }, ['box']), feeder), []);
+  assert.deepEqual(joined('1', feeder, cable({ A1: 3, B1: 1, C1: 1 }, ['box']), cable({ A2: 1 }, ['box'])), ['1 × 221-415']);
+  assert.deepEqual(joined('1', cable({ A1: 1, A2: 'A1' }, ['panel']), cable({ A4: 1, A3: 'A4' }, ['panel'])), ['2 × 221-413']);
+  // A jumper may be drawn as a cable too.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, A2: 1 })), ['1 × 221-413']);
+  // The thickest wire of a back box chooses the connector, and a row with jumpers has wires of one thickness.
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel'], 'wire_3_60'), cable({ A1: 1, B1: 1 }, [], 'wire_3_40')), ['1 × 221-613']);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel'], 'wire_3_60'), cable({ A2: 1, B1: 1 }, [], 'wire_3_40')), ['2 × 221-613']);
+  assert.deepEqual(joined('1', cable({ A1: 2, B1: 1 }, ['panel'], 'wire_3_60'), cable({ A2: 2, C1: 1 }, ['panel'])), ['1 × 221-413', '1 × 221-613']);
+  assert.deepEqual(joined('1', cable({ A1: 1 }, ['panel']), cable({ A1: 1, B1: 1 }, [], 'wire_2_25')), []);
 });
 
 test('the sheet tells the connectors of boxes from those of back boxes', () => {
-  const [a, b] = [line(breaker(null)), line(breaker(null))], comes = (...joined) => ({ ends: joined.length, joined, alone: [] });
+  const [a, b] = [line(breaker(null)), line(breaker(null))];
   for (const [id, cable] of [[a, 'c1'], [a, 'c2'], [b, 'c3'], [b, 'c4']]) boards.assign(cable, id);
   // Two lines in one frame, a socket each: only the second goes on from there. In the box of the first line three cables meet.
-  const given = wiring(['c1', 'wire_3_25', [], { ...to(['X', ['other'], ['other'], ['other']]), sockets: { A: comes('a') } }], ['c2', 'wire_utp', [], { sockets: { A: comes('a') } }],
-    ['c3', 'wire_3_25', [], { sockets: { A: comes('b') } }], ['c4', 'wire_3_25', [], { sockets: { A: comes('b'), B: comes('z') } }]);
+  const given = wiring(['c1', 'wire_3_25', [], { ...to(['X', ['other'], ['other'], ['other']]), ...feeds({ A1: 1 }) }], ['c2', 'wire_utp', [], feeds({ A1: 1 })],
+    ['c3', 'wire_3_25', [], feeds({ A2: 1 })], ['c4', 'wire_3_25', [], feeds({ A2: 1, B1: 1 })]);
   assert.deepEqual(list(given).connectors.map(({ article, count, lines, sockets }) => [article, count, [...lines], [...sockets]]), [['221-413', 4, [[1, 3]], [[2, 1]]]]);
   const print = given => sheets(board, given)[0].svg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(print(given), /З'єднувач WAGO 221 на 3 проводи, до 4 мм² коробки ліній: Л1 \(3\); земля в підрозетниках ліній: Л2 \(1\) 4 221-413/);
   assert.match(print(given), /WAGO: фаза в коробці.*WAGO в підрозетниках/);
-  const chain = wiring(['c1', 'wire_3_25', [], { sockets: { A: { ends: 2, joined: ['a'], alone: [] } } }]);
+  const chain = wiring(['c1', 'wire_3_25', [], feeds({ A1: 2 })]);
   assert.match(print(chain), / земля в підрозетниках ліній: Л1 \(1\) 1 221-413/);
   assert.doesNotMatch(print(chain), /коробки ліній|фаза в коробці/);
 });

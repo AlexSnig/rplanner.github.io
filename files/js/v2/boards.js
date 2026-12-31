@@ -538,18 +538,21 @@ const boards = (() => {
         return found;
     }
 
-    // Sockets of a cable by their frame, or by the item when there is no frame: {item: {ends, joined, alone}}. "joined" = vertexes of those that it
-    // goes to, "ends" = how many of its ends come there. "alone" = their neighbours in the frame without any cable: such a socket is fed by the
-    // nearest one that has a cable, first of all by the left one. "fed" = vertexes of all power cables.
+    // Sockets of a cable: {id, frame, place, ends} for each one that it goes to. "id" = the vertex, "place" = its number in the frame, "ends" = how
+    // many ends of the cable come there. Their neighbours in the frame without any cable are fed by a jumper from the nearest socket that has
+    // one, from the left one if two are as near: {id, frame, place, from}. "fed" = vertexes of all power cables.
     function socketsOf(cable, fed) {
-        const own = new Set(cable.vertexes.map(({id}) => id)), found = {};
-        for (const item of new Set([...own].map(itemOf))) {
-            const posts = ITEMS[item]?.props.socket_group, vertexes = posts?.length ? posts.map(({id}) => `${item}|s|${id}`) : [item];
-            const row = vertexes.filter(id => SOCKETS.includes(nameAt(id))), joined = row.filter(id => own.has(id));
-            const feederOf = id => row.slice(0, row.indexOf(id)).findLast(id => fed.has(id)) || row.find(id => fed.has(id));
-            if (joined.length) found[item] = {ends: joined.flatMap(id => cable.getConnectedVertexes(id)).length, joined, alone: row.filter(id => !fed.has(id) && own.has(feederOf(id)))};
-        }
-        return found;
+        const own = new Set(cable.vertexes.map(({id}) => id));
+        return [...new Set([...own].map(itemOf))].flatMap(frame => {
+            const posts = ITEMS[frame]?.props.socket_group, row = posts?.length ? posts.map(({id}) => `${frame}|s|${id}`) : [frame];
+            const isSocket = id => SOCKETS.includes(nameAt(id)), sources = row.filter(id => isSocket(id) && fed.has(id));
+            return row.flatMap((id, place) => {
+                if (!isSocket(id)) return [];
+                if (own.has(id)) return [{id, frame, place, ends: cable.getConnectedVertexes(id).length}];
+                const far = source => Math.abs(row.indexOf(source) - place), [from] = [...sources].sort((one, other) => far(one) - far(other));
+                return !fed.has(id) && own.has(from) ? [{id, frame, place, from}] : [];
+            });
+        });
     }
 
     // For the core: IDs of everything a cable is joined to, and of the boxes and boards where it has a free point.

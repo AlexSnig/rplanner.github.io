@@ -27,6 +27,33 @@ test('a cable may have several points of one box, and the way on begins at any o
   }
 });
 
+test('a socket without a cable hangs on the nearest one in its frame that has a cable', () => {
+  const board = boards.setBoard({ name: 'ЩО-1' });
+  // Places in the frame that each cable feeds, one of these cables to each of the given places.
+  const fed = (names, ...places) => {
+    const cables = places.map(place => ({
+      id: 'c' + place, type: 'wire_3_25', items: {}, vertexes: [{ id: 'n' + place, type: 'node', point: { x: 0, y: 0 } }, { id: 'frame|s|p' + place, type: 'electrospot' }],
+      matrix: [[null, {}], [{}, null]], updateCablesLength() {}, getConnectedVertexes: () => ['n' + place],
+    }));
+    Object.assign(globalThis, {
+      global_tools: {}, CABLES_SOCKET: Object.fromEntries(cables.map(cable => [cable.id, cable])),
+      ITEMS: { frame: { props: { name: 'socket_group', socket_group: names.map((name, i) => ({ id: 'p' + i, name })) } } },
+    });
+    try {
+      const lines = cables.map(({ id }) => { const line = boards.setLine(board.id, {}).id; boards.assign(id, line); return line; });
+      const survey = boards.survey();
+      return lines.map(id => survey.lines.get(id).cables[0].sockets.map(({ place }) => place));
+    } finally {
+      for (const name of ['global_tools', 'CABLES_SOCKET', 'ITEMS']) delete globalThis[name];
+    }
+  };
+  const [one, ip44] = ['socket', 'socket_ip44'];
+  assert.deepEqual(fed([one, ip44, one, one], 0, 3), [[0, 1], [2, 3]]);
+  assert.deepEqual(fed([one, one, one], 0, 2), [[0, 1], [2]], 'the left one if both are as near');
+  assert.deepEqual(fed([one, 'light_switch', one, one], 0, 3), [[0], [2, 3]], 'a switch takes a place in the frame');
+  assert.deepEqual(fed(['socket_tv', one, 'socket_usb', one], 3), [[1, 3]], 'what has no earth is not counted');
+});
+
 test('devices form a tree and a loop is refused', () => {
   const { id } = boards.setBoard({ name: ' ЩО-1 ' });
   const add = (kind, from, fields) => boards.setDevice(id, { kind, from, ...fields }).id;

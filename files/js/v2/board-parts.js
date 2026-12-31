@@ -203,26 +203,45 @@ const boardParts = (() => {
         return [...(wide ? share(single, 3).map(own => own + wide) : [single]), others.length + lamps.length, earth, ...(keys ? share(back, keys).map(own => own + 1) : [])].filter(wires => wires > 1);
     }
 
-    // The earth in the back boxes of the sockets on one line: [{mm2, joints}] by frames, "joints" = how many wires meet in every box that needs a
-    // connector. The phase and the neutral go on through the terminals of a socket. The earth must not depend on them, so it branches off: the
-    // cable that comes, the one that goes on or a jumper to the next socket of the frame, and a tail to the socket. Where nothing goes on, the
-    // core goes straight to the terminal. A jumper joins what no cable joins on the drawing. All wires of a frame are shared out evenly: a cable
-    // comes in at one side and goes on at the other.
+    // Things that are joined to one another, directly or through others. join() tells whether it was news.
+    function joiner() {
+        const above = new Map(), rootOf = id => above.has(id) ? rootOf(above.get(id)) : id;
+        const join = (one, other) => {
+            const [from, to] = [one, other].map(rootOf);
+            if (from !== to) above.set(from, to);
+            return from !== to;
+        };
+        return {join, rootOf};
+    }
+
+    // The earth in the back boxes of the sockets on one line: [{mm2, joints}], "joints" = how many wires meet in every box that needs a connector.
+    // The phase and the neutral go on through the terminals of a socket. The earth must not depend on them, so it branches off: the cable that
+    // comes, the one that goes on or a jumper to the next socket of the frame, and a tail to the socket. Where nothing goes on, the core goes
+    // straight to the terminal.
     function earths(cables) {
-        const frames = new Map();
-        let groups = []; // of points that the cables join: boards, boxes, sockets
+        const drawn = joiner(), jumpers = joiner(), found = new Map(), before = new Map(), rows = new Map();
         for (const {ends, sockets, mm2} of cables) {
-            const own = [...ends.filter(id => !sockets[id]), ...Object.values(sockets).flatMap(({joined}) => joined)], met = groups.filter(group => own.some(point => group.has(point)));
-            groups = [...groups.filter(group => !met.includes(group)), new Set([...own, ...met.flatMap(group => [...group])])];
-            for (const [id, {ends, joined, alone}] of Object.entries(sockets)) {
-                const frame = frames.get(id) || {ends: 0, joined: new Set(), alone: new Set(), mm2: 0};
-                frames.set(id, {ends: frame.ends + ends, joined: new Set([...frame.joined, ...joined]), alone: new Set([...frame.alone, ...alone]), mm2: Math.max(frame.mm2, mm2)});
+            const points = [...ends.filter(id => sockets.every(({frame}) => frame !== id)), ...sockets.filter(({from}) => !from).map(({id}) => id)];
+            for (const point of points) drawn.join(point, points[0]);
+            for (const socket of sockets) {
+                const known = found.get(socket.id);
+                found.set(socket.id, {...socket, ends: (socket.ends || 0) + (known?.ends || 0), mm2: Math.max(mm2, known?.mm2 || 0)});
             }
         }
-        return [...frames.values()].map(({ends, joined, alone, mm2}) => {
-            const count = joined.size + alone.size, jumpers = new Set([...joined].map(id => groups.find(group => group.has(id)))).size - 1 + alone.size;
-            const wires = count + ends + 2 * jumpers; // a tail to every socket, the cables, both ends of the jumpers
-            return {mm2, joints: Array.from({length: count}, (_, i) => Math.floor((wires + i) / count)).filter(own => own > 2)};
+        // A jumper feeds a socket without a cable, and it joins two parts of the line that no cable joins on the drawing.
+        for (const {id, frame, from} of [...found.values()].sort((one, other) => one.place - other.place)) {
+            if (from) jumpers.join(id, from);
+            else {
+                if (before.has(frame) && drawn.join(id, before.get(frame))) jumpers.join(id, before.get(frame));
+                before.set(frame, id);
+            }
+        }
+        for (const socket of found.values()) rows.set(jumpers.rootOf(socket.id), [...rows.get(jumpers.rootOf(socket.id)) || [], socket]);
+        // The wires of a row with jumpers are shared out evenly. The drawing may bring both ends of a cable to its first socket, but in the wall
+        // the cable comes in at one side of the row and goes on at the other.
+        return [...rows.values()].map(row => {
+            const wires = row.reduce((sum, {ends}) => sum + ends, 3 * row.length - 2); // the cables, a tail to every socket, both ends of the jumpers
+            return {mm2: Math.max(...row.map(({mm2}) => mm2)), joints: row.map((_, i) => Math.floor((wires + i) / row.length)).filter(own => own > 2)};
         });
     }
 
@@ -231,7 +250,7 @@ const boardParts = (() => {
         const found = new Map(), thick = {lines: new Set(), sockets: new Set()};
         for (const line of board.lines) {
             const boxes = new Map(), withEarth = [];
-            for (const {type, ends, branches = {}, sockets = {}} of survey.lines.get(line.id).cables) {
+            for (const {type, ends, branches = {}, sockets = []} of survey.lines.get(line.id).cables) {
                 const {cores, mm2} = checks.sectionOf(type) || {};
                 if (!cores) continue;
                 for (const [id, ends] of Object.entries(branches)) boxes.set(id, [...boxes.get(id) || [], ...ends.map(end => ({...end, cores, mm2}))]);
