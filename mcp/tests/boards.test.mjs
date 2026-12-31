@@ -59,6 +59,29 @@ test('a plan without boards keeps no trace of them', async () => {
   assert.equal(await page.isVisible('#wiring_free'), false, 'who does not use boards is not told about lines');
 });
 
+test('a board that stands on the plan is in the window before anybody fills it', async () => {
+  await openWindow();
+  const tabs = page.locator('#boards_tabs button'), text = () => page.innerText('#boards_content');
+  assert.deepEqual(await tabs.evaluateAll(all => all.map(({ dataset }) => dataset.key)), ['symbol:' + symbol, 'symbol:' + garageSymbol, 'add']);
+  assert.match(await text(), /стоит на плане, но ещё не наполнен/);
+  await field('symbol:' + garageSymbol).click();
+  await page.waitForFunction(id => document.querySelector(`[data-key="symbol:${id}"]`).ariaPressed === 'true', garageSymbol);
+  await field('create').click();
+  await page.waitForFunction(() => document.querySelector('#boards_tabs [data-key^="tab:"]'));
+  assert.deepEqual((await report()).map(({ item }) => item), [garageSymbol], 'the tab that was open, not the first one');
+  assert.deepEqual((await call('get_boards')).symbols_without_board, [symbol]);
+  assert.equal(await field('symbol:' + symbol).count(), 1, 'the other one still waits');
+  // An agent fills the board whose tab is open.
+  await field('symbol:' + symbol).click();
+  await field('create').waitFor();
+  await page.evaluate(() => document.activeElement.blur());
+  await call('get_overview');
+  const { board } = await call('set_board', { item: symbol });
+  await page.waitForFunction(id => document.querySelector(`[data-key="tab:${id}"]`)?.ariaPressed === 'true', board);
+  await closeWindow();
+  await call('delete_from_boards', { ids: (await report()).map(({ id }) => id) });
+});
+
 test('an agent fills a board in one step', async () => {
   main = (await call('set_board', { item: symbol, places: 12 })).board;
   const { devices } = await call('set_board_devices', { board: main, devices: [

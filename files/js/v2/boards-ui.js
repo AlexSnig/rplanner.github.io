@@ -3,7 +3,7 @@
 const boardsUi = (() => {
     let dialog, tabs, content;
     let shown = null; // ID of the open board
-    let symbol = null; // ID of a symbol that has no board yet, when the window was opened from it
+    let symbol = null; // ID of a symbol that has no board yet, when its tab is open
     let selected = null; // ID of the device whose fields are open
     let message = '';
     let checksOpen = true;
@@ -19,6 +19,9 @@ const boardsUi = (() => {
     };
     const throughBox = id => titleOf(id) + ' (через коробку)';
     const isSymbol = item => boards.SYMBOLS.includes(item?.props?.name);
+    const boardAt = id => boards.all().find(({item}) => item === id);
+    // Boards that stand on the plan, but nobody has said yet what is in them.
+    const symbolsWithoutBoard = () => Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boardAt(id));
 
     // Names come from the user and from files, so they only ever become text nodes.
     function el(tag, {key, ...props} = {}, ...children) {
@@ -80,12 +83,18 @@ const boardsUi = (() => {
         timer = 0;
         if (!dialog.open) return;
         if (shown && !boards.all().some(({id}) => id === shown)) shown = null; // it was undone or deleted by an agent
-        if (symbol && !isSymbol(ITEMS[symbol])) symbol = null;
+        const waiting = symbolsWithoutBoard();
+        if (symbol && !waiting.includes(symbol)) {
+            shown ??= boardAt(symbol)?.id ?? null; // an agent has made it, or the symbol is gone
+            symbol = null;
+        }
         if (!shown && !symbol) shown = boards.all()[0]?.id ?? null;
+        if (!shown && !symbol) symbol = waiting[0] ?? null;
         const focus = dialog.contains(document.activeElement) && document.activeElement.dataset.key;
         const scroll = content.scrollTop;
         tabs.replaceChildren(
             ...boards.all().map(({id, name}) => button('tab:' + id, name || 'Щит', () => open(id), {ariaPressed: String(id === shown)})),
+            ...waiting.map(id => button('symbol:' + id, symbolTitle(id), () => open(null, id), {className: 'boards_waiting', ariaPressed: String(id === symbol), title: 'Стоит на плане, но ещё не наполнен'})),
             button('add', '＋ Щит', () => commit(() => { create(); }))
         );
         content.replaceChildren(...shown ? contents(boards.get(shown)) : [empty()]);
@@ -99,7 +108,7 @@ const boardsUi = (() => {
 
     function create(item = null) {
         // The only symbol on the plan that has no board yet is this board: without it nobody knows which cables leave the board.
-        const free = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(board => board.item === id));
+        const free = symbolsWithoutBoard();
         if (!item && free.length === 1) [item] = free;
         shown = boards.setBoard({item}).id;
         symbol = selected = null;
@@ -107,8 +116,8 @@ const boardsUi = (() => {
 
     function empty() {
         return el('p', {className: 'boards_empty'},
-            symbol ? `«${symbolTitle(symbol)}» пока без наполнения. ` : 'В проекте пока нет щитов. ',
-            button('create', 'Создать щит', () => commit(() => create(symbol))));
+            symbol ? `«${symbolTitle(symbol)}» стоит на плане, но ещё не наполнен: не указаны аппараты и линии. ` : 'На плане и в проекте пока нет щитов. ',
+            button('create', symbol ? 'Наполнить щит' : 'Создать щит', () => commit(() => create(symbol))));
     }
 
     function contents(board) {
@@ -403,9 +412,9 @@ const boardsUi = (() => {
             el('p', {className: 'boards_hint', textContent: 'Чтобы привязать кабель, откройте лист «Электропроводка», нажмите на кабель правой кнопкой и выберите «Линия». Кабели после распределительной коробки подхватят её сами.'}));
     }
 
-    function open(id = null) {
+    function open(id = null, item = null) {
         shown = id;
-        symbol = null;
+        symbol = item;
         selected = null;
         show();
     }
@@ -427,9 +436,8 @@ const boardsUi = (() => {
         const row = document.getElementById('cm-furniture--board');
         row.style.display = isSymbol(item) ? '' : 'none';
         row.onclick = () => {
-            const board = boards.all().find(board => board.item === item.props.id);
-            open(board?.id);
-            if (!board) symbol = item.props.id;
+            const board = boardAt(item.props.id);
+            open(board?.id, board ? null : item.props.id);
         };
     }
 
@@ -453,7 +461,7 @@ const boardsUi = (() => {
             ...meets.length > 1 ? [group('Через коробку', meets.map(id => [id, throughBox(id)]))] : [],
             ...boards.all().sort((a, b) => near(a) - near(b)).map(board =>
                 group(board.name || 'Щит', [...board.lines.map(line => [line.id, boards.lineTitle(line)]), ['board:' + board.id, '＋ Новая линия']])),
-            ...ends.filter(id => isSymbol(ITEMS[id]) && !boards.all().some(({item}) => item === id))
+            ...ends.filter(id => isSymbol(ITEMS[id]) && !boardAt(id))
                 .map(id => group(symbolTitle(id), [['symbol:' + id, '＋ Новый щит и линия']]))
         );
         const isTaken = current && (current.inherited || meets.length === 1 && meets[0] === current.line && isBehindBox(cable.id));
