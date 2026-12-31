@@ -648,3 +648,204 @@ test('the new fields are checked, saved and cleaned', () => {
   boards.setLine(board, { id, cos: null });
   assert.deepEqual(['allowed' in boards.get(board), 'cos' in boards.get(board).lines[0]], [false, false]);
 });
+
+// ---- the choice of a breaker ----
+
+const chosen = id => calc.choose(result(id), survey(), reach, consumers);
+const named = id => { const { current, curve, poles, leakage } = chosen(id); return [current, curve, poles, leakage]; };
+
+test('a breaker for ordinary lines before anything is measured', () => {
+  const sockets = line(null, 'wire_3_25', 10, { laying: 'C' }), light = line(null, 'wire_3_15', 13, { laying: 'C', ends: ['lamp', 'switch'] });
+  assert.deepEqual([named(sockets), named(light)], [[16, null, '1', 30], [10, null, '1', null]]);
+  const { limits, least, greatest, loops, missing, breaking } = chosen(sockets);
+  assert.deepEqual([limits, least, greatest, missing, breaking], [{ cable: 20, owner: 16 }, null, 20, ['load', 'earthing', 'loop', 'loop_n'], null]); // 1.45 * 20 <= 1.3 * 27
+  const far = line(null, 'wire_3_25', 135, { laying: 'C' }), farthest = line(null, 'wire_3_25', 350, { laying: 'C' }); // 2.0007 Ω and 5.187 Ω there and back
+  assert.deepEqual([chosen(far).current, chosen(far).limits.loop, chosen(farthest).current, chosen(farthest).obstacle], [13, 13, null, 'loop']); // B16 needs 1.917 Ω, B13 2.359, B6 5.111
+  near(loops.B, 1.7685); // 2/3 * 230 / 80 - 2 * 10 m * 7.41 Ω/km
+  near(loops.C, 0.8101); // 2/3 * 230 / 160 - 0.1482
+  assert.deepEqual(chosen(light).limits, { cable: 16, owner: 10 }); // 1.45 * 16 <= 1.3 * 19.5
+});
+
+test('the measured loops decide between C, B and a smaller rating', () => {
+  const id = line(null, 'wire_3_25', 10, { laying: 'C' });
+  for (const [loop, expected] of [[0.8, [16, 'C']], [0.82, [16, 'B']], [1.76, [16, 'B']], [1.8, [13, 'B']], [4.9, [6, 'B']], [6, [null, null]]]) {
+    loops(loop);
+    assert.deepEqual([named(id).slice(0, 2), chosen(id).obstacle], [expected, loop > 5 ? 'loop' : null], loop + ' Ω');
+  }
+  loops(1.8);
+  assert.deepEqual(chosen(id).limits, { cable: 20, owner: 16, loop: 13 });
+  loops(5, 0.5); // sockets have an RCD, so a fault to earth trips that and the loop L-PE does not matter
+  assert.deepEqual(named(id).slice(0, 2), [16, 'C']);
+});
+
+test('light gets an RCD where a breaker alone does not trip at a fault to earth, whatever protects it now', () => {
+  const light = line(null, 'wire_3_15', 10, { laying: 'C', ends: ['lamp'] });
+  loops(2, 0.4);
+  assert.deepEqual(named(light), [10, 'B', '1', null]); // 2/3 * 230 / 50 - 0.242 = 2.82 Ω
+  loops(30, 0.4); // 5 A at a fault to earth
+  assert.deepEqual(named(light), [10, 'C', '1', true]);
+  loops(2, 0.4);
+  boards.setLine(board, { id: light, device: add('rcbo', null, { poles: '1N', current: 10, curve: 'C', leakage: 30 }) });
+  assert.deepEqual(named(light), [10, 'B', '1', null], 'the RCD that stands there does not count');
+});
+
+test('the earthing system decides about the RCD', () => {
+  const light = line(null, 'wire_3_15', 10, { laying: 'C', ends: ['lamp'] }), sockets = line(null, 'wire_3_25', 10, { laying: 'C' });
+  loops(20, 0.4);
+  boards.setBoard({ id: board, earthing: 'TT' });
+  assert.deepEqual([named(light), named(sockets)], [[10, 'C', '1', true], [16, 'C', '1', 30]]);
+  assert.deepEqual(chosen(sockets).missing, ['load']);
+  near(chosen(sockets).breaking, 632.5, 0.1); // 1.1 * 230 / 0.4, in TT the loop L-PE goes through the ground
+  boards.setBoard({ id: board, loop: null });
+  assert.deepEqual([named(light), chosen(light).missing], [[10, 'C', '1', true], ['load']], 'nobody has to measure what no breaker trips at');
+  boards.setBoard({ id: board, earthing: 'TN-C', loop: 0.4 });
+  assert.deepEqual([named(light), chosen(sockets).current, chosen(sockets).obstacle], [[10, 'C', '1', null], null, 'tn_c']);
+  loops(30, 0.4);
+  assert.equal(chosen(light).obstacle, 'loop', 'no RCD can help here');
+});
+
+test('a loop that is measured already rules out what it cannot trip', () => {
+  const light = line(null, 'wire_3_15', 10, { laying: 'C', load: 1000, ends: ['lamp'] });
+  boards.setBoard({ id: board, loop_n: 6 });
+  assert.deepEqual([chosen(light).current, chosen(light).obstacle], [null, 'loop']); // 24.6 A, and B6 needs 30 A
+  boards.setBoard({ id: board, loop_n: 3 });
+  assert.deepEqual([named(light).slice(0, 2), chosen(light).limits.loop], [[8, null], 8]); // B10 needs 2.82 Ω, B8 3.59
+  loops(30, null);
+  assert.deepEqual(named(light), [10, null, '1', true]);
+});
+
+test('the breaking capacity counts all three phases, though a meter does not tell its poles', () => {
+  const feeder = line(add('breaker', null, { poles: '3', current: 25, curve: 'B' }), 'wire_5_60', 5), second = boards.setBoard({ name: 'ЩО-2', fed_by: feeder, loop: 0.07, loop_n: 0.07, earthing: 'TN-S' }).id;
+  const id = line(add('meter', null, {}, second), 'wire_5_25', 5, { to: second, laying: 'C', load: 6000, ends: ['other'] });
+  assert.deepEqual([named(id).slice(0, 3), chosen(id).obstacle], [[16, 'C', '3'], null]);
+  near(chosen(id).breaking, 7228.6, 0.1); // 2 * 1.1 * 230 / 0.07
+});
+
+test('the breaking capacity waits for both loops', () => {
+  const id = line(null, 'wire_3_25', 10, { laying: 'C' });
+  boards.setBoard({ id: board, loop_n: 0.06, earthing: 'TN-S' });
+  assert.deepEqual([chosen(id).curve, chosen(id).breaking, chosen(id).missing], ['C', null, ['load', 'loop']]);
+  loops(0.04, 0.06);
+  near(chosen(id).breaking, 6325, 0.1); // 1.1 * 230 / 0.04
+});
+
+test('the load and the way of laying give the range', () => {
+  const id = line(null, 'wire_3_40', 10, { laying: 'C', load: 5000, ends: ['other'] });
+  assert.deepEqual([chosen(id).least, chosen(id).greatest, named(id)[0]], [25, 32, 32]); // 5000 / 230 = 21.7 A; 1.45 * 32 > 1.3 * 36 = 46.8 is 46.4
+  boards.setLine(board, { id, laying: 'A2' });
+  assert.deepEqual([chosen(id).least, chosen(id).greatest, chosen(id).current, chosen(id).loops], [25, 20, null, null]);
+  boards.setLine(board, { id, laying: null, load: null });
+  assert.deepEqual([chosen(id).greatest, chosen(id).missing], [20, ['laying', 'load', 'earthing', 'loop', 'loop_n']]); // the worst way counts
+  loops(0.3);
+  boards.setLine(board, { id, laying: 'C', load: 5000 });
+  boards.setLine(board, { id, load: 7360 }); // 32 A exactly
+  assert.deepEqual([chosen(id).least, named(id)[0]], [32, 32]);
+});
+
+test('the thinnest cable, the sockets and the rooms count', () => {
+  const thick = line(null, 'wire_3_40', 5, { laying: 'C' });
+  consumers.set(cables.at(-1).id, [{ kind: 'socket', wet: false, name: 'socket' }]);
+  assert.deepEqual([chosen(thick).limits, chosen(thick).current], [{ cable: 32, socket: 16 }, 16]);
+  consumers.set(cables.at(-1).id, [{ kind: 'socket', wet: false, name: 'socket_power' }]);
+  assert.equal(chosen(thick).current, 32);
+  const mixed = line(null, 'wire_3_25', 5, { laying: 'C' });
+  cables.push({ id: 'thin', type: 'wire_3_15', title: '', length: 2, ends: [] });
+  boards.setLine(board, { id: mixed, cables: [cables.at(-2).id, 'thin'] });
+  assert.equal(chosen(mixed).current, 10);
+  const bath = line(null, 'wire_3_15', 5, { laying: 'C', ends: ['lamp'] });
+  consumers.set(cables.at(-1).id, [{ kind: 'lamp', wet: true, name: 'lightspot' }]);
+  assert.deepEqual(named(bath), [10, null, '2', 30]);
+  const heat = line(null, 'wire_3_25', 5, { laying: 'C', ends: ['heat'] });
+  assert.equal(chosen(heat).leakage, true);
+});
+
+test('five cores are three phases only when the breaker says so', () => {
+  loops(0.07);
+  const free = line(null, 'wire_5_25', 5, { laying: 'C', load: 8280, ends: ['other'] }); // 36 A on one phase, 12 A on each of three
+  const { current, poles, breaking, least, greatest, obstacle, missing } = chosen(free);
+  assert.deepEqual([current, poles, breaking, least, greatest, obstacle, missing], [null, null, null, null, 20, 'phases', ['phases', 'earthing']]);
+  boards.setLine(board, { id: free, device: add('breaker', null, { poles: '3' }) });
+  assert.deepEqual([named(free), chosen(free).least], [[16, 'C', '3', null], 13]);
+  near(chosen(free).breaking, 7228.6, 0.1); // 2 * 1.1 * 230 / 0.07
+  const three = line(add('breaker', null, { poles: '3' }), 'wire_5_25', 5, { laying: 'B2', ends: ['other'] });
+  assert.deepEqual([chosen(three).poles, chosen(three).greatest], ['3', 16]);
+  const one = line(add('breaker', null, { poles: '1' }), 'wire_5_15', 5, { laying: 'C', ends: ['lamp'] });
+  assert.deepEqual([chosen(one).poles, chosen(one).current], ['1', 10]);
+  assert.equal(chosen(line(null, 'wire_utp', 5)), null);
+});
+
+test('a thin branch, a bathroom and heating', () => {
+  const id = line(null, 'wire_3_25', 5, { laying: 'C', load: 230, ends: ['lamp'] });
+  cables.push({ id: 'thin', type: 'wire_2_07', title: '', length: 2, ends: [] });
+  boards.setLine(board, { id, cables: [cables.at(-2).id, 'thin'] });
+  consumers.set('thin', [{ kind: 'switch', wet: false }]);
+  assert.deepEqual([chosen(id).current, chosen(id).obstacle], [null, 'section']);
+  consumers.set('thin', [{ kind: 'strip', wet: false }]); // the driver stands before it
+  assert.deepEqual([chosen(id).current, chosen(id).obstacle], [16, null]);
+  const of = (...points) => { const id = line(null, 'wire_3_15', 5, { laying: 'C' }); consumers.set(cables.at(-1).id, points); const { poles, leakage, afdd } = chosen(id); return [poles, leakage, afdd]; };
+  assert.deepEqual(of({ kind: 'lamp', wet: false }, { kind: 'switch', wet: true }), ['1', 30, false]);
+  assert.deepEqual(of({ kind: 'lamp', wet: true }), ['2', 30, true]);
+  assert.deepEqual(of({ kind: 'socket', wet: true }), ['1', 30, true]);
+  assert.deepEqual(of({ kind: 'heat', wet: false }), ['1', true, true]);
+});
+
+// Every breaker there is, tried by the two checks: the choice has to be the greatest one that they let pass, and none has to mean none.
+test('no greater breaker than the chosen one passes the checks', () => {
+  const checks = require('../files/js/v2/board-checks.js'), OF_THE_CABLE = ['no_spd', 'drop', 'no_earth'];
+  const points = {
+    light: [{ kind: 'lamp', wet: false }], sockets: [{ kind: 'socket', wet: false, name: 'socket' }], power: [{ kind: 'socket', wet: false, name: 'socket_power' }], bath: [{ kind: 'lamp', wet: true }, { kind: 'socket', wet: true, name: 'socket_ip44' }],
+    outside: [{ kind: 'lamp', wet: false }, { kind: 'switch', wet: true }], heat: [{ kind: 'heat', wet: false }]
+  };
+  let count = 0;
+  const found = { none: 0, some: 0 };
+  for (const [type, metres] of [['wire_3_15', 12], ['wire_3_25', 30], ['wire_3_60', 12], ['wire_5_25', 12]]) for (const laying of [null, 'C']) for (const to of Object.keys(points))
+    for (const [earthing, loop, loop_n] of [['TN-S', 0.4, 0.4], ['TN-C-S', 2, 0.5], ['TN-S', 30, 0.4], ['TT', 20, 0.4], ['TN-C', 0.4, 0.4], ['TN-C', 9, 0.4], ['TN-S', 1.5, 1.5], ['TN-S', 9, 9], ['TN-S', null, 6], ['TN-S', 30, null], ['TN-C', 30, null]]) for (const load of [1000, 5000]) {
+      boards.load({});
+      [cables, reach, consumers] = [[], new Map(), new Map()];
+      board = boards.setBoard({ name: 'ЩО-1', earthing, loop, loop_n }).id;
+      const poles = type.startsWith('wire_5') ? '3' : '1', id = line(poles === '3' ? add('breaker', null, { poles }) : null, type, metres, { laying, load });
+      consumers.set(cables[0].id, points[to]);
+      const choice = chosen(id), scene = [type, laying, to, earthing, loop, loop_n, load, JSON.stringify(choice)].join(' ');
+      const complaints = (current, curve, leakage) => {
+        for (const { id } of boards.get(board).devices.slice()) boards.remove(id);
+        const rcd = leakage ? add('rcd', null, { poles: poles === '3' ? '4' : '2', current: 63, leakage, rcd_type: 'A' }) : null;
+        let device = add('breaker', rcd, { poles: choice.poles, current, curve, breaking: choice.breaking ? Math.ceil(choice.breaking / 100) / 10 : 10 });
+        if (choice.afdd) device = add('afdd', device, { current: 63 });
+        boards.setLine(board, { id, device });
+        return [...checks.check(survey(), consumers), ...remarks()].filter(({ level, rule }) => (level === 'must' || ['owner_limit', 'socket_rating', 'fault_neutral', 'laying'].includes(rule)) && !OF_THE_CABLE.includes(rule)).map(({ rule }) => rule);
+      };
+      if (choice.current) assert.deepEqual(complaints(choice.current, choice.curve || 'B', choice.leakage === true ? 300 : choice.leakage), [], scene);
+      for (const rating of checks.RATINGS.filter(rating => rating > (choice.current || 0))) for (const leakage of [null, 30]) { // B trips wherever C does
+        assert.notDeepEqual(complaints(rating, 'B', leakage), [], `B${rating} ${leakage} would do: ${scene}`);
+        count++;
+      }
+      found[choice.current ? 'some' : 'none']++;
+    }
+  assert(found.some > 200 && found.none > 100 && count > 3000, JSON.stringify({ ...found, count }));
+});
+
+test('the choice in words', () => {
+  const words = id => calc.describe(chosen(id)).replace(/\u00a0/g, ' ');
+  const id = line(null, 'wire_3_25', 10, { laying: 'C' }), light = line(null, 'wire_3_15', 10, { laying: 'C', ends: ['lamp'] });
+  assert.equal(words(id), '16 А: C при петле до 0,81 Ом, B до 1,76 Ом + УЗО 30 мА');
+  loops(0.5);
+  assert.deepEqual([words(id), words(light)], ['C16 + УЗО 30 мА', 'C10']);
+  loops(1.8);
+  assert.equal(words(id), 'B13 из-за петли + УЗО 30 мА');
+  loops(6);
+  assert.equal(words(light), 'нет: замыкание в конце линии не отключит сразу даже B6');
+  boards.setLine(board, { id: light, load: 3000 });
+  assert.equal(words(light), 'нет: нагрузке нужно 16 А, а здесь можно не больше 10 А');
+  boards.setLine(board, { id: light, load: 20000 });
+  assert.equal(words(light), 'нет: нагрузке нужно больше 63 А, а здесь можно не больше 10 А');
+  assert.equal(calc.describe(null), '—');
+  boards.setBoard({ id: board, earthing: 'TN-C' });
+  assert.equal(words(id), 'нет: нужно УЗО, а в TN-C его ставить запрещено. Сначала нужен отдельный PE');
+  loops(20, 0.4);
+  boards.setBoard({ id: board, earthing: 'TT' });
+  boards.setLine(board, { id: light, load: 500 });
+  assert.equal(words(light), 'C10 + УЗО');
+  consumers.set(cables[1].id, [{ kind: 'lamp', wet: true }]);
+  assert.equal(words(light), '2P C10 + УЗО 30 мА + УЗДП');
+  assert.equal(words(line(null, 'wire_5_15', 5)), 'нет: укажите полюса автомата, без них неизвестно, сколько фаз в пяти жилах');
+});

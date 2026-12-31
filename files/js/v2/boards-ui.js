@@ -254,16 +254,19 @@ const boardsUi = (() => {
         const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
         const known = (value, digits, unit) => value === null ? '—' : value.toFixed(digits).replace('.', ',') + unit;
         const pick = (field, first) => labelled(boards.SUPPLY[field].title, choice(field, [['', first], ...Object.entries(boards.SUPPLY[field].values)], board[field], value => set({[field]: value})));
-        const head = ['Линия', 'Нагрузка, Вт', 'cos φ', 'Ток', 'Путь', 'Потеря', 'КЗ L–PE', 'КЗ L–N', 'Нужно автомату', 'Петля не больше'];
+        const head = ['Линия', 'Нагрузка, Вт', 'cos φ', 'Ток', 'Путь', 'Потеря', 'КЗ L–PE', 'КЗ L–N', 'Нужно автомату', 'Петля не больше', 'Автомат по нормам'];
         const measured = (field, title, above) => labelled(title, number(field, board[field], value => set({[field]: value}), {min: 0.01, max: 2000, placeholder: board[field] || !above ? 'измерьте' : known(above, 2, '')}));
-        const rows = circuitCalc.results(survey, reach).filter(result => result.board === board).map(({line, current, basis, metres: way, drop, why, fault, faultN, trip, highestLoop}) => {
+        const consumers = boardChecks.drawn();
+        const rows = circuitCalc.results(survey, reach).filter(result => result.board === board).map(result => {
+            const {line, current, basis, metres: way, drop, why, fault, faultN, trip, highestLoop} = result;
             const put = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));
             return [
                 boards.lineTitle(line),
                 number('load:' + line.id, line.load, load => put({load}), {min: 1, max: 1000000, className: 'boards_number', ariaLabel: 'Нагрузка линии ' + line.number}),
                 number('cos:' + line.id, line.cos, cos => put({cos}), {min: 0.1, max: 1, className: 'boards_number', placeholder: '1', ariaLabel: 'cos φ линии ' + line.number}),
                 known(current, 1, ' А') + (basis === 'breaker' ? ' (автомат)' : ''), known(way, 1, ' м'), (drop !== null && why.length ? 'до ' : '') + known(drop, 1, ' %'),
-                known(fault, 0, ' А'), known(faultN, 0, ' А'), known(trip, 0, ' А'), highestLoop === null ? '—' : highestLoop > 0 ? known(Math.floor(highestLoop * 100) / 100, 2, ' Ом') : 'линия слишком длинная'
+                known(fault, 0, ' А'), known(faultN, 0, ' А'), known(trip, 0, ' А'), highestLoop === null ? '—' : highestLoop > 0 ? known(Math.floor(highestLoop * 100) / 100, 2, ' Ом') : 'линия слишком длинная',
+                circuitCalc.describe(circuitCalc.choose(result, survey, reach, consumers))
             ];
         });
         const power = supply && (supply.power ? `Расчётная мощность ввода ${known(supply.power, 1, ' кВт')}` + (supply.current ? `, ток ${known(supply.current, 1, ' А')}${supply.phases === 3 ? ' на фазу' : ''} при cos φ ${known(supply.cos, 2, '')}.` : '.')
@@ -281,7 +284,7 @@ const boardsUi = (() => {
             el('div', {className: 'boards_table'}, el('table', {},
                 el('thead', {}, el('tr', {}, ...head.map(textContent => el('th', {textContent})))),
                 el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map(cell => el('td', {}, cell))))))),
-            el('p', {className: 'boards_hint', textContent: 'Пока нагрузка не указана, линия считается нагруженной на весь автомат. Путь — до самой дальней точки со всеми подъёмами, для света ещё и к выключателю. Потеря напряжения считается от ввода, для тёплых жил. Токи короткого замыкания (КЗ) — в конце линии, с запасом на нагрев жил. Расчёт не заменяет измерений после монтажа.'}));
+            el('p', {className: 'boards_hint', textContent: 'Пока нагрузка не указана, линия считается нагруженной на весь автомат. Путь — до самой дальней точки со всеми подъёмами, для света ещё и к выключателю. Потеря напряжения считается от ввода, для тёплых жил. Токи короткого замыкания (КЗ) — в конце линии, с запасом на нагрев жил. Автомат по нормам — наибольший номинал, который защищает кабель (ПУЭ:2026, п. 3.1.32), но не больше принятого у вас и не больше 16 А для обычных розеток. Пока прокладка не указана, берётся худшая. Характеристику решает измеренная петля. Расчёт не заменяет измерений после монтажа.'}));
     }
 
     // ---- the diagram and the rail ----

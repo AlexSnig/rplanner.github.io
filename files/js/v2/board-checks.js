@@ -28,6 +28,9 @@ const boardChecks = (() => {
     const highest = (laying, loaded, mm2) => RATINGS.findLast(current => protects(current, laying, loaded, mm2));
     const OWNER = {1.5: 10, 2.5: 16}; // what the owner of this fork installs, stricter than the norm for most ways of laying
 
+    // An ordinary socket is made for 16 A: ПУЕ:2026, 6.6.21.
+    const SOCKET = 16, isOrdinary = name => ['socket', 'socket_ip44', 'floor_socket', 'ceiling_socket'].includes(name);
+
     const SECTIONS = {'05': 0.5, '07': 0.75, 15: 1.5, 25: 2.5, 40: 4, 60: 6, 100: 10};
 
     const SOCKETS = ['socket', 'socket_ip44', 'socket_power', 'socket_380', 'floor_socket', 'ceiling_socket'];
@@ -171,6 +174,10 @@ const boardChecks = (() => {
                         const mm2 = thinnest(wires.filter(wire => MM2.includes(wire.mm2) && (phases(wire) === 3 ? 3 : 2) === loaded));
                         if (mm2 < Infinity) overload(say, breaker, line.laying, loaded, mm2);
                     }
+                    // For a thinner cable the limit of the owner says the same already.
+                    if (breaker.current > SOCKET && thinnest(wires) > 2.5 && to.some(({name}) => isOrdinary(name))) {
+                        say('advice', 'socket_rating', 'ПУЕ:2026 п. 6.6.21', `${nameOf(breaker)} больше 16\u00a0А, на которые рассчитана обычная розетка: перегрузку розетки он не отключит.`);
+                    }
                 }
 
                 // ---- on every other supply ----
@@ -290,6 +297,6 @@ const boardChecks = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {highest, check, sectionOf, hasBreaker, hasRcd, bathrooms, drawn};
+    return {highest, check, sectionOf, hasBreaker, hasRcd, bathrooms, drawn, isOrdinary, RATINGS, OWNER, SOCKET, MM2};
 })();
 if (typeof module !== 'undefined') module.exports = boardChecks;

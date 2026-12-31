@@ -145,6 +145,10 @@ test('the window shows the calculation and takes the loads', async () => {
   const section = page.locator('.boards_calculation'), row = section.locator('tbody tr').first();
   assert.match(await section.innerText(), /Расчётная мощность ввода 5,0 кВт, ток 23,6 А/);
   assert.match(await row.innerText(), /13,0 А/);
+  // 13 A need 16 A at least, and that is the most for 2.5 mm² laid in the worst way. The loop L-N of 0.9 Ω is too high for C.
+  const { breaker } = await calculated(line);
+  assert.deepEqual([breaker.current_a, breaker.least_a, breaker.greatest_by_code_a, breaker.curve, breaker.rcd_ma, breaker.missing], [16, 16, 16, 'B', 30, ['laying']]);
+  assert.match(await row.innerText(), /B16 \+ УЗО 30\sмА/);
   const load = section.locator(`[data-key="load:${line}"]`);
   await load.fill('2300');
   await load.press('Enter');
