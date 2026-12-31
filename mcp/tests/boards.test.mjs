@@ -82,6 +82,69 @@ test('a board that stands on the plan is in the window before anybody fills it',
   await call('delete_from_boards', { ids: (await report()).map(({ id }) => id) });
 });
 
+test('the open tab and the plan behind the window stay as they were after a board is filled', async () => {
+  const pressed = key => page.waitForFunction(key => document.querySelector('#boards_tabs [aria-pressed="true"]').dataset.key.startsWith(key), key);
+  const step = async keys => {
+    await page.keyboard.press(keys);
+    await page.waitForFunction(() => !undo_redo_process && !document.querySelector('#planner_container.plan_change'));
+  };
+  await call('show_sheet', { sheet: 'sockets' });
+  const corner = await page.evaluate(id => ITEMS[id].props.pc, symbol);
+  await menuAt(corner.x, corner.y + 11); // the core takes this symbol for the selected one
+  await page.click('#cm-furniture--board');
+  await pressed('symbol:' + symbol);
+  await field('symbol:' + garageSymbol).click();
+  await pressed('symbol:' + garageSymbol);
+  await field('create').click();
+  await pressed('tab:');
+  // The pressed button is gone, so nothing in the window has the focus.
+  await page.keyboard.press('Delete');
+  assert.deepEqual(await page.evaluate(ids => ids.map(id => id in ITEMS), [symbol, garageSymbol]), [true, true], 'Delete does not reach the plan');
+  const [{ id: board, item }] = await report();
+  assert.equal(item, garageSymbol);
+  await step('Control+z');
+  await pressed('symbol:' + garageSymbol);
+  await step('Control+Shift+z');
+  await pressed('tab:' + board);
+  // A board without a symbol comes back to its tab too.
+  await page.evaluate(() => { boards.setBoard({ name: 'Подъезд' }); project.localSave(); });
+  const other = (await report()).find(({ name }) => name === 'Подъезд').id;
+  await field('tab:' + other).click();
+  await pressed('tab:' + other);
+  await page.evaluate(() => document.activeElement.blur());
+  await step('Control+z');
+  await pressed('tab:' + board);
+  await step('Control+Shift+z');
+  await pressed('tab:' + other);
+  await closeWindow();
+  await call('get_overview');
+  await call('delete_from_boards', { ids: [board, other] });
+});
+
+test('only a board that stays on the plan can be filled', async () => {
+  const waiting = async () => (await call('get_boards')).symbols_without_board;
+  const { ids: [old] } = await call('add_items', { sheet: 'init', items: [{ name: 'electric_shield_old', ...at(885, 450) }] });
+  assert((await waiting()).includes(old), 'an old board may stay');
+  await call('demolish', { items: [old] });
+  assert(!(await waiting()).includes(old), 'nobody fills a board that is taken down');
+  const twin = await place('electric_shield', 885, 300);
+  await openWindow();
+  const titles = await page.locator('#boards_tabs .boards_waiting').evaluateAll(all => all.map(({ dataset, textContent }) => [dataset.key, textContent]));
+  assert.deepEqual(titles.map(([key]) => key), [symbol, garageSymbol, twin].map(id => 'symbol:' + id));
+  assert.deepEqual(titles.slice(1).map(([, title]) => title.slice(-4)), [' (1)', ' (2)'], 'two boards of one kind are told apart');
+  await field('symbol:' + twin).click();
+  await page.waitForFunction(id => document.querySelector(`[data-key="symbol:${id}"]`).ariaPressed === 'true', twin);
+  await page.evaluate(() => document.activeElement.blur());
+  await call('get_overview');
+  await call('delete_objects', { collection: 'items', ids: [twin] });
+  await field('create').click(); // the tab is still open
+  await page.waitForFunction(() => document.querySelector('.boards_message').textContent.includes('щита на плане уже нет'));
+  assert.equal(await field('symbol:' + twin).count(), 0);
+  assert.deepEqual(await report(), [], 'no board for a symbol that is gone');
+  await closeWindow();
+  await call('delete_objects', { collection: 'items', ids: [old] });
+});
+
 test('an agent fills a board in one step', async () => {
   main = (await call('set_board', { item: symbol, places: 12 })).board;
   const { devices } = await call('set_board_devices', { board: main, devices: [

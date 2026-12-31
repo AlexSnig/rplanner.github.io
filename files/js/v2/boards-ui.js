@@ -3,7 +3,8 @@
 const boardsUi = (() => {
     let dialog, tabs, content;
     let shown = null; // ID of the open board
-    let symbol = null; // ID of a symbol that has no board yet, when its tab is open
+    let symbol = null; // ID of its symbol on the plan. The tab may show a symbol that has no board yet.
+    let gone = null; // ID of the board that undo or an agent has taken from the open tab. It may come back.
     let selected = null; // ID of the device whose fields are open
     let message = '';
     let checksOpen = true;
@@ -20,8 +21,6 @@ const boardsUi = (() => {
     const throughBox = id => titleOf(id) + ' (через коробку)';
     const isSymbol = item => boards.SYMBOLS.includes(item?.props?.name);
     const boardAt = id => boards.all().find(({item}) => item === id);
-    // Boards that stand on the plan, but nobody has said yet what is in them.
-    const symbolsWithoutBoard = () => Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boardAt(id));
 
     // Names come from the user and from files, so they only ever become text nodes.
     function el(tag, {key, ...props} = {}, ...children) {
@@ -71,7 +70,13 @@ const boardsUi = (() => {
         else if (!timer && dialog?.open) timer = setTimeout(render);
     }
 
+    // Two boards of one kind in one room, or in rooms without names, are told apart by a number.
     function symbolTitle(id) {
+        const title = plainTitle(id), twins = Object.keys(ITEMS).filter(other => isSymbol(ITEMS[other]) && plainTitle(other) === title);
+        return twins.length > 1 ? `${title} (${twins.indexOf(id) + 1})` : title;
+    }
+
+    function plainTitle(id) {
         const {props} = ITEMS[id];
         const room = ROOMS2[props.id_room]?.zones?.map(zone => zone.name).find(name => name && name !== 'none');
         return (global_tools[props.name]?.title || props.name) + (room ? ' · ' + room : '');
@@ -82,22 +87,29 @@ const boardsUi = (() => {
     function render() {
         timer = 0;
         if (!dialog.open) return;
-        if (shown && !boards.all().some(({id}) => id === shown)) shown = null; // it was undone or deleted by an agent
-        const waiting = symbolsWithoutBoard();
-        if (symbol && !waiting.includes(symbol)) {
-            shown ??= boardAt(symbol)?.id ?? null; // an agent has made it, or the symbol is gone
-            symbol = null;
+        const waiting = boards.unfilled();
+        const find = id => boards.all().find(board => board.id === id);
+        if (shown && !find(shown)) gone = shown;
+        // The tab stays at the same board after undo and redo, and at the same symbol when an agent makes its board.
+        let board = find(gone) ?? find(shown) ?? (symbol && boardAt(symbol));
+        if (!board && !waiting.includes(symbol)) {
+            [board] = boards.all();
+            [symbol = null] = waiting;
         }
-        if (!shown && !symbol) shown = boards.all()[0]?.id ?? null;
-        if (!shown && !symbol) symbol = waiting[0] ?? null;
+        shown = board?.id ?? null;
+        if (board) symbol = board.item;
+        if (shown === gone) gone = null;
         const focus = dialog.contains(document.activeElement) && document.activeElement.dataset.key;
         const scroll = content.scrollTop;
         tabs.replaceChildren(
             ...boards.all().map(({id, name}) => button('tab:' + id, name || 'Щит', () => open(id), {ariaPressed: String(id === shown)})),
-            ...waiting.map(id => button('symbol:' + id, symbolTitle(id), () => open(null, id), {className: 'boards_waiting', ariaPressed: String(id === symbol), title: 'Стоит на плане, но ещё не наполнен'})),
+            ...waiting.map(id => button('symbol:' + id, symbolTitle(id), () => open(null, id), {className: 'boards_waiting', ariaPressed: String(id === symbol), title: 'Стоит на плане, но ещё не наполнен. Этот же щит открывает пункт «Наполнение щита» в его меню на плане'})),
             button('add', '＋ Щит', () => commit(() => { create(); }))
         );
-        content.replaceChildren(...shown ? contents(boards.get(shown)) : [empty()]);
+        content.replaceChildren(
+            el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
+            ...board ? contents(board) : [empty()]
+        );
         content.scrollTop = scroll;
         if (focus) {
             const field = [...dialog.querySelectorAll('[data-key]')].find(node => node.dataset.key === focus);
@@ -108,10 +120,11 @@ const boardsUi = (() => {
 
     function create(item = null) {
         // The only symbol on the plan that has no board yet is this board: without it nobody knows which cables leave the board.
-        const free = symbolsWithoutBoard();
+        const free = boards.unfilled();
+        if (item && !free.includes(item)) throw new Error('этого щита на плане уже нет.'); // an agent has deleted it
         if (!item && free.length === 1) [item] = free;
         shown = boards.setBoard({item}).id;
-        symbol = selected = null;
+        gone = selected = null;
     }
 
     function empty() {
@@ -123,7 +136,6 @@ const boardsUi = (() => {
     function contents(board) {
         const survey = boards.survey();
         return [
-            el('p', {className: 'boards_message', textContent: message, role: 'status', hidden: !message}),
             settings(board), checks(board, survey), devices(board, survey), lines(board, survey), calculation(board, survey), sheets(board, survey), parts(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
         ];
     }
@@ -415,7 +427,7 @@ const boardsUi = (() => {
     function open(id = null, item = null) {
         shown = id;
         symbol = item;
-        selected = null;
+        gone = selected = null;
         show();
     }
 
@@ -434,11 +446,8 @@ const boardsUi = (() => {
 
     function boardMenu(item) {
         const row = document.getElementById('cm-furniture--board');
-        row.style.display = isSymbol(item) ? '' : 'none';
-        row.onclick = () => {
-            const board = boardAt(item.props.id);
-            open(board?.id, board ? null : item.props.id);
-        };
+        row.style.display = isSymbol(item) && (boardAt(item.props.id) || !item.props.demount) ? '' : 'none';
+        row.onclick = () => open(boardAt(item.props.id)?.id, item.props.id);
     }
 
     function cableMenu(cable) {
@@ -508,6 +517,8 @@ const boardsUi = (() => {
         const isUndo = event => (event.ctrlKey || event.metaKey) && event.code === 'KeyZ' && !event.target.matches('input:not([type="checkbox"])');
         for (const type of ['keydown', 'keyup', 'keypress']) {
             dialog.addEventListener(type, event => { if (!isUndo(event)) event.stopPropagation(); });
+            // Nothing in the window has the focus after a click past its fields, or when the pressed button is gone. Then keys go to the page behind it.
+            window.addEventListener(type, event => { if (dialog.open && !dialog.contains(event.target) && !isUndo(event)) event.stopPropagation(); }, true);
         }
         for (const type of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel', 'touchstart', 'touchmove', 'touchend', 'paste', 'copy', 'cut']) {
             dialog.addEventListener(type, event => event.stopPropagation(), {passive: true});

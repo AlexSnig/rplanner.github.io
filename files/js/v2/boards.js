@@ -440,6 +440,11 @@ const boards = (() => {
         changed();
     }
 
+    // Symbols of boards on the plan while nobody has said yet what is in them. A board marked for demolition is not waiting for that.
+    function unfilled() {
+        return Object.keys(ITEMS).filter(id => SYMBOLS.includes(ITEMS[id].props?.name) && !ITEMS[id].props.demount && !all().some(({item}) => item === id));
+    }
+
     // ---- cables ----
 
     // The junction box or the board where a vertex of a cable is, or null.
@@ -716,7 +721,7 @@ const boards = (() => {
 
     return {
         FIELDS, KINDS, LAYING, SUPPLY, SYMBOLS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, survey, outgoing, placeOf, itemsOf, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();
