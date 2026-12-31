@@ -202,9 +202,9 @@ const circuitCalc = (() => {
 
     // About the greatest current of a short circuit at the board, A. A fault between three phases is twice as strong as one to a neutral of the
     // same section. Close to a transformer the difference is smaller, with a thin neutral it is greater.
-    function greatestFault(board, {least: {loop, loopN}}) {
+    function greatestFault(board, {least: {loop, loopN}}, isThreePhase = isThreeInlet(board)) {
         const least = Math.min(loopN || Infinity, earthingOf(board) !== 'TT' && loop || Infinity);
-        return Number.isFinite(least) ? HIGHEST_VOLTAGE * VOLTAGE / least * (isThreeInlet(board) ? 2 : 1) : null;
+        return Number.isFinite(least) ? HIGHEST_VOLTAGE * VOLTAGE / least * (isThreePhase ? 2 : 1) : null;
     }
 
     // The poles of a meter are often left out. Then three poles or different phases behind it tell that all three come in.
@@ -257,9 +257,6 @@ const circuitCalc = (() => {
 
     // ---- the choice of a breaker ----
 
-    const SOCKET = 16; // A, what an ordinary socket is made for: ПУЕ 6.6.21
-    const ORDINARY = ['socket', 'socket_ip44', 'floor_socket', 'ceiling_socket'];
-
     // The breaker that a line needs, whatever stands there now: what is chosen here has to pass both checks. null = the line has no power cable.
     //   ПУЕ:2026, 3.1.32: IB <= In <= Iz, I2 <= 1.3 Iz. The load gives the least rating, the thinnest cable the greatest one; the rule of the
     //   owner and an ordinary socket may lower it. While nobody has said how the cable is laid, the worst way of laying counts.
@@ -279,7 +276,7 @@ const circuitCalc = (() => {
         const greatest = known.length ? Math.min(...known.map(({mm2, cores}) => checks.highest(line.laying || 'A2', three && cores === 5 ? 3 : 2, mm2))) : null;
         const limits = {
             cable: greatest ?? Infinity, owner: Math.min(...known.map(({mm2}) => checks.OWNER[mm2] ?? Infinity)),
-            socket: to.some(({name}) => ORDINARY.includes(name)) ? SOCKET : Infinity
+            socket: to.some(({name}) => checks.isOrdinary(name)) ? checks.SOCKET : Infinity
         };
         const need = line.load && phasesAreSure ? result.current : null, least = need && (checks.RATINGS.find(rating => !exceeds(need, rating)) ?? null);
         const most = Math.min(...Object.values(limits)), fitting = checks.RATINGS.filter(rating => rating <= most && !(need && exceeds(need, rating))).reverse();
@@ -298,19 +295,16 @@ const circuitCalc = (() => {
             afdd: has('heat') || to.some(one => one.wet && (one.kind === 'socket' || isLit(one))), breaking: null, obstacle, missing};
         for (const [name, rating] of Object.entries(limits)) if (rating === Infinity) delete limits[name];
         // Any of the two loops may give the greatest fault.
-        if (phasesAreSure && !missing.includes('loop') && loopN) choice.breaking = greatestFault(board, {least: closest});
+        if (phasesAreSure && !missing.includes('loop') && loopN) choice.breaking = greatestFault(board, {least: closest}, three || isThreeInlet(board)); // the poles of a meter before it may be left out
         if (obstacle) return choice;
 
         if (!way) return {...choice, current: fitting[0]};
-        if (loopN && (leakage || loop)) {
-            const variants = leakage ? [['C', leakage], ['B', leakage]] : [['C', null], ['B', null], ...isTNC ? [] : [['C', true], ['B', true]]];
-            const sure = fitting.flatMap(rating => variants.map(([curve, rcd]) => [rating, curve, rcd])).find(([rating, curve, rcd]) => Math.max(loopN, rcd ? 0 : loop) <= loopFor(rating, curve));
-            if (!sure) return {...choice, current: null, obstacle: 'loop'};
-            [choice.current, choice.curve, choice.leakage] = sure;
-        } else {
-            choice.current = fitting.find(rating => loopFor(rating, 'B') > 0) ?? null; // the cable alone may be too long
-            if (!choice.current) return {...choice, obstacle: 'loop'};
-        }
+        // One loop alone, or even the cable alone, may be too much for a rating. Which curve will do is clear only when every loop that counts is measured.
+        const variants = leakage ? [['C', leakage], ['B', leakage]] : [['C', null], ['B', null], ...isTNC ? [] : [['C', true], ['B', true]]];
+        const [rating, curve, rcd] = fitting.flatMap(rating => variants.map(([curve, rcd]) => [rating, curve, rcd]))
+            .find(([rating, curve, rcd]) => loopFor(rating, curve) > 0 && Math.max(loopN || 0, rcd ? 0 : loop || 0) <= loopFor(rating, curve)) || [];
+        if (!rating) return {...choice, obstacle: 'loop'};
+        Object.assign(choice, {current: rating, curve: loopN && (rcd || loop) ? curve : null, leakage: rcd});
         if (choice.current < fitting[0]) limits.loop = choice.current;
         choice.loops = {B: loopFor(choice.current, 'B'), C: loopFor(choice.current, 'C')};
         return choice;

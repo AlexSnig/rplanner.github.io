@@ -42,6 +42,17 @@ const goodBoard = () => {
   return { inlet, afdd, fire, group: add('rcd', fire, { poles: '2', current: 40, leakage: 30 }) };
 };
 
+test('an ordinary socket is not protected by more than 16 A', () => {
+  const { group } = goodBoard();
+  for (const [name, current, count] of [['socket', 20, 1], ['floor_socket', 20, 1], ['socket', 16, 0], ['socket_power', 32, 0]]) {
+    line(add('breaker', group, { poles: '1', current, curve: 'B' }), 'wire_3_60', [{ ...socket, name }]);
+    assert.equal(only('socket_rating').length, count, `${name} ${current} A`);
+    boards.remove(boards.get(board).lines.at(-1).id);
+  }
+  line(add('breaker', group, { poles: '1', current: 20, curve: 'B' }), 'wire_3_25', [{ ...socket, name: 'socket' }]);
+  assert.deepEqual([only('socket_rating').length, only('owner_limit').length], [0, 1], 'one remark is enough');
+});
+
 test('a board that follows the norm gets no remarks', () => {
   const { fire, group } = goodBoard();
   line(add('breaker', group, { poles: '1', current: 16, curve: 'C' }), 'wire_3_25', [socket, socket], [wetSocket]);
