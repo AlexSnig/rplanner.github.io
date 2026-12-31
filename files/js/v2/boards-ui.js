@@ -4,7 +4,7 @@ const boardsUi = (() => {
     let dialog, tabs, content;
     let shown = null; // ID of the open board
     let symbol = null; // ID of its symbol on the plan. The tab may show a symbol that has no board yet.
-    let gone = null; // ID of the board that undo or an agent has taken from the open tab. It may come back.
+    const gone = new Set(); // IDs of boards that undo or an agent has taken from the open tab. They may come back.
     let selected = null; // ID of the device whose fields are open
     let message = '';
     let checksOpen = true;
@@ -89,16 +89,17 @@ const boardsUi = (() => {
         if (!dialog.open) return;
         const waiting = boards.unfilled();
         const find = id => boards.all().find(board => board.id === id);
-        if (shown && !find(shown)) gone = shown;
+        if (shown && !find(shown)) gone.add(shown);
+        const back = [...gone].filter(find);
+        for (const id of back) gone.delete(id);
         // The tab stays at the same board after undo and redo, and at the same symbol when an agent makes its board.
-        let board = find(gone) ?? find(shown) ?? (symbol && boardAt(symbol));
+        let board = find(back[0] ?? shown) ?? (symbol && boardAt(symbol));
         if (!board && !waiting.includes(symbol)) {
             [board] = boards.all();
             [symbol = null] = waiting;
         }
         shown = board?.id ?? null;
         if (board) symbol = board.item;
-        if (shown === gone) gone = null;
         const focus = dialog.contains(document.activeElement) && document.activeElement.dataset.key;
         const scroll = content.scrollTop;
         tabs.replaceChildren(
@@ -124,7 +125,8 @@ const boardsUi = (() => {
         if (item && !free.includes(item)) throw new Error('этого щита на плане уже нет.'); // an agent has deleted it
         if (!item && free.length === 1) [item] = free;
         shown = boards.setBoard({item}).id;
-        gone = selected = null;
+        selected = null;
+        gone.clear();
     }
 
     function empty() {
@@ -427,7 +429,8 @@ const boardsUi = (() => {
     function open(id = null, item = null) {
         shown = id;
         symbol = item;
-        gone = selected = null;
+        selected = null;
+        gone.clear();
         show();
     }
 
@@ -516,9 +519,8 @@ const boardsUi = (() => {
         // Only undo and redo may pass, and only when they are not meant for the text of a field.
         const isUndo = event => (event.ctrlKey || event.metaKey) && event.code === 'KeyZ' && !event.target.matches('input:not([type="checkbox"])');
         for (const type of ['keydown', 'keyup', 'keypress']) {
-            dialog.addEventListener(type, event => { if (!isUndo(event)) event.stopPropagation(); });
-            // Nothing in the window has the focus after a click past its fields, or when the pressed button is gone. Then keys go to the page behind it.
-            window.addEventListener(type, event => { if (dialog.open && !dialog.contains(event.target) && !isUndo(event)) event.stopPropagation(); }, true);
+            // On the root of the page: nothing in the window has the focus after a click past its fields, or when the pressed button is gone.
+            document.documentElement.addEventListener(type, event => { if (dialog.open && !isUndo(event)) event.stopPropagation(); });
         }
         for (const type of ['mousedown', 'mousemove', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel', 'touchstart', 'touchmove', 'touchend', 'paste', 'copy', 'cut']) {
             dialog.addEventListener(type, event => event.stopPropagation(), {passive: true});
