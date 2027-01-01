@@ -78,12 +78,13 @@ export function openPlan(document) {
     ITEMS: map(plan.items, props => ({ props, polygon: outlineOf(props) })),
     ROOMS2: plan.rooms2 ?? {}, WALLS: plan.walls ?? {},
     CABLES_SOCKET: map(plan.cables_socket, cable => ({
-      ...cable, items: cable.items ?? {}, length_cables: cable.length, updateCablesLength() {},
+      ...cable, items: cable.items ?? {}, length_cables: cable.length,
       getConnectedVertexes(id) {
         const row = cable.matrix?.[cable.vertexes.findIndex(vertex => vertex.id === id)] ?? [];
         return cable.vertexes.filter((vertex, i) => row[i]).map(vertex => vertex.id);
       },
     })),
+    cableGeometry: { updateAll() {} }, // the ways up and down need the editor, and nothing here needs them
     CABLES_WARM_FLOOR: plan.cables_warm_floor ?? {},
     LED_STRIPS: plan.led_strips ?? {}, LINE_STRIPS: plan.line_strips ?? {}, STRIPES_LIGHT: plan.stripes_light ?? {},
     cabling: { switches_list: {} }, // only for WAGO connectors, which are not checked here

@@ -391,6 +391,24 @@ test('the breaker of the second supply decides how many cores are loaded there',
   assert.equal(only('backup_no_current').length, 1);
 });
 
+test('a board of an older plan asks for the spare of its cables once they come to it', () => {
+  const symbol = 'symbol', say = () => only('board_tail').map(({ level, clause, text }) => [level, clause, text.match(/это ([\d,]+) м/)[1]]);
+  boards.load({ boards: { old: { id: 'old', item: symbol, places: 12 } } });
+  board = 'old';
+  line(add('breaker', null, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  assert.deepEqual(say(), [], 'nothing comes to its symbol on the plan');
+  cables[0].exits = { [symbol]: 1 };
+  assert.deepEqual(say(), [['advice', 'ПУЕ:2026 п. 2.1.54', '0,8']]);
+  boards.setLine(board, { id: boards.get(board).lines[0].id, cables: [] });
+  assert.equal(say().length, 1, 'a cable without a line comes there too');
+  Object.assign(cables[0], { type: 'wire_utp' });
+  assert.equal(say().length, 1, 'and so does one for a camera');
+  for (const tail of [2, null]) {
+    boards.setBoard({ id: board, tail });
+    assert.deepEqual(say(), [], tail ? 'a number of the user' : 'by size');
+  }
+});
+
 test('what the user has decided to do without is not recommended again', () => {
   const inlet = add('breaker', null, { poles: '2', current: 40, curve: 'C' });
   line(add('breaker', add('rcd', inlet, { poles: '2', leakage: 30 }), { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);

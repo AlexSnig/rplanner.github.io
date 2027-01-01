@@ -153,6 +153,7 @@ const boardsUi = (() => {
         const symbols = Object.keys(ITEMS).filter(id => isSymbol(ITEMS[id]) && !boards.all().some(other => other !== board && other.item === id));
         const sources = boards.all().filter(other => other !== board && !boards.feeds(board.id, other.id))
             .flatMap(other => other.lines.map(line => [line.id, lineIn(other, line)]));
+        const bySize = String(boards.suggestedTail(board)).replace('.', ','), isBySize = board.tail === 'auto';
         const space = `Занято ${String(used).replace('.', ',')} мод.` +
             (unknown ? ` и ещё аппаратов без указанной ширины: ${unknown}.` : '') +
             (free === null ? '' : missing ? ` Не хватает мест: ${unknown ? 'не меньше ' : ''}${String(missing).replace('.', ',')}.` : unplaced ? ` В этом порядке на рейки не помещается: ${String(unplaced).replace('.', ',')}.` : unknown ? '' : ` Свободно ${String(free).replace('.', ',')}.`);
@@ -162,6 +163,11 @@ const boardsUi = (() => {
             labelled('Питание', choice('fed_by', [['', 'Ввод'], ...sources], board.fed_by, fed_by => set({fed_by}))),
             labelled('Мест, мод.', number('places', board.places, places => set({places}), {min: 1, max: 1000, step: 1})),
             labelled('В ряду, мод.', number('per_row', board.per_row, per_row => set({per_row}), {min: 1, max: 48, step: 1, placeholder: boards.perRow(board)})),
+            labelled('Разводка', choice('direction', [['', `По плану (${boards.DIRECTIONS[cableGeometry.planDirection()].toLowerCase()})`], ...Object.entries(boards.DIRECTIONS)], board.direction, direction => set({direction}))),
+            el('div', {className: 'boards_tail'},
+                labelled('Запас в щите, м', number('tail', isBySize ? null : board.tail, tail => set({tail}), {min: 0.15, max: 5, placeholder: isBySize ? bySize + ' по размеру' : 'не указан: 0,15',
+                    title: 'Сколько кабеля остаётся в щите на каждый ввод. Пустое поле = по числу мест'})),
+                !isBySize && button('tail_suggest', `По размеру (${bySize} м)`, () => set({tail: null}), {title: 'Запас по числу мест в щите. Он изменится вместе с ними'})),
             el('p', {className: missing || unplaced ? 'boards_warning' : '', textContent: space}),
             el('div', {className: 'boards_actions'},
                 button('pdf', 'Скачать PDF', () => savePdf(board), {disabled: !board.devices.length && !board.lines.length}),
@@ -302,7 +308,7 @@ const boardsUi = (() => {
     function lines(board, survey) {
         const feeders = [['', '—'], ...board.devices.filter(({kind}) => kind !== 'spd')
             .map(device => [device.id, [boards.label(device), boards.ratings(device)].filter(Boolean).join(' ')])];
-        const head = ['№', 'Название', 'Аппарат', 'Прокладка', 'Кабель', 'Длина', 'С запасом', ''];
+        const head = ['№', 'Название', 'Аппарат', 'Прокладка', 'Разводка', 'Кабель', 'Длина', 'С запасом', ''];
         const rows = board.lines.map(line => {
             const set = values => commit(() => boards.setLine(board.id, {id: line.id, ...values}));
             const data = survey.lines.get(line.id), [types, length] = cableParts(data);
@@ -312,6 +318,7 @@ const boardsUi = (() => {
                 input('line:' + line.id, line.name, name => set({name}), {placeholder: 'Например, розетки кухни', ariaLabel: 'Название линии'}),
                 choice('breaker:' + line.id, feeders, line.device, device => set({device}), {ariaLabel: 'Аппарат линии'}),
                 choice('laying:' + line.id, [['', '—'], ...Object.entries(boards.LAYING)], line.laying, laying => set({laying}), {ariaLabel: 'Как проложен кабель'}),
+                choice('direction:' + line.id, [['', 'Как в щите'], ...Object.entries(boards.DIRECTIONS)], line.direction, direction => set({direction}), {ariaLabel: 'Разводка линии'}),
                 types + fed, length || '', data.types.length ? metres(wiringLayers.withReserve(data.length)) : '',
                 button('drop:' + line.id, '×', () => commit(() => boards.remove(line.id)), {ariaLabel: 'Удалить линию ' + line.number, title: 'Удалить линию. Кабель на плане останется'})
             ];

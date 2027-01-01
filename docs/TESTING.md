@@ -48,6 +48,7 @@ node --test --test-name-pattern="length of a cable" mcp/tests/electrical.test.mj
 | Уся проводка одним кроком і попередній перегляд | — | [draw-wiring.test.mjs](../mcp/tests/draw-wiring.test.mjs) |
 | Шляхи кабелів: схеми, підлога чи стеля, коробки, світло, обхід ванної та стояків | [cable-routes.test.mjs](../tests/cable-routes.test.mjs), на вигаданих квартирах [cable-routes-random.test.mjs](../tests/cable-routes-random.test.mjs) | [draw-routes.test.mjs](../mcp/tests/draw-routes.test.mjs) |
 | Групи світла, клавіші, кабелі й підсумки | — | [electrical.test.mjs](../mcp/tests/electrical.test.mjs) |
+| Стеля чи підлога для щита й лінії, метри кабелю, запас у щиті | [cable-geometry.test.mjs](../tests/cable-geometry.test.mjs) | [cable-way.test.mjs](../mcp/tests/cable-way.test.mjs) |
 | Висоти, стяжка, зміна стелі та прорізи | — | [mounting-heights.test.mjs](../mcp/tests/mounting-heights.test.mjs) |
 | Коробки, приєднання кабелів і креслення мишею | — | [junction-boxes.test.mjs](../mcp/tests/junction-boxes.test.mjs) |
 | Щити, апарати, лінії та кабелі | [boards.test.mjs](../tests/boards.test.mjs), місце захисту на вигаданих щитах [boards-random.test.mjs](../tests/boards-random.test.mjs) | [boards.test.mjs](../mcp/tests/boards.test.mjs) |

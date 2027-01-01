@@ -33,10 +33,10 @@ test('a socket without a cable hangs on the nearest one in its frame that has a 
   const fed = (names, ...places) => {
     const cables = places.map(place => ({
       id: 'c' + place, type: 'wire_3_25', items: {}, vertexes: [{ id: 'n' + place, type: 'node', point: { x: 0, y: 0 } }, { id: 'frame|s|p' + place, type: 'electrospot' }],
-      matrix: [[null, {}], [{}, null]], updateCablesLength() {}, getConnectedVertexes: () => ['n' + place],
+      matrix: [[null, {}], [{}, null]], getConnectedVertexes: () => ['n' + place],
     }));
     Object.assign(globalThis, {
-      global_tools: {}, CABLES_SOCKET: Object.fromEntries(cables.map(cable => [cable.id, cable])),
+      global_tools: {}, cableGeometry: { updateAll() {} }, CABLES_SOCKET: Object.fromEntries(cables.map(cable => [cable.id, cable])),
       ITEMS: { frame: { props: { name: 'socket_group', socket_group: names.map((name, i) => ({ id: 'p' + i, name })) } } },
     });
     try {
@@ -44,7 +44,7 @@ test('a socket without a cable hangs on the nearest one in its frame that has a 
       const survey = boards.survey();
       return lines.map(id => survey.lines.get(id).cables[0].sockets.map(({ place }) => place));
     } finally {
-      for (const name of ['global_tools', 'CABLES_SOCKET', 'ITEMS']) delete globalThis[name];
+      for (const name of ['global_tools', 'cableGeometry', 'CABLES_SOCKET', 'ITEMS']) delete globalThis[name];
     }
   };
   const [one, ip44] = ['socket', 'socket_ip44'];

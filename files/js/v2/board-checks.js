@@ -331,6 +331,11 @@ const boardChecks = (() => {
             for (const {level, rule, clause, text, lines: [line, ...others]} of shared.values()) {
                 report(level, rule, clause, board, `${others.length ? listed([line, ...others]) : model.lineTitle(line)}: ${text}`, others.length ? {} : {line: line.id});
             }
+            // The code wants enough of it to join the cable again, without a number. Nobody but the user may make a ready estimate longer,
+            // so an older plan keeps its metres and says so.
+            if (model.tailOf(board) === null && survey.cables.some(({exits}) => exits?.[board.item])) {
+                report('advice', 'board_tail', 'ПУЕ:2026 п. 2.1.54', board, `Запас кабеля в щите не указан, поэтому на каждый кабель считается 0,15 м, как у розетки. По размеру щита это ${comma(model.suggestedTail(board))} м: нажмите «По размеру» в настройках щита.`);
+            }
             if (noRcd.length && !model.isRefused(board, 'rcd')) report('advice', 'fire_rcd', 'п. 7.24', board, `${listed(noRcd)}: нет УЗО до 300 мА. На вводе его рекомендуют ставить для защиты от возгорания.`);
             if (noAfdd.length && !model.isRefused(board, 'afdd')) report('advice', 'afdd', 'п. 7.26', board, `${listed(noAfdd)}: нет УЗДП. Для новых жилых домов его рекомендуют, для гостиниц и общежитий оно обязательно. Хватит одного общего в щите. На линии пожарной защиты его ставить нельзя (п. Д.3.5).`);
             // The same recommendations while the lines are fed from elsewhere. That there is nothing at all has been said above.

@@ -144,7 +144,7 @@ test('the metres follow the way of every single cable', async () => {
   const [{ length_m: flat }] = await lines(), height = (await call('get_objects', { collection: 'items', ids: [sconce] })).objects[0].over_floor.value;
   assert.deepEqual([seen.routes[0].way, seen.routes[0].holes_in_walls.length], ['ceiling', 1]);
   const boardHeight = (await call('get_objects', { collection: 'items', ids: [shield] })).objects[0].over_floor.value;
-  close(sum(seen.metres_by_type), flat + (2 * 270 - boardHeight - height) / 100 + 0.3, 0.02);
+  close(sum(seen.metres_by_type), flat + (2 * 270 - boardHeight - height) / 100 + 0.15 + 1.2, 0.02); // the spare at the lamp and in the board
   await undo();
   await undo();
 });
