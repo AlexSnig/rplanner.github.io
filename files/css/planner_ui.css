@@ -7716,10 +7716,12 @@ a.pointer {
 #boards_content label > span, #boards_content th, .boards_hint { font-size: 12px; font-weight: 400; }
 .boards_settings { display: grid; grid-template-columns: 1fr 1.4fr 1.4fr 90px 90px; gap: 8px 12px; }
 #boards_content .boards_settings p { grid-column: 1 / 3; align-self: center; margin: 0; }
-.boards_supply { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 12px; margin-bottom: 8px; }
-.boards_supply > :nth-child(5) { grid-column: span 2; }
+.boards_supply { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: end; gap: 8px 12px; margin-bottom: 8px; }
+.boards_supply > label:has([data-key="dwelling"]), .boards_main { grid-column: span 2; }
+.boards_main { display: flex; align-items: end; gap: 12px; }
+.boards_main label { flex: 1; min-width: 0; }
+#boards_dialog .boards_standing { overflow: hidden; border-color: #9cc3a9; color: #176345; font-weight: 600; text-overflow: ellipsis; }
 .boards_calculation .boards_table td { white-space: nowrap; }
-#boards_content .boards_calculation p { margin: 0 0 8px; }
 #boards_dialog .boards_calculation .boards_number { width: 84px; }
 .boards_actions { display: flex; grid-column: 3 / 6; justify-content: flex-end; gap: 8px; }
 #boards_content .boards_warning { color: #a02d23; }
@@ -7747,7 +7749,7 @@ a.pointer {
 .boards_branch { margin-left: 24px; padding-bottom: 4px; color: #176345; }
 .boards_editor { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); align-items: end; gap: 8px 12px; margin: 2px 0 10px; }
 .boards_editor > * { min-width: 0; }
-#boards_content > section > .boards_add { margin-top: 8px; }
+.boards_adders { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .boards_table { overflow-x: auto; margin-bottom: 8px; }
 .boards_table table { width: 100%; border-collapse: collapse; }
 .boards_table th { padding: 0 8px 4px 0; text-align: left; white-space: nowrap; }

@@ -37,9 +37,7 @@ const boardChecks = (() => {
     const WET_NAMES = /ванн|душ|сануз|санвуз|с\/[ув]/i;
 
     const comma = value => String(value).replace('.', ',');
-    const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
-    const hasRcd = ({kind, leakage}) => kind === 'rcd' || kind === 'rcbo' || (kind === 'afdd' && Boolean(leakage));
-    const isAfdd = ({kind}) => kind === 'afdd';
+    const {hasBreaker, hasRcd, isAfdd, aboveOf} = model;
     const isLight = ({kind}) => kind === 'lamp' || kind === 'strip';
     const nameOf = device => [model.label(device), model.ratings(device)].filter(Boolean).join(' ');
 
@@ -86,13 +84,6 @@ const boardChecks = (() => {
         return new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cable.vertexes.map(consumer).filter(Boolean)]));
     }
 
-    // A board and all boards that feed it.
-    function aboveOf(board) {
-        const found = new Set();
-        for (let next = board; next && !found.has(next); next = model.findLine(next.fed_by)?.board) found.add(next);
-        return [...found];
-    }
-
     // Does the breaker protect the cable? While nobody has said how it is laid, only what is wrong everywhere is a mistake.
     function overload(say, breaker, laying, loaded, mm2) {
         const {current} = breaker, clause = 'п. 8.7, ПУЕ:2026 п. 3.1.32', way = laying || 'C';
@@ -116,7 +107,8 @@ const boardChecks = (() => {
         const below = new Map(); // RCD → RCDs right behind it
 
         for (const board of all) {
-            const noRcd = [], noAfdd = [];
+            const noRcd = [], noAfdd = [], bareRcd = new Set(), bareAfdd = new Set(), told = model.phasesOf(board), trunk = model.trunkOf(board), [main] = model.protectionOf(board).breaker;
+            const top = aboveOf(board).at(-1), second = model.secondInletOf(top);
             let feedsItself = !board.lines.length; // something other than boards
             for (const line of board.lines) {
                 const {cables} = survey.lines.get(line.id);
@@ -132,8 +124,7 @@ const boardChecks = (() => {
                 const wetSocket = to.some(({kind, wet}) => kind === 'socket' && wet), wetLight = to.some(point => isLight(point) && point.wet);
                 const chain = line.device ? model.upstream(board, line.device) : [];
                 const breaker = chain.find(hasBreaker), rcds = chain.filter(hasRcd), afdd = chain.some(isAfdd);
-                // Five cores behind a single-phase breaker are one phase with several switched cores.
-                const phases = ({cores}, own = breaker) => cores === 5 && !['1', '1N', '2'].includes(own?.poles) ? 3 : 1;
+                const phases = ({cores}, own = breaker) => cores === 5 && model.isThreePhase(board, own) ? 3 : 1;
                 const thinnest = list => list.length ? Math.min(...list.map(({mm2}) => mm2)) : Infinity;
 
                 if (!power.length) say('unknown', 'no_cable', null, 'на плане нет силового кабеля, поэтому неизвестно, что она питает.');
@@ -151,7 +142,7 @@ const boardChecks = (() => {
                 if (has('stove')) {
                     const single = thinnest(wires.filter(wire => phases(wire) === 1));
                     // Two poles and five cores may as well be two phases with a neutral, which a single-phase rule does not cover.
-                    const isTwoPhase = breaker?.poles === '2' && wires.filter(({mm2}) => mm2 < 6).every(({cores}) => cores === 5);
+                    const isTwoPhase = told !== 1 && breaker?.poles === '2' && wires.filter(({mm2}) => mm2 < 6).every(({cores}) => cores === 5);
                     if (single < 6 && isTwoPhase) say('unknown', 'stove_phases', 'п. 7.23', `автомат двухполюсный, а кабель ${comma(single)} мм² пятижильный. Если плита подключена к одной фазе, нужно не меньше 6 мм². Для двух фаз этого правила нет.`);
                     else if (single < 6) say('must', 'stove_section', 'п. 7.23', `однофазной плите нужен медный кабель не меньше 6 мм², а не ${comma(single)}.`);
                     if (to.some(({kind}) => kind !== 'stove')) say('must', 'stove_line', 'п. 7.23', 'электроплите нужна отдельная линия, а здесь есть и другие потребители.');
@@ -181,13 +172,14 @@ const boardChecks = (() => {
 
                 // ---- on every other supply ----
                 // What stands before a change-over switch or an inverter does nothing while another source feeds the line.
-                const isFine = devices => devices.some(device => hasRcd(device) && device.leakage <= 30), told = new Set();
+                const isFine = devices => devices.some(device => hasRcd(device) && device.leakage <= 30), said = new Set();
+                const hasFireRcd = devices => devices.some(device => hasRcd(device) && !(device.leakage > 300));
                 for (const route of model.routes(board, line.device).slice(1)) {
                     const source = route.at(-1), from = `при питании от ${model.isSource(source) ? `«${model.label(source)}»` : 'второго ввода'}`;
                     const other = route.find(hasBreaker);
                     const once = (level, rule, clause, text) => {
-                        if (!told.has(rule)) say(level, rule, clause, `${from}: ${text}`);
-                        told.add(rule);
+                        if (!said.has(rule)) say(level, rule, clause, `${from}: ${text}`);
+                        said.add(rule);
                     };
                     if (breaker && !other) {
                         once('must', 'backup_no_breaker', 'п. 8.4, HD 60364-5-551 п. 551.4.1', 'между источником и линией нет автомата, который защищает её от сверхтока.');
@@ -212,6 +204,8 @@ const boardChecks = (() => {
                     if (has('heat') && rcds.length && afdd && !(route.some(hasRcd) && route.some(isAfdd))) {
                         once('must', 'backup_heat', 'п. 13.1', `электрическому обогреву не хватает ${[!route.some(hasRcd) && 'УЗО', !route.some(isAfdd) && 'УЗДП'].filter(Boolean).join(' и ')}.`);
                     }
+                    if (isGroup && !said.has('backup_rcd') && hasFireRcd(chain) && !hasFireRcd(route)) bareRcd.add(line);
+                    if (isGroup && !wetSocket && !wetLight && !has('heat') && afdd && !route.some(isAfdd)) bareAfdd.add(line);
                 }
 
                 // ---- residual current ----
@@ -225,7 +219,7 @@ const boardChecks = (() => {
                     if (breaker?.poles === '1') say('must', 'wet_light_poles', 'п. 7.27', 'освещению в ванной нужен двухполюсный автомат, как в помещении с повышенной опасностью.');
                     else if (breaker && !breaker.poles) say('unknown', 'no_poles', 'п. 7.27', `у аппарата «${nameOf(breaker)}» не указаны полюса, а освещению в ванной нужен двухполюсный.`);
                 }
-                if (isGroup && !rcds.some(({leakage}) => !leakage || leakage <= 300)) noRcd.push(line);
+                if (isGroup && !hasFireRcd(chain)) noRcd.push(line);
 
                 // ---- arc faults ----
                 if ((wetSocket || wetLight) && !afdd) {
@@ -237,11 +231,17 @@ const boardChecks = (() => {
                     say('must', 'heat', 'п. 13.1', `электрическому обогреву нужно ${[!rcds.length && 'УЗО', !afdd && 'УЗДП'].filter(Boolean).join(' и ')}.`);
                 }
             }
-            if (noRcd.length) report('advice', 'fire_rcd', 'п. 7.24', board, `${listed(noRcd)}: нет УЗО до 300 мА. На вводе его рекомендуют ставить для защиты от возгорания.`);
-            if (noAfdd.length) report('advice', 'afdd', 'п. 7.26', board, `${listed(noAfdd)}: нет УЗДП. Для новых жилых домов его рекомендуют, для гостиниц и общежитий оно обязательно. Хватит одного общего в щите. На линии пожарной защиты его ставить нельзя (п. Д.3.5).`);
+            if (noRcd.length && !model.isRefused(board, 'rcd')) report('advice', 'fire_rcd', 'п. 7.24', board, `${listed(noRcd)}: нет УЗО до 300 мА. На вводе его рекомендуют ставить для защиты от возгорания.`);
+            if (noAfdd.length && !model.isRefused(board, 'afdd')) report('advice', 'afdd', 'п. 7.26', board, `${listed(noAfdd)}: нет УЗДП. Для новых жилых домов его рекомендуют, для гостиниц и общежитий оно обязательно. Хватит одного общего в щите. На линии пожарной защиты его ставить нельзя (п. Д.3.5).`);
+            // The same recommendations while the lines are fed from elsewhere. That there is nothing at all has been said above.
+            const elsewhere = 'при питании от второго ввода или источника остаются без', behind = 'то, что стоит до переключателя или инвертора, тогда не действует. Общее для всех линий ставят после него.';
+            if (bareRcd.size) report('advice', 'backup_fire_rcd', 'п. 7.24', board, `${listed([...bareRcd])}: ${elsewhere} УЗО до 300 мА, ${behind}`);
+            if (bareAfdd.size) report('advice', 'backup_afdd', 'п. 7.26', board, `${listed([...bareAfdd])}: ${elsewhere} УЗДП, ${behind}`);
 
+            const {past} = model.besideMain(board), other = model.secondInletOf(board), named = board.devices.find(({id}) => id === board.main);
+            const meter = trunk.find(({kind}) => kind === 'meter'), early = trunk.slice(0, trunk.indexOf(meter) + 1); // all lines go through this meter
             for (const device of board.devices) {
-                const before = model.upstream(board, device.id).slice(1);
+                const before = model.upstream(board, device.id).slice(1), isOnOwnSupply = [device, before.at(-1)].some(one => one && model.isSource(one) && !one.from);
                 const say = (level, rule, clause, text) => report(level, rule, clause, board, text, {device: device.id});
                 if (hasRcd(device)) {
                     // On the way from every supply, not only from the grid.
@@ -253,10 +253,23 @@ const boardChecks = (() => {
                 const above = before.filter(upper => !model.isSource(upper)), narrow = isThree(device) && above.find(isSingle);
                 const phased = !isThree(device) && device.phase && above.find(({phase}) => phase);
                 if (narrow) say('unknown', 'phase_conflict', null, `${nameOf(device)}: трёхфазный аппарат стоит после однофазного «${nameOf(narrow)}». Проверьте полюса или питание.`);
+                else if (told === 1 && isThree(device) && !isOnOwnSupply && !above.some(isThree)) say('unknown', 'phase_conflict', null, `${nameOf(device)}: трёхфазный аппарат, а ввод указан однофазный. Проверьте полюса или фазы ввода.`);
                 else if (phased && phased.phase !== device.phase) say('unknown', 'phase_conflict', null, `${nameOf(device)}: указана фаза ${device.phase}, а питание идёт от «${nameOf(phased)}» с фазой ${phased.phase}.`);
+                else if (isSingle(device) && !above.some(isSingle)) {
+                    // One phase goes in, so there cannot be several behind it, nor can it be there for a whole board with three.
+                    const several = device.phase ? [] : [...new Set(board.devices.filter(({id, phase}) => phase && model.upstream(board, id).includes(device)).map(({phase}) => phase))].sort();
+                    if (several.length > 1) say('unknown', 'phase_conflict', null, `${nameOf(device)}: однофазный аппарат, а после него указаны фазы ${several.join(', ')}. Проверьте полюса или фазы.`);
+                    else if (told === 3 && !isOnOwnSupply && trunk.includes(device)) say('unknown', 'phase_conflict', null, `${nameOf(device)}: однофазный аппарат стоит на вводе всего щита, а ввод указан трёхфазный. Проверьте полюса или фазы ввода.`);
+                }
+                // The order at the inlet, however it has come about. Surge protection beside the meter stands before it as well.
+                if (past.includes(device)) say('unknown', 'past_main', null, `${nameOf(device)}: питание идёт мимо вводного автомата «${nameOf(named)}», поэтому он и общая защита щита здесь не действуют. Подключите аппарат после них. Если вводной автомат стоит до щита, укажите его номинал.`);
+                const isEarly = device.kind === 'spd' ? !before.some(one => one === meter || model.isSource(one) || other.has(one.id)) : (hasRcd(device) || isAfdd(device)) && early.includes(device);
+                if (meter && isEarly) say('advice', 'before_meter', 'п. 16.4', `${nameOf(device)}: стоит до счётчика «${nameOf(meter)}». Если счётчик расчётный, аппараты до него пломбируют, поэтому защиту щита ставят после него.`);
+                // The line that hangs on it says so itself.
+                if (device === main && !device.current && !board.lines.some(line => line.device === device.id)) say('unknown', 'no_current', null, `${nameOf(device)}: не указан ток вводного автомата, поэтому нагрузка с ним не сравнена.`);
                 if (device.kind === 'changeover') {
                     if (!device.reserve) say('unknown', 'no_second_supply', null, `${nameOf(device)}: не выбран второй ввод.`);
-                    else if (!model.sourcesOf(board, device.reserve).length) say('unknown', 'same_supply', null, `${nameOf(device)}: на втором вводе нет ни генератора, ни инвертора. Если это не второй ввод от сети, добавьте источник в щит.`);
+                    else if (!model.sourcesOf(board, device.id).length) say('unknown', 'same_supply', null, `${nameOf(device)}: ни на одном вводе нет ни генератора, ни инвертора. Если это не второй ввод от сети, добавьте источник в щит.`);
                     if (!device.transfer) say('unknown', 'transfer', 'п. 14.6', `${nameOf(device)}: укажите, ручной он (I-0-II) или АВР. Источники не должны включаться параллельно, а сам переключатель должен отвечать ДСТУ EN 60947-6-1.`);
                     if (!device.poles) say('unknown', 'no_poles', 'HD 60364-5-551 п. 551.6.2', `${nameOf(device)}: укажите полюса, чтобы проверить, отключается ли N.`);
                     else if (['1', '3'].includes(device.poles)) say('unknown', 'backup_neutral', 'HD 60364-5-551 п. 551.6.2', `${nameOf(device)}: N не переключается. В сети TN-S проверьте, что второй путь между N и PE не заставит УЗО срабатывать без причины.`);
@@ -268,15 +281,21 @@ const boardChecks = (() => {
                     else say('unknown', 'backup_earth', 'HD 60364-5-551 п. 551.4.3.2', `${nameOf(device)}: без сети защита не должна зависеть от заземления сети. Проверьте, что у установки есть своё заземление.`);
                 }
                 if (isAfdd(device) && !hasBreaker(device)) {
-                    const breaker = before.find(hasBreaker);
-                    if (!breaker) say('must', 'afdd_breaker', 'п. Д.3.2', `${nameOf(device)}: в проекте перед ним нет автомата, а он обязателен.`);
-                    else if (!breaker.current || !device.current) say('unknown', 'afdd_current', 'п. Д.3.2', `${nameOf(device)}: укажите ток УЗДП и автомата перед ним, чтобы их сравнить.`);
-                    else if (breaker.current > device.current) say('must', 'afdd_current', 'п. Д.3.2', `${nameOf(device)}: автомат перед ним на ${comma(breaker.current)} А, а должен быть не больше ${comma(device.current)} А.`);
+                    // On every supply. That of the grid may have the main breaker before the first board, a second inlet has another one.
+                    const breakers = model.routes(board, device.id).map(route => {
+                        const last = route.at(-1), from = model.isSource(last) ? `«${nameOf(last)}»` : second.has(last.id) ? 'второго ввода' : '';
+                        return {from, breaker: route.slice(1).find(hasBreaker) || (!from && top.inlet ? {current: top.inlet} : null)};
+                    });
+                    const bare = breakers.find(({breaker}) => !breaker), greatest = Math.max(...breakers.map(({breaker}) => breaker?.current || 0));
+                    if (bare) say('must', 'afdd_breaker', 'п. Д.3.2', `${nameOf(device)}: в проекте перед ним нет автомата${bare.from ? ` при питании от ${bare.from}` : ''}, а он обязателен.`);
+                    if (greatest > device.current) say('must', 'afdd_current', 'п. Д.3.2', `${nameOf(device)}: автомат перед ним на ${comma(greatest)} А, а должен быть не больше ${comma(device.current)} А.`);
+                    else if (!bare && (!device.current || breakers.some(({breaker}) => !breaker.current))) say('unknown', 'afdd_current', 'п. Д.3.2', `${nameOf(device)}: укажите ток УЗДП и автомата перед ним, чтобы их сравнить.`);
                 }
             }
             // A device further down does not protect what is fed from here.
-            if (board.devices.length && feedsItself && !aboveOf(board).some(({devices}) => devices.some(({kind}) => kind === 'spd'))) {
-                report('must', 'no_spd', 'п. 8.6', board, 'Нет УЗИП ни здесь, ни в щите выше. Для защиты электроники от перенапряжений его следует предусмотреть.');
+            if (board.devices.length && feedsItself && !model.protectionOf(board).spd.length) {
+                if (model.isRefused(board, 'spd')) report('advice', 'no_spd', 'п. 8.6, ПУЕ:2026 п. 2.1.82', board, 'УЗИП решено не ставить. Защита от грозовых перенапряжений не обязательна, если сеть полностью проложена в земле, а стойкость приборов к импульсам отвечает табл. 2.1.17, или если гроз меньше 25 часов в год. При воздушной линии и большем числе гроз она нужна.');
+                else report('must', 'no_spd', 'п. 8.6', board, 'Нет УЗИП ни здесь, ни в щите выше. Для защиты электроники от перенапряжений его следует предусмотреть.');
             }
         }
 

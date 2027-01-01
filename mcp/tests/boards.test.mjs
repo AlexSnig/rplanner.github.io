@@ -274,6 +274,7 @@ test('the window edits the board and keeps its keys to itself', async () => {
   const group = (await report())[0].devices[2].id;
   await field('add:' + group).selectOption('voltage_relay');
   await field('current').fill('63');
+  await field('poles').focus(); // as a click or Tab would: choosing alone does not take the focus
   await field('poles').selectOption('2');
   await page.locator('#boards_dialog', { hasText: 'без указанной ширины: 1' }).waitFor();
   await field('width').fill('3');
@@ -305,6 +306,124 @@ test('the window edits the board and keeps its keys to itself', async () => {
   await closeWindow();
   assert.deepEqual((await report())[0].devices.map(({ id }) => id), board.devices.slice(0, 5).map(({ id }) => id));
   await call('get_overview');
+});
+
+test('what no drawing tells is asked at the top of the window, from the first minute of a board', async () => {
+  await call('get_overview');
+  const { board } = await call('set_board', { name: 'Дача' }), own = async () => (await report()).find(({ id }) => id === board);
+  assert.deepEqual((await own()).undecided, ['earthing', 'phases', 'inlet', 'spd', 'rcd', 'afdd']);
+  await openWindow();
+  await field('tab:' + board).click();
+  const section = page.locator('#boards_dialog .boards_inlet');
+  await section.waitFor();
+  const titles = await page.locator('#boards_dialog h3').allInnerTexts();
+  assert.deepEqual(titles.filter(title => ['Ввод и защита', 'Аппараты'].includes(title)), ['Ввод и защита', 'Аппараты'], 'it stands above the devices');
+
+  await field('earthing').selectOption('TN-S');
+  await field('phases').selectOption('1');
+  await field('inlet').fill('20');
+  await field('inlet').press('Enter');
+  await field('dwelling').selectOption('gas');
+  await section.locator('p', { hasText: 'ток 23,6 А' }).waitFor(); // 5000 / (230 * 0.92), before any device is there
+  const tooSmall = page.locator('.boards_checks li', { hasText: 'вводной автомат до щита меньше: 20' });
+  await tooSmall.waitFor();
+  await field('inlet').fill('32');
+  await field('inlet').press('Enter');
+  await tooSmall.waitFor({ state: 'detached' });
+  assert.deepEqual((await own()).undecided, ['spd', 'rcd', 'afdd']);
+  assert.equal(await field('protect:afdd').locator('option[value="lines"]').isDisabled(), true, 'there are no lines yet');
+
+  // Each choice puts a device into its place and becomes a button that leads to it.
+  await field('protect:rcd').focus();
+  await field('protect:rcd').selectOption('300');
+  await page.locator('button[data-key="protect:rcd"]', { hasText: '2P · 300 мА · S' }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.key), 'protect:rcd', 'Tab goes on from here');
+  await field('protect:breaker').click();
+  await page.locator('button[data-key="protect:breaker"]', { hasText: 'QF1 32 А' }).waitFor();
+  await field('protect:spd').selectOption('2');
+  await field('protect:afdd').selectOption('no');
+  await field('protect:breaker').click();
+  await page.locator('.boards_editor').waitFor();
+  assert.equal(await field('current').inputValue(), '32');
+  assert.equal(await page.evaluate(() => { const { top, bottom } = document.querySelector('.boards_editor').getBoundingClientRect(), view = boards_content.getBoundingClientRect(); return top > view.top && bottom < view.bottom; }), true, 'its fields are in sight');
+
+  // The next device goes behind all of it, not beside it.
+  await field('add_behind').selectOption('breaker');
+  await page.waitForFunction(id => boards.get(id).devices.length === 4, board);
+  let now = await own();
+  assert.deepEqual(now.devices.map(({ kind, depth }) => [kind, depth]), [['breaker', 0], ['spd', 1], ['rcd', 1], ['breaker', 2]]);
+  assert.deepEqual([now.protection, now.undecided, now.inlet, now.phases], [{ breaker: [now.devices[0].id], spd: [now.devices[1].id], rcd: [now.devices[2].id], afdd: 'no' }, [], null, '1']);
+
+  // Every answer is one undo step.
+  await page.keyboard.press('Escape');
+  await saved(page);
+  await call('get_overview');
+  for (let i = 0; i < 3; i++) await call('history', { direction: 'undo', users_step: true });
+  now = await own();
+  assert.deepEqual([now.devices.map(({ kind }) => kind), now.undecided], [['breaker', 'rcd'], ['spd', 'afdd']]);
+
+  // One at the meter stays there when the board has its own, so there is a field for each.
+  await openWindow();
+  await field('tab:' + board).click();
+  await section.locator('label', { hasText: 'Автомат до щита, А' }).waitFor();
+  assert.equal(await field('inlet').inputValue(), '');
+  await field('inlet').fill('25');
+  await field('inlet').press('Tab');
+  await page.waitForFunction(id => boards.get(id).inlet === 25, board);
+  await page.keyboard.press('Escape');
+  await saved(page);
+  await call('get_overview');
+  now = await own();
+  assert.deepEqual([now.inlet, now.protection.breaker], [25, [now.devices[0].id]]);
+
+  // A board behind another one has only its own loops and earthing.
+  const { lines: [feeder] } = await call('set_board_lines', { board, lines: [{ device: now.devices[1].id }] });
+  const { board: shed } = await call('set_board', { name: 'Сарай', phases: '3', allowed: 5 });
+  await call('set_board', { id: shed, fed_by: feeder });
+  const { phases, allowed, undecided } = (await report()).find(({ id }) => id === shed);
+  assert.deepEqual([phases, allowed, undecided], [null, null, []], 'what it had alone is of no use any more');
+  await openWindow();
+  await field('tab:' + shed).click();
+  await section.locator('p', { hasText: 'задаёт «Дача»' }).waitFor();
+  assert.deepEqual(await section.locator('[data-key]').evaluateAll(fields => fields.map(({ dataset }) => dataset.key)), ['earthing', 'loop', 'loop_n']);
+  assert.match(await field('earthing').locator('option').first().innerText(), /TN-S/);
+  await closeWindow();
+  for (const id of [shed, board]) await call('delete_from_boards', { ids: [id] });
+});
+
+test('an agent puts the protection of a board into its place', async () => {
+  const { board } = await call('set_board', { name: 'Кухня', phases: '3', earthing: 'TN-C-S', inlet: 40, allowed: 15 });
+  const { devices: [rcd, first, second] } = await call('set_board_devices', { board, devices: [{ key: 'rcd', kind: 'rcd', leakage: 30 }, { kind: 'breaker', from: 'rcd' }, { kind: 'breaker', from: 'rcd' }] });
+  await call('set_board_lines', { board, lines: [{ device: first }, { device: second }] });
+  const own = async () => (await report()).find(({ id }) => id === board);
+  // The RCD of 30 mA stands before every line already, so it is the one at the inlet.
+  assert.deepEqual([(await own()).protection, (await own()).undecided], [{ breaker: null, spd: null, rcd: [rcd], afdd: null }, ['spd', 'afdd']]);
+  assert.equal((await own()).groups_from, rcd);
+  await assert.rejects(call('set_board_protection', { board, rcd: '300' }), /has it already/);
+  await assert.rejects(call('set_board_protection', { board }), /Give "breaker"/);
+  await assert.rejects(call('set_board_protection', { board, spd: '4' }), /spd must be one of/);
+  await call('get_overview');
+  // A refusal in the middle of a call takes all of it back.
+  await assert.rejects(call('set_board_protection', { board, breaker: 25, spd: '2', rcd: '100' }), /has it already/);
+  await call('get_overview');
+  assert.deepEqual((await own()).devices.map(({ id }) => id), [rcd, first, second]);
+  const { devices } = await call('set_board_protection', { board, breaker: 25, spd: '1+2', afdd: 'lines' });
+  const now = await own();
+  assert.deepEqual(now.devices.map(({ id, kind, depth }) => [id, kind, depth]),
+    [[devices.breaker[0], 'breaker', 0], [devices.spd[0], 'spd', 1], [rcd, 'rcd', 1], [first, 'breaker', 2], [devices.afdd[0], 'afdd', 3], [second, 'breaker', 2], [devices.afdd[1], 'afdd', 3]]);
+  assert.deepEqual([now.lines.map(({ device }) => device), now.inlet, now.devices[0].current, now.undecided, now.groups_from], [devices.afdd, null, 25, [], rcd]);
+  await undo();
+  assert.deepEqual([(await own()).devices.length, (await own()).inlet], [3, 40], 'one step');
+  await call('set_board_protection', { board, afdd: 'no' });
+  assert.equal((await own()).protection.afdd, 'no');
+  await call('set_board_protection', { board, afdd: null });
+  assert.equal((await own()).protection.afdd, null);
+
+  const { lines: [feeder] } = await call('set_board_lines', { board, lines: [{ name: 'Острів' }] }), { board: island } = await call('set_board', { name: 'Острів', fed_by: feeder });
+  await assert.rejects(call('set_board_protection', { board: island, spd: '2' }), /fed by another one/);
+  assert.equal((await report()).find(({ id }) => id === island).groups_from, null, 'an empty board has only its inlet');
+  await call('get_overview');
+  for (const id of [island, board]) await call('delete_from_boards', { ids: [id] });
 });
 
 test('the CSV file of a board', async () => {

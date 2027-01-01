@@ -137,6 +137,11 @@ test('in a box the cores are joined the way the circuit goes', () => {
   // Three phases part into three cables: a pair for each phase, neutral and earth of four.
   const single = ['wire_3_25', to(['A', ['other']])];
   assert.deepEqual(joined('3', ['wire_5_25', to(['A', ['other']])], single, single, single), ['3 × 221-412', '2 × 221-415']);
+  // While nobody has told the poles, five cores are three phases, unless one phase comes into the board.
+  const five = ['wire_5_25', to(['A', ['other']])];
+  assert.deepEqual(joined(null, five, single, single, single).slice(0, 2), ['3 × 221-412', '2 × 221-415']);
+  boards.setBoard({ id: board.id, phases: '1' });
+  assert.deepEqual(list(wiring(['c0', 'wire_5_25', [], five[1]], ...[1, 2, 3].map(i => ['c' + i, 'wire_3_25', [], single[1]]))).connectors.map(({ article, count }) => `${count} × ${article}`), ['3 × 221-415']);
   // One cable goes on as another.
   assert.deepEqual(joined('3', ['wire_5_60', to(['C', ['other']])], ['wire_5_60', to(['C', ['other']])]), ['5 × 221-612']);
   assert.deepEqual(joined('1', ['wire_3_100', to(['C', ['other'], ['other']])]), ['У коробках ліній Л1 є проводи понад 6 мм²: WAGO 221 для них немає, з\'єднання не пораховано.']);

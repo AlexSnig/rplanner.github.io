@@ -292,7 +292,7 @@ test('a missing residual current is told even when others are known', () => {
   boards.load(file);
   assert.deepEqual(boards.get(board).devices.slice(3).map(({ leakage }) => leakage), [300, undefined, undefined]);
   line(add('breaker', group.id, { poles: '1', current: 16 }), 'wire_3_25', [socket]);
-  assert.deepEqual(rules(), ['unknown:no_leakage', 'unknown:afdd_current', 'unknown:rcd_leakage']);
+  assert.deepEqual(rules(), ['unknown:no_leakage', 'unknown:no_current', 'unknown:afdd_current', 'unknown:rcd_leakage']);
   const { device } = boards.findDevice(blank);
   assert.deepEqual([device.current, 'selective' in device, 'current' in boards.get(board).devices[0]], [25, false, false]);
 });
@@ -307,6 +307,7 @@ test('protection before a change-over switch does not count on the second supply
   assert.match(only('backup_no_breaker')[0].text, /при питании от «G1 Генератор»/);
   assert.equal(only('backup_rcd').length, 1);
   assert(!rules().includes('must:socket_rcd'), 'from the grid the socket is protected');
+  assert.deepEqual(only('backup_fire_rcd'), [], 'said once about a line');
 
   // A breaker of the generator that is too big for the cable, then a proper one, then an RCD behind the switch.
   const guard = add('breaker', generator, { poles: '2', current: 32, curve: 'C' });
@@ -360,7 +361,7 @@ test('the rules for a bathroom hold on every supply', () => {
   line(change, 'wire_3_15', [wetLamp]);
   assert.deepEqual(rules().filter(rule => /wet/.test(rule)), ['must:backup_wet_afdd', 'must:backup_wet_afdd', 'must:backup_wet_light_poles']);
   boards.setDevice(board, { id: change, from: rcd, reserve: afdd });
-  assert.deepEqual(rules().filter(rule => /wet/.test(rule)).sort(), ['must:wet_afdd', 'must:wet_afdd', 'must:wet_light_poles']);
+  assert.deepEqual(rules().filter(rule => /wet/.test(rule)), ['must:backup_wet_afdd', 'must:backup_wet_afdd', 'must:backup_wet_light_poles'], 'the same when the grid has the second input');
 });
 
 test('RCDs in a row are compared on every supply', () => {
@@ -377,6 +378,277 @@ test('the breaker of the second supply decides how many cores are loaded there',
   const own = line(change, 'wire_5_25', [lamp]);
   boards.setLine(board, { id: own, laying: 'B2' });
   assert.equal(only('backup_breaker_cable').length, 1); // 16 A at most for three loaded cores of 2.5 mm² laid as B2
+  boards.setBoard({ id: board, phases: '1' });
+  assert.equal(only('backup_breaker_cable').length, 1, 'one phase of the grid says nothing about the generator');
+  assert.deepEqual(only('phase_conflict').filter(({ device }) => device === guard), []);
+  boards.setDevice(board, { id: guard, poles: null });
+  assert.equal(only('backup_breaker_cable').length, 1, 'nor does it when the poles are not given');
+  boards.setDevice(board, { id: guard, poles: '2' });
+  assert.deepEqual(only('backup_breaker_cable'), []); // two loaded cores stand 20 A
+  boards.setDevice(board, { id: guard, poles: '3' });
   boards.setDevice(board, { id: guard, current: null });
   assert.equal(only('backup_no_current').length, 1);
+});
+
+test('what the user has decided to do without is not recommended again', () => {
+  const inlet = add('breaker', null, { poles: '2', current: 40, curve: 'C' });
+  line(add('breaker', add('rcd', inlet, { poles: '2', leakage: 30 }), { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  const light = line(add('breaker', inlet, { poles: '2', current: 10, curve: 'B' }), 'wire_3_15', [lamp]);
+  const about = () => rules().filter(rule => /spd|fire_rcd|afdd/.test(rule));
+  assert.deepEqual(about(), ['must:no_spd', 'advice:fire_rcd', 'advice:afdd']);
+  for (const what of ['rcd', 'afdd']) boards.protect(board, what, 'no');
+  assert.deepEqual(about(), ['must:no_spd']);
+  // Surge protection may be left out only under the terms of the code, so they are told: ПУЕ:2026, 2.1.82.
+  boards.protect(board, 'spd', 'no');
+  assert.deepEqual(only('no_spd').map(({ level, clause, text }) => [level, /2\.1\.82/.test(clause), /в земле/.test(text)]), [['advice', true, true]]);
+  // What the code demands stays demanded, whatever was decided for the whole board.
+  consumers.set(cables[1].id, [wetLamp]);
+  assert.deepEqual(about(), ['must:wet_afdd', 'advice:no_spd']);
+  consumers.set(cables[1].id, [lamp]);
+  // A board that is fed from here goes by the same decisions.
+  const feeder = line(inlet, 'wire_3_60'), first = board;
+  boards.remove(light);
+  board = boards.setBoard({ name: 'ЩГ', fed_by: feeder }).id;
+  line(add('breaker', null, { poles: '1', current: 10, curve: 'B' }), 'wire_3_15', [lamp]);
+  assert.deepEqual(run().filter(({ rule }) => /spd|fire_rcd|afdd/.test(rule)).map(({ rule, level, board }) => [rule, level, board]), [['no_spd', 'advice', first], ['no_spd', 'advice', board]]);
+});
+
+test('a main breaker before the board stands before its arc fault device too', () => {
+  const afdd = add('afdd', null, { poles: '2', current: 25 }), about = () => rules().filter(rule => /afdd_/.test(rule));
+  const outside = value => { boards.setBoard({ id: board, inlet: value }); return about(); };
+  assert.deepEqual([outside(null), outside(25), outside(32)], [['must:afdd_breaker'], [], ['must:afdd_current']]);
+  boards.setDevice(board, { id: afdd, current: null });
+  assert.deepEqual(about(), ['unknown:afdd_current']);
+  // It stands before the boards behind this one as well, and a breaker on the way counts first.
+  const feeder = line(null, 'wire_3_60'), top = board;
+  boards.setDevice(board, { id: afdd, current: 40 });
+  board = boards.setBoard({ name: 'ЩГ', fed_by: feeder }).id;
+  add('afdd', null, { poles: '2', current: 25 });
+  assert.deepEqual(only('afdd_current').map(({ board }) => board), [board]);
+  boards.setLine(top, { id: feeder, device: boards.setDevice(top, { kind: 'breaker', from: null, poles: '2', current: 20 }).id });
+  assert.deepEqual(only('afdd_current'), []);
+});
+
+test('an arc fault device needs its breaker on every supply', () => {
+  boards.setBoard({ id: board, phases: '1', inlet: 25 });
+  const guard = add('breaker', add('generator', null), { poles: '2', current: 25, curve: 'C' }), change = add('changeover', null, { reserve: guard, poles: '2', transfer: 'manual' });
+  line(add('breaker', change, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  const [afdd] = boards.protect(board, 'afdd', 'common');
+  assert.equal(afdd.from, change);
+  boards.setDevice(board, { id: afdd.id, current: 25 });
+  const about = () => run().filter(({ rule }) => /^afdd_/.test(rule)).map(({ level, rule, text }) => [level + ':' + rule, text]);
+  assert.deepEqual(about(), []);
+  boards.setDevice(board, { id: guard, current: 40 });
+  assert.deepEqual(about().map(([rule, text]) => [rule, /на 40 А, а должен быть не больше 25 А/.test(text)]), [['must:afdd_current', true]]);
+  // What is known to be wrong is not hidden by what is not known.
+  boards.setDevice(board, { id: guard, current: null });
+  assert.deepEqual(about().map(([rule]) => rule), ['unknown:afdd_current']);
+  boards.setBoard({ id: board, inlet: 32 });
+  assert.deepEqual(about().map(([rule]) => rule), ['must:afdd_current']);
+  boards.setBoard({ id: board, inlet: 25 });
+  boards.remove(guard);
+  boards.setDevice(board, { id: change, reserve: boards.get(board).devices.find(({ kind }) => kind === 'generator').id });
+  assert.deepEqual(about().map(([rule, text]) => [rule, /нет автомата при питании от «G1/.test(text)]), [['must:afdd_breaker', true]]);
+});
+
+test('no breaker on one supply and too great a one on another are two remarks', () => {
+  const change = add('changeover', add('breaker', null, { poles: '2', current: 40, curve: 'C' }), { reserve: add('generator', null), poles: '2', transfer: 'manual' });
+  const afdd = add('afdd', change, { poles: '2', current: 25 });
+  line(add('breaker', afdd, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  assert.deepEqual(rules().filter(rule => /afdd_/.test(rule)), ['must:afdd_breaker', 'must:afdd_current']);
+  boards.setDevice(board, { id: afdd, current: 40 });
+  assert.deepEqual(rules().filter(rule => /afdd_/.test(rule)), ['must:afdd_breaker']);
+  boards.setDevice(board, { id: afdd, current: null });
+  assert.deepEqual(rules().filter(rule => /afdd_/.test(rule)), ['must:afdd_breaker'], 'the rating can wait');
+});
+
+test('a change-over switch needs a source, at whichever input', () => {
+  const generator = add('generator', null), main = add('breaker', null, { poles: '2', current: 25 }), change = add('changeover', main, { reserve: generator, poles: '2', transfer: 'manual' });
+  assert.deepEqual(only('same_supply'), []);
+  boards.setDevice(board, { id: change, from: generator, reserve: main });
+  assert.deepEqual(only('same_supply'), []);
+  boards.setDevice(board, { id: change, from: add('breaker', null) });
+  assert.deepEqual(only('same_supply').map(({ device }) => device), [change]);
+});
+
+test('protection before the second input counts for the grid that comes there', () => {
+  const main = add('breaker', null, { poles: '2', current: 40, curve: 'C' }), afdd = add('afdd', main, { poles: '2', current: 40 }), fire = add('rcd', afdd, { poles: '2', current: 63, leakage: 300, selective: true });
+  const guard = add('breaker', add('generator', null), { poles: '2', current: 20, curve: 'C' }), change = add('changeover', guard, { reserve: fire, poles: '2', transfer: 'manual' });
+  line(add('breaker', change, { poles: '1', current: 10, curve: 'B' }), 'wire_3_15', [lamp]);
+  const about = () => rules().filter(rule => /fire_rcd|afdd$/.test(rule));
+  assert.deepEqual(about(), ['advice:backup_fire_rcd', 'advice:backup_afdd']);
+  boards.setDevice(board, { id: change, from: fire, reserve: guard });
+  assert.deepEqual(about(), ['advice:backup_fire_rcd', 'advice:backup_afdd']);
+});
+
+test('the breaker before the board stands on one inlet only', () => {
+  boards.setBoard({ id: board, inlet: 25 });
+  const second = add('switch', null, { poles: '2' }), change = add('changeover', null, { reserve: second, poles: '2', transfer: 'manual' });
+  const afdd = add('afdd', change, { poles: '2', current: 25 });
+  line(add('breaker', afdd, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  assert.deepEqual(only('afdd_breaker').map(({ device, text }) => [device, /нет автомата при питании от второго ввода/.test(text)]), [[afdd, true]]);
+  boards.setDevice(board, { id: second, kind: 'breaker', current: 25 });
+  assert.deepEqual(rules().filter(rule => /afdd_/.test(rule)), []);
+});
+
+test('the common protection has to work on every supply', () => {
+  const main = add('breaker', null, { poles: '2', current: 40, curve: 'C' }), fire = add('rcd', main, { poles: '2', current: 63, leakage: 300, selective: true }), afdd = add('afdd', fire, { poles: '2', current: 40 });
+  const change = add('changeover', afdd, { reserve: add('breaker', add('generator', null), { poles: '2', current: 20, curve: 'C' }), poles: '2', transfer: 'manual' });
+  const light = line(add('breaker', change, { poles: '1', current: 10, curve: 'B' }), 'wire_3_15', [lamp]);
+  line(add('breaker', add('rcd', change, { poles: '2', current: 40, leakage: 30 }), { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  const about = () => run().filter(({ rule }) => /^(backup_)?(fire_rcd|afdd)$/.test(rule)).map(({ level, rule, text }) => [`${level}:${rule}`, text.match(/Л\d/g).join()]);
+  assert.deepEqual(about(), [['advice:backup_fire_rcd', 'Л1'], ['advice:backup_afdd', 'Л1,Л2']], 'the sockets have an RCD of their own');
+  // A bathroom has to have it on every supply. That is said about the line itself.
+  const { cables: [cable] } = boards.get(board).lines.find(({ id }) => id === light);
+  consumers.set(cable, [wetLamp]);
+  assert.deepEqual([about(), only('backup_wet_afdd').map(({ line }) => line)], [[['advice:backup_fire_rcd', 'Л1'], ['advice:backup_afdd', 'Л2']], [light]]);
+  consumers.set(cable, [lamp]);
+  // Taken away and chosen again it stands behind the switch.
+  for (const id of [fire, afdd]) boards.remove(id);
+  assert.deepEqual(about(), [['advice:fire_rcd', 'Л1'], ['advice:afdd', 'Л1,Л2']]);
+  for (const [what, choice] of [['rcd', '300'], ['afdd', 'common']]) boards.protect(board, what, choice);
+  assert.deepEqual(about(), []);
+});
+
+test('surge protection of the generator does not protect from the grid', () => {
+  const generator = add('generator', null), change = add('changeover', add('breaker', null, { poles: '2', current: 25, curve: 'C' }), { reserve: generator, poles: '2', transfer: 'manual' });
+  line(add('breaker', change, { poles: '1', current: 10, curve: 'B' }), 'wire_3_15', [lamp]);
+  boards.setDevice(board, { kind: 'spd', from: generator });
+  assert.equal(only('no_spd').length, 1);
+  boards.setDevice(board, { kind: 'spd', from: change });
+  assert.deepEqual(only('no_spd'), []);
+});
+
+test('one phase at the inlet makes five cores one phase, and poles that do not agree are asked about', () => {
+  line(add('breaker', null, { current: 25, curve: 'C' }), 'wire_5_40', [stove]);
+  const stoves = () => rules().filter(rule => /stove/.test(rule)), phases = value => boards.setBoard({ id: board, phases: value });
+  assert.deepEqual(stoves(), [], 'five cores and no poles may be three phases');
+  phases('1');
+  assert.deepEqual(stoves(), ['must:stove_section'], 'a stove on one phase needs 6 mm²');
+  const own = boards.get(board).devices[0].id;
+  boards.setDevice(board, { id: own, poles: '2' });
+  assert.deepEqual(stoves(), ['must:stove_section'], 'two poles cannot be two phases then');
+  phases(null);
+  assert.deepEqual(stoves(), ['unknown:stove_phases']);
+  boards.setDevice(board, { id: own, poles: null });
+  phases('3');
+  assert.deepEqual(stoves(), []);
+
+  const main = add('breaker', null, { poles: '2', current: 40 }), rcd = add('rcd', main, { poles: '4', leakage: 30 }), conflicts = () => only('phase_conflict').map(({ device }) => device);
+  boards.setDevice(board, { id: boards.get(board).devices[0].id, from: rcd });
+  phases(null);
+  assert.deepEqual(conflicts(), [rcd], 'the devices alone');
+  phases('3');
+  assert.deepEqual(conflicts(), [main, rcd]);
+  boards.setDevice(board, { id: main, poles: '4' });
+  assert.deepEqual(conflicts(), []);
+  phases('1');
+  assert.deepEqual(conflicts(), [main], 'one remark is enough for a chain of three-phase devices');
+});
+
+test('a single-phase device cannot be there for three phases', () => {
+  boards.setBoard({ id: board, phases: '1' });
+  const [fire] = boards.protect(board, 'rcd', '300'), conflicts = () => only('phase_conflict').map(({ device, text }) => [device, /ввод указан трёхфазный/.test(text) || text.match(/L\d/g).join()]);
+  assert.equal(fire.poles, '2');
+  assert.deepEqual(conflicts(), []);
+  boards.setBoard({ id: board, phases: '3' });
+  assert.deepEqual(conflicts(), [[fire.id, true]], 'it has two poles since the time of one phase');
+  for (const phase of ['L3', 'L1', 'L2']) line(add('breaker', fire.id, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', [socket]);
+  assert.deepEqual(conflicts(), [[fire.id, 'L1,L2,L3']]);
+  boards.setBoard({ id: board, phases: null });
+  assert.deepEqual(conflicts(), [[fire.id, 'L1,L2,L3']], 'whatever is said about the inlet');
+  // With a phase of its own it still stands there for the whole board, and what is on another phase is told about each device.
+  boards.setBoard({ id: board, phases: '3' });
+  boards.setDevice(board, { id: fire.id, phase: 'L1' });
+  assert.deepEqual(only('phase_conflict').map(({ device, text }) => [device === fire.id, text.match(/ввод указан трёхфазный|указана фаза L\d/)[0]]), [[true, 'ввод указан трёхфазный'], [false, 'указана фаза L3'], [false, 'указана фаза L2']]);
+  boards.setDevice(board, { id: fire.id, phase: null });
+  boards.setDevice(board, { id: fire.id, poles: '4' });
+  assert.deepEqual(conflicts(), []);
+  // One of several that share the phases is right.
+  boards.setBoard({ id: board, phases: '3' });
+  boards.setDevice(board, { id: fire.id, poles: '2' });
+  for (const { id, phase } of [...boards.get(board).devices]) if (phase === 'L2' || phase === 'L3') boards.setDevice(board, { id, from: null });
+  assert.deepEqual(conflicts(), []);
+});
+
+test('a main breaker without a rating is asked about', () => {
+  const [main] = boards.protect(board, 'breaker', null), about = () => only('no_current').map(({ device, line }) => device || line);
+  assert.deepEqual(about(), [main.id]);
+  const own = line(add('breaker', main.id, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  assert.deepEqual(about(), [main.id]);
+  const direct = line(main.id, 'wire_3_60', [stove]);
+  assert.deepEqual(about(), [direct], 'the line on it says so already');
+  boards.setDevice(board, { id: main.id, current: 40 });
+  assert.deepEqual([about(), typeof own], [[], 'string']);
+});
+
+test('what goes past the main breaker of the user is told', () => {
+  const [main] = boards.protect(board, 'breaker', 40), about = () => only('past_main').map(({ level, clause, device }) => [level, clause, device]);
+  line(add('breaker', main.id, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  const rcd = add('rcd', null, { poles: '2', current: 40, leakage: 30 }), stray = add('breaker', rcd, { poles: '1', current: 16, curve: 'B' });
+  assert.deepEqual(about(), [], 'it feeds nothing yet');
+  const id = line(stray, 'wire_3_25', [socket]);
+  assert.deepEqual(about(), [['unknown', null, rcd]], 'the first device tells enough');
+  assert.match(only('past_main')[0].text, /^QD1 УЗО 40 А · 2P · 30 мА: питание идёт мимо вводного автомата «QF1 Автомат 40 А»/);
+  // With another breaker before the board this one is no longer for all, so the section asks again and nobody has to be told.
+  boards.setBoard({ id: board, inlet: 63 });
+  assert.deepEqual([about(), boards.undecided(boards.get(board)).includes('rcd')], [[], true]);
+  boards.setBoard({ id: board, inlet: null });
+  // A supply of its own does not go past it.
+  boards.setLine(board, { id, device: add('breaker', add('generator'), { poles: '1', current: 16, curve: 'B' }) });
+  assert.deepEqual(about(), []);
+  boards.setLine(board, { id, device: stray });
+  boards.setDevice(board, { id: rcd, from: main.id });
+  assert.deepEqual(about(), []);
+});
+
+test('protection of the board does not belong before the meter', () => {
+  const about = () => only('before_meter').map(({ level, clause, device }) => [level, clause, boards.findDevice(device).device.kind]).sort(), advice = kind => ['advice', 'п. 16.4', kind];
+  const group = from => line(add('breaker', from, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  // Wherever the user puts the main breaker, protect() finds the right place.
+  for (const isFirst of [false, true]) {
+    boards.load({});
+    board = boards.setBoard({ name: 'ЩО-1', phases: '1' }).id;
+    const meter = isFirst ? null : add('meter', null), [main] = boards.protect(board, 'breaker', 40), last = isFirst ? add('meter', main.id) : main.id;
+    group(last);
+    for (const [what, choice] of [['spd', '2'], ['afdd', 'common'], ['rcd', '300']]) boards.protect(board, what, choice);
+    assert.deepEqual(about(), [], isFirst ? 'main breaker, meter' : 'meter, main breaker');
+    if (meter) continue;
+    // The user may move them.
+    for (const { id, kind } of [...boards.get(board).devices]) if (kind === 'spd') boards.setDevice(board, { id, from: main.id });
+    assert.deepEqual(about(), [advice('spd')]);
+  }
+  boards.load({});
+  board = boards.setBoard({ name: 'ЩО-1', phases: '1', inlet: 40 }).id;
+  const afdd = add('afdd', add('rcd', null, { poles: '2', leakage: 300, selective: true }), { poles: '2' }), meter = add('meter', afdd);
+  add('spd', add('breaker', null, { current: 32 }), { spd_type: '2' });
+  group(meter);
+  assert.deepEqual(about(), ['afdd', 'rcd', 'spd'].map(advice));
+  assert.match(only('before_meter').at(-1).text, /: стоит до счётчика «PI1 Счётчик»\. Если счётчик расчётный/);
+  // A breaker with an RCD inside is told as well.
+  boards.setDevice(board, { id: boards.upstream(boards.get(board), afdd).at(-1).id, kind: 'rcbo' });
+  boards.setDevice(board, { id: afdd, kind: 'breaker' });
+  assert.deepEqual(about(), ['rcbo', 'spd'].map(advice));
+  boards.setDevice(board, { id: afdd, kind: 'afdd' });
+  // Surge protection of another supply has nothing to do with it, and neither has an RCD that still waits for its lines.
+  const generator = add('generator'), second = add('breaker', null, { current: 25 }), change = add('changeover', add('changeover', meter, { reserve: second }), { reserve: generator });
+  [generator, second].forEach(from => add('spd', from));
+  group(change);
+  add('rcd', afdd, { poles: '2', leakage: 30 });
+  assert.equal(about().length, 3);
+  // A meter of a single group is not that of the board.
+  group(afdd);
+  assert.deepEqual(about(), []);
+});
+
+test('the inputs of a change-over switch may be swapped: the phases come from the way past an inverter', () => {
+  const meter = add('meter', null, { poles: '4' }), inverter = add('inverter', meter, { poles: '2' }), change = add('changeover', inverter, { poles: '4', reserve: meter });
+  for (const phase of ['L1', 'L2']) line(add('breaker', change, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', [socket]);
+  assert.deepEqual(only('phase_conflict'), []);
+  const before = run();
+  boards.setDevice(board, { id: change, from: meter, reserve: inverter });
+  assert.deepEqual(run(), before);
+  // Without that way there is one phase for all of them.
+  boards.setDevice(board, { id: change, from: inverter, reserve: null });
+  assert.deepEqual(only('phase_conflict').map(({ device }) => device), [inverter]);
 });

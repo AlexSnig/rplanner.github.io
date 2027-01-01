@@ -225,8 +225,7 @@ const boardDiagram = (() => {
         return device.reserve ? [`II від ${codes.get(device.reserve)}`, ...switches] : switches;
     }
 
-    const hasBreaker = ({kind, curve}) => kind === 'breaker' || kind === 'rcbo' || (kind === 'afdd' && Boolean(curve));
-    const hasRcd = ({kind, leakage}) => kind === 'rcd' || kind === 'rcbo' || (kind === 'afdd' && Boolean(leakage)); // the leakage may be not filled in yet
+    const {hasBreaker, hasRcd} = model;
     // Protection may stand in a board that feeds this one.
     const placed = (board, device) => {
         const {board: own} = model.findDevice(device.id), code = model.codes(own).get(device.id);
@@ -279,6 +278,13 @@ const boardDiagram = (() => {
         ].filter(Boolean);
     }
 
+    // What the user has said about the inlet, in short lines. A board behind another one has only an earthing system of its own.
+    function supplyOf(board) {
+        const {earthing, phases, inlet, allowed} = board, comma = value => String(value).replace('.', ',');
+        if (board.fed_by) return earthing ? [earthing] : [];
+        return [earthing, phases && {1: '1 фаза', 3: '3 фази'}[phases], ...inlet ? [`автомат ${comma(inlet)} А`, 'до щита'] : [], ...allowed ? ['дозволено', `${comma(allowed)} кВт`] : []].filter(Boolean);
+    }
+
     function diagram(board, survey, withReserve, codes) {
         const {nodes, roots, columns, shift, second, depth} = layout(board);
         const rows = rowsOf(board, survey, withReserve);
@@ -305,6 +311,9 @@ const boardDiagram = (() => {
             if (page === 0) {
                 parts.push(block(axis(at) - 1.5, 3, wrap(inlet, HEAD + AXIS - 2, SIZE, 2), {align: 1}));
                 if (roots.length) parts.push(line(axis(at), 0, axis(at), grid));
+                // Above the row titles nothing else is drawn on this sheet. The least height, of one device, has room for five of the six lines.
+                const lines = supplyOf(board), top = 3 + 2 * SIZE * LEADING, size = Math.min(2.6, (tableTop - top - 1) / LEADING / Math.max(lines.length, 1));
+                parts.push(block(0, top + size, lines.map(value => wrap(value, HEAD - 1, size, 1)[0]), {size, fill: '#444'}));
             }
             if (page === 0 && second) {
                 const y = start + nodes.find(({device}) => device === second).depth * ROW;

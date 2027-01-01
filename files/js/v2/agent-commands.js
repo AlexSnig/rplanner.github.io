@@ -2619,11 +2619,13 @@ const agentCommands = (() => {
 
     function boardReport(board, survey) {
         const metres = cables => round(cables.reduce((sum, {length}) => sum + length, 0));
-        const codes = boardModel.codes(board);
+        const codes = boardModel.codes(board), supply = board.fed_by ? {} : board; // what a board behind another one remembers from before is of no use there
         return {
             id: board.id, name: board.name, item: board.item, ...(board.item && !ITEMS[board.item] && {item_note: 'This symbol is not on the plan any more.'}),
             fed_by: board.fed_by, places: board.places ?? null, per_row: board.per_row ?? null, pitch: board.pitch ?? null, label_height: board.label_height ?? null,
-            earthing: board.earthing ?? null, dwelling: board.dwelling ?? null, loop: board.loop ?? null, loop_n: board.loop_n ?? null, allowed: board.allowed ?? null, declared: board.declared ?? null, modules: boardModel.modules(board),
+            earthing: board.earthing ?? null, phases: supply.phases ?? null, inlet: supply.inlet ?? null, dwelling: supply.dwelling ?? null, loop: board.loop ?? null, loop_n: board.loop_n ?? null, allowed: supply.allowed ?? null, declared: supply.declared ?? null,
+            protection: Object.fromEntries(Object.entries(boardModel.protectionOf(board)).map(([what, devices]) => [what, devices.length ? devices.map(({id}) => id) : boardModel.isRefused(board, what) ? 'no' : null])),
+            undecided: boardModel.undecided(board), groups_from: boardModel.trunkOf(board).at(-1)?.id ?? null, modules: boardModel.modules(board),
             devices: boardModel.tree(board).map(({device, depth}) => ({...device, depth, code: codes.get(device.id), title: [boardModel.title(device), boardModel.ratings(device)].filter(Boolean).join(' ')})),
             lines: board.lines.map(line => {
                 const {cables, length} = survey.lines.get(line.id);
@@ -2637,7 +2639,7 @@ const agentCommands = (() => {
 
     define('get_boards', {
         kind: 'read',
-        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, "backup" = generators and inverters that can feed the line without the grid, used DIN modules ("missing" = do not fit at all, "unplaced" = do not fit on the rails in this order). Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
+        description: 'Electrical boards with their contents: devices from the inlet down ("from" = the device that feeds it, "depth" = level), lines with cables and metres, "backup" = generators and inverters that can feed the line without the grid, used DIN modules ("missing" = do not fit at all, "unplaced" = do not fit on the rails in this order). "protection" = what protects the whole board: IDs of the devices, "no" = the user does without it, null = not decided. "undecided" = what nobody has said yet about the supply and the protection ("inlet" = neither the rating of the main breaker nor the allowed power). The user answers it in the section «Ввод и защита» at the top of the window «Щиты»: point to it and never guess. What they tell you goes into set_board and set_board_protection. "groups_from" = the device behind which new groups belong, null = the inlet. Also power cables without a line, and board symbols on the plan that have no board yet. Cables behind junction boxes take the line of the cable that comes in ("through_box").',
         run(args, bridge) {
             manager_lining.project_update_length();
             const survey = boardModel.survey();
@@ -2680,7 +2682,7 @@ const agentCommands = (() => {
 
     define('get_line_calculations', {
         kind: 'read',
-        description: 'Calculates every line of the boards from the drawing. "current_a" goes by the load, or by the rating of the breaker while "load" is not given ("basis"). "voltage_drop_percent" is from the inlet to the farthest point; "drop_is_highest_possible" tells that a load is missing or phases may be unequal. "fault_a" and "fault_neutral_a" = short circuit L-PE and L-N there, "trip_a" = current that surely trips the breaker at once, "highest_loop_ohm" = the greatest impedance of either loop at the board with which it still does. "supply" = design power and current of the dwelling by ДБН В.2.5-23:2025, 6.1. null = something is missing: a measured loop, a load, the kind of the dwelling. Set them with set_board and set_board_lines, and never make them up: ask the user. check_boards tells which results break a rule. ' + BREAKER + '.',
+        description: 'Calculates every line of the boards from the drawing. "current_a" goes by the load, or by the rating of the breaker while "load" is not given ("basis"). "voltage_drop_percent" is from the inlet to the farthest point; "drop_is_highest_possible" tells that a load is missing or phases may be unequal. "fault_a" and "fault_neutral_a" = short circuit L-PE and L-N there, "trip_a" = current that surely trips the breaker at once, "highest_loop_ohm" = the greatest impedance of either loop at the board with which it still does. "supply" = design power and current of the dwelling by ДБН В.2.5-23:2025, 6.1. null = something is missing: a measured loop, a load, the kind of the dwelling, the phases. Set them with set_board and set_board_lines, and never make them up: ask the user. check_boards tells which results break a rule. ' + BREAKER + '.',
         run(args, bridge) {
             manager_lining.project_update_length();
             const survey = boardModel.survey(), reach = circuitCalc.reaches(survey), results = circuitCalc.results(survey, reach), consumers = boardChecks.drawn();
@@ -2750,6 +2752,8 @@ const agentCommands = (() => {
             pitch: nullable({type: 'number', minimum: 17, maximum: 18.5, description: 'Width of one module in mm, for stickers. Without it 17.5.'}),
             label_height: nullable({type: 'number', minimum: 8, maximum: 45, description: 'Height of the stickers in mm. Without it 20.'}),
             earthing: nullable({type: 'string', enum: Object.keys(boardModel.SUPPLY.earthing.values), description: 'Earthing system. Ask the user: it cannot be seen on the plan.'}),
+            phases: nullable({type: 'string', enum: Object.keys(boardModel.SUPPLY.phases.values), description: 'Phases that come into the board. Ask the user. Of no use with "fed_by".'}),
+            inlet: nullable({type: 'number', minimum: 1, maximum: 6300, description: 'Rating, A, of a main breaker that stands before this board, e.g. at the meter on the staircase. One in the board is a device, see set_board_protection.'}),
             loop: nullable({type: 'number', minimum: 0.01, maximum: 2000, description: 'Impedance of the loop L-PE measured at the inlet of this board, ohms. Only a measured value.'}),
             loop_n: nullable({type: 'number', minimum: 0.01, maximum: 2000, description: 'Impedance of the loop L-N measured there, ohms. Only a measured value.'}),
             allowed: nullable({type: 'number', minimum: 0.1, maximum: 10000, description: 'Power that the grid operator allows, kW'}),
@@ -2762,6 +2766,27 @@ const agentCommands = (() => {
         }
     });
 
+    const CHOICES = Object.fromEntries(Object.entries(boardModel.PROTECTION).map(([what, {choices}]) => [what, [...Object.keys(choices), 'no']]));
+    define('set_board_protection', {
+        kind: 'edit',
+        description: 'Put the protection of a whole board into its place at the inlet, or remember that the user does without it. The order is: main breaker, a branch with the surge protection, one arc fault device, an RCD of type S, then all that the board had before. '
+            + 'The new devices have what follows from the choice and the phases; set the rest with set_board_devices. These are decisions of the user: "protection" and "undecided" of get_boards tell which are open.',
+        input: {
+            board: text('ID of a board with its own supply. One that has "fed_by" is protected from there; its own devices go into set_board_devices.'),
+            breaker: {type: 'number', minimum: 1, maximum: 6300, description: 'Adds a main breaker of this rating, A, to the board. If it stands before the board, use "inlet" of set_board instead.'},
+            spd: nullable({type: 'string', enum: CHOICES.spd, description: 'Surge protection by its type. "no" = none, null = not decided'}),
+            rcd: nullable({type: 'string', enum: CHOICES.rcd, description: 'RCD against fire by its residual current, mA, type S. "no" = none, null = not decided'}),
+            afdd: nullable({type: 'string', enum: CHOICES.afdd, description: 'Arc fault protection: "common" = one for the board, "lines" = one behind the device of every line that has none. "no" = none, null = not decided'})
+        },
+        required: ['board'],
+        run({board, ...given}) {
+            const chosen = ['breaker', ...Object.keys(CHOICES)].filter(what => what in given);
+            if (!chosen.length) throw new Error('Give "breaker", "spd", "rcd" or "afdd".');
+            if (boardModel.get(board).fed_by) throw new Error('This board is fed by another one. Use that board, or set_board_devices for devices of this one.');
+            return {devices: Object.fromEntries(chosen.map(what => [what, boardModel.protect(board, what, given[what]).map(({id}) => id)]).filter(([, ids]) => ids.length))};
+        }
+    });
+
     define('set_board_devices', {
         kind: 'edit',
         description: 'Add devices to a board, or change those whose "id" is given. Chain them with "from". An RCD may feed several breakers; a surge protection device (spd) is a branch and feeds nothing. New devices go last; "order" rearranges them. Never guess a rating: take what "breaker" of get_line_calculations gives for the line, ask the user for what it misses, or leave it out.',
@@ -2771,7 +2796,7 @@ const agentCommands = (() => {
                 id: text('Device to change. Omit to add one.'),
                 key: text('Any name for a new device, so that later entries of this call can use it in "from".'),
                 kind: {enum: Object.keys(boardModel.KINDS), description: 'breaker = MCB, rcd = RCD without overcurrent protection, rcbo = RCD with a breaker, afdd = arc fault detection (a combined one also has "curve" for its breaker and "leakage" for its RCD), spd = surge protection, switch = load switch, changeover = change-over switch between two supplies ("from" = position I, "reserve" = position II), generator and inverter = sources beside the board that take no modules; an inverter may have "from", its mains input, a generator may not, other = describe it in "name".'},
-                from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board.')),
+                from: nullable(text('ID or key of the device that feeds it. null = the inlet of the board. For a new group take "groups_from" of get_boards, else it stands beside the protection of the board.')),
                 reserve: nullable(text('Only for a changeover: ID or key of the device at its second input, e.g. a generator, or the breaker behind it.')),
                 name: nullable({type: 'string', description: 'Designation, e.g. "QF1"'}), note: nullable({type: 'string', description: 'Maker, model, anything else'}),
                 ...DEVICE_FIELDS

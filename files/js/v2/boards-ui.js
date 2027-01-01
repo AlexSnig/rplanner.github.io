@@ -6,12 +6,14 @@ const boardsUi = (() => {
     let symbol = null; // ID of its symbol on the plan. The tab may show a symbol that has no board yet.
     const gone = new Set(); // IDs of boards that undo or an agent has taken from the open tab. They may come back.
     let selected = null; // ID of the device whose fields are open
+    let target = null; // key of a field that the window has to show after the next drawing
     let message = '';
     let checksOpen = true;
     const opened = new Set(); // which sets of sheets are unfolded
     let timer = 0, pointerDown = false, delayed = false;
 
     const metres = value => value.toFixed(2).replace('.', ',') + ' м';
+    const known = (value, digits, unit = '') => value === null ? '—' : value.toFixed(digits).replace('.', ',') + unit;
     const cableTitle = title => title.replace(/^Кабель (с сечением )?/, '');
     const lineIn = (board, line) => (board.name || 'Щит') + ' · ' + boards.lineTitle(line);
     const titleOf = id => {
@@ -100,7 +102,7 @@ const boardsUi = (() => {
         }
         shown = board?.id ?? null;
         if (board) symbol = board.item;
-        const focus = dialog.contains(document.activeElement) && document.activeElement.dataset.key;
+        const focus = target || (dialog.contains(document.activeElement) && document.activeElement.dataset.key);
         const scroll = content.scrollTop;
         tabs.replaceChildren(
             ...boards.all().map(({id, name}) => button('tab:' + id, name || 'Щит', () => open(id), {ariaPressed: String(id === shown)})),
@@ -116,7 +118,9 @@ const boardsUi = (() => {
             const field = [...dialog.querySelectorAll('[data-key]')].find(node => node.dataset.key === focus);
             field?.focus();
             if (field?.matches('input')) field.select();
+            if (target) field?.scrollIntoView({block: 'center'});
         }
+        target = null;
     }
 
     function create(item = null) {
@@ -136,9 +140,10 @@ const boardsUi = (() => {
     }
 
     function contents(board) {
-        const survey = boards.survey();
+        const survey = boards.survey(), reach = circuitCalc.reaches(survey);
         return [
-            settings(board), checks(board, survey), devices(board, survey), lines(board, survey), calculation(board, survey), sheets(board, survey), parts(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
+            settings(board), inlet(board, reach), checks(board, survey), devices(board, survey), lines(board, survey), calculation(board, survey, reach),
+            sheets(board, survey), parts(board, survey), labels(board, survey), protocol(board, survey), cables(survey)
         ];
     }
 
@@ -167,10 +172,57 @@ const boardsUi = (() => {
                 }, {className: 'boards_delete'})));
     }
 
+    // The supply and the protection of the whole board. No drawing tells it, so it is asked for here, from the first minute of a board.
+    // A board behind another one has the rest from there.
+    function inlet(board, reach) {
+        const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
+        const place = (what, choice) => commit(() => boards.protect(board.id, what, choice));
+        const above = boards.findLine(board.fed_by)?.board, top = boards.aboveOf(board).at(-1), found = boards.protectionOf(board), codes = boards.codes(board);
+        const loops = circuitCalc.inletOf(board, reach), supply = circuitCalc.supply(board), greatest = circuitCalc.greatestFault(board, loops);
+        const pick = (field, first) => labelled(boards.SUPPLY[field].title, choice(field, [['', first], ...Object.entries(boards.SUPPLY[field].values)], board[field], value => set({[field]: value})));
+        const measured = (field, title, above) => labelled(title, number(field, board[field], value => set({[field]: value}), {min: 0.01, max: 2000, placeholder: board[field] || !above ? 'измерьте' : known(above, 2)}));
+        // What the board has already is a button that leads to the fields of the device.
+        const standing = (what, title) => {
+            const [device, ...others] = found[what];
+            return labelled(title, button('protect:' + what, others.length ? `На линиях: ${others.length + 1}` : [codes.get(device.id), boards.ratings(device) || (what === 'spd' ? 'укажите тип' : 'укажите ток')].join(' '), () => {
+                [selected, target] = [device.id, 'device:' + device.id];
+                schedule();
+            }, {className: 'boards_standing', title: 'Показать среди аппаратов'}));
+        };
+        const decide = what => {
+            const {title, choices} = boards.PROTECTION[what], isEmpty = !boards.groupsOf(board).length;
+            if (found[what].length) return standing(what, title);
+            const select = choice('protect:' + what, [['', 'Не решено'], ...Object.entries(choices), ['no', 'Не ставить']], boards.isRefused(board, what) ? 'no' : '', value => place(what, value || null));
+            for (const option of select.options) if (option.value === 'lines' && isEmpty) Object.assign(option, {disabled: true, text: option.text + ' (их пока нет)'});
+            return labelled(title, select);
+        };
+        // A main breaker before the board stays there when the board has one of its own.
+        const outside = (title, placeholder) => labelled(title, number('inlet', board.inlet, inlet => set({inlet}), {min: 1, max: 6300, placeholder}));
+        const power = supply?.power && `Расчётная мощность ввода ${known(supply.power, 1, ' кВт')}` + (supply.current ? `, ток ${known(supply.current, 1, ' А')}${supply.phases === 3 ? ' на фазу' : ''} при cos φ ${known(supply.cos, 2)}.` : '. Укажите фазы, чтобы узнать ток.');
+        return el('section', {className: 'boards_inlet'}, el('h3', {textContent: 'Ввод и защита'}),
+            el('div', {className: 'boards_supply'},
+                pick('earthing', above ? `Как в щите выше${boards.earthingOf(above) ? ` (${boards.earthingOf(above)})` : ''}` : 'Не указано'),
+                ...above ? [] : [
+                    pick('phases', 'Не указано'),
+                    el('div', {className: 'boards_main'}, ...found.breaker.length ? [standing('breaker', 'Вводной автомат'), outside('Автомат до щита, А', 'если есть')] : [
+                        outside('Вводной автомат, А', 'номинал'),
+                        button('protect:breaker', 'Поставить в щит', () => place('breaker', board.inlet ?? null), {title: 'Автомат встанет первым, перед всеми аппаратами. Если он находится до щита, например у счётчика, укажите только номинал'})]),
+                    labelled('Разрешено, кВт', number('allowed', board.allowed, allowed => set({allowed}), {min: 0.1, max: 10000})),
+                    ...Object.keys(boards.PROTECTION).map(decide)
+                ],
+                measured('loop', 'Петля L–PE, Ом', loops.loop), measured('loop_n', 'Петля L–N, Ом', loops.loopN),
+                !above && pick('dwelling', 'Не указано'),
+                supply?.isHouse && labelled('Все приборы, кВт', number('declared', board.declared, declared => set({declared}), {min: 0.1, max: 10000}))),
+            power ? el('p', {textContent: power}) : '',
+            greatest ? el('p', {textContent: `Наибольший ток короткого замыкания у щита около ${known(Math.ceil(greatest / 100) / 10, 1, ' кА')}.`}) : '',
+            el('p', {className: 'boards_hint', textContent: above ? `Фазы, вводной автомат и общую защиту задаёт «${top.name || 'Щит'}», от которого питается этот щит.`
+                : 'Если вводной автомат стоит до щита, например у счётчика, укажите только его номинал. УЗИП, УЗО и УЗДП после выбора встают в щит на своё место: полюса и ток впишите в поля аппарата.'}));
+    }
+
     // Remarks of board-checks.js about this board.
     function checks(board, survey) {
-        if (!board.devices.length && !board.lines.length) return '';
         const found = [...boardChecks.check(survey), ...circuitCalc.check(survey)].filter(remark => remark.board === board.id);
+        if (!board.devices.length && !board.lines.length && !found.length) return '';
         const groups = Object.entries({must: 'Замечания', advice: 'Рекомендации', unknown: 'Не проверено'})
             .map(([level, title]) => ({level, title, remarks: found.filter(remark => remark.level === level)})).filter(({remarks}) => remarks.length);
         const details = el('details', {open: checksOpen},
@@ -187,9 +239,9 @@ const boardsUi = (() => {
 
     const kinds = () => Object.entries(boards.KINDS).map(([kind, {title}]) => [kind, title]);
 
-    function adder(board, from, title) {
+    function adder(board, from, title, key = 'add:' + (from || '')) {
         const options = [['', title], ...from ? [['line', 'Линия']] : [], ...kinds().filter(([kind]) => !from || kind !== 'generator')];
-        return choice('add:' + (from || ''), options, '', kind => commit(() => {
+        return choice(key, options, '', kind => commit(() => {
             if (kind === 'line') boards.setLine(board.id, {device: from});
             else selected = boards.setDevice(board.id, {kind, from}).id;
         }), {className: 'boards_add', ariaLabel: title});
@@ -214,7 +266,10 @@ const boardsUi = (() => {
                 ...lines.map(line => indent(el('div', {className: 'boards_branch', textContent: '→ ' + [boards.lineTitle(line), ...cableParts(survey.lines.get(line.id))].join(' · ')})))
             ].filter(Boolean);
         });
-        return el('section', {}, el('h3', {textContent: 'Аппараты'}), ...rows, adder(board, null, '＋ Аппарат на вводе'));
+        // What is added at the inlet stands beside the protection of the whole board, so the place behind it is offered first.
+        const last = boards.trunkOf(board).at(-1);
+        return el('section', {}, el('h3', {textContent: 'Аппараты'}), ...rows, el('div', {className: 'boards_adders'},
+            last && adder(board, last.id, `＋ После ${codes.get(last.id)}`, 'add_behind'), adder(board, null, '＋ Аппарат на вводе')));
     }
 
     function editor(board, device) {
@@ -270,15 +325,10 @@ const boardsUi = (() => {
 
     // ---- the calculation ----
 
-    // Loads and the measured loop are typed in here, next to what they decide. An empty cell of a result says what is missing.
-    function calculation(board, survey) {
+    // Loads are typed in here, next to what they decide. An empty cell of a result says what is missing.
+    function calculation(board, survey, reach) {
         if (!board.lines.length) return '';
-        const reach = circuitCalc.reaches(survey), supply = circuitCalc.supply(board), inlet = circuitCalc.inletOf(board, reach);
-        const set = values => commit(() => boards.setBoard({id: board.id, ...values}));
-        const known = (value, digits, unit) => value === null ? '—' : value.toFixed(digits).replace('.', ',') + unit;
-        const pick = (field, first) => labelled(boards.SUPPLY[field].title, choice(field, [['', first], ...Object.entries(boards.SUPPLY[field].values)], board[field], value => set({[field]: value})));
         const head = ['Линия', 'Нагрузка, Вт', 'cos φ', 'Ток', 'Путь', 'Потеря', 'КЗ L–PE', 'КЗ L–N', 'Нужно автомату', 'Петля не больше', 'Автомат по нормам'];
-        const measured = (field, title, above) => labelled(title, number(field, board[field], value => set({[field]: value}), {min: 0.01, max: 2000, placeholder: board[field] || !above ? 'измерьте' : known(above, 2, '')}));
         const consumers = boardChecks.drawn();
         const rows = circuitCalc.results(survey, reach).filter(result => result.board === board).map(result => {
             const {line, current, basis, metres: way, drop, why, fault, faultN, trip, highestLoop} = result;
@@ -292,22 +342,11 @@ const boardsUi = (() => {
                 circuitCalc.describe(circuitCalc.choose(result, survey, reach, consumers))
             ];
         });
-        const power = supply && (supply.power ? `Расчётная мощность ввода ${known(supply.power, 1, ' кВт')}` + (supply.current ? `, ток ${known(supply.current, 1, ' А')}${supply.phases === 3 ? ' на фазу' : ''} при cos φ ${known(supply.cos, 2, '')}.` : '.')
-            : '');
-        const greatest = circuitCalc.greatestFault(board, inlet);
         return el('section', {className: 'boards_calculation'}, el('h3', {textContent: 'Расчёт линий'}),
-            el('div', {className: 'boards_supply'},
-                pick('earthing', board.fed_by ? 'Как в щите выше' : 'Не указано'),
-                measured('loop', 'Петля L–PE, Ом', inlet.loop), measured('loop_n', 'Петля L–N, Ом', inlet.loopN),
-                !board.fed_by && labelled('Разрешено, кВт', number('allowed', board.allowed, allowed => set({allowed}), {min: 0.1, max: 10000})),
-                !board.fed_by && pick('dwelling', 'Не указано'),
-                supply?.isHouse && labelled('Все приборы, кВт', number('declared', board.declared, declared => set({declared}), {min: 0.1, max: 10000}))),
-            power ? el('p', {textContent: power}) : '',
-            greatest ? el('p', {textContent: `Наибольший ток короткого замыкания у щита около ${known(Math.ceil(greatest / 100) / 10, 1, ' кА')}.`}) : '',
             el('div', {className: 'boards_table'}, el('table', {},
                 el('thead', {}, el('tr', {}, ...head.map(textContent => el('th', {textContent})))),
                 el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map(cell => el('td', {}, cell))))))),
-            el('p', {className: 'boards_hint', textContent: 'Пока нагрузка не указана, линия считается нагруженной на весь автомат. Путь — до самой дальней точки со всеми подъёмами, для света ещё и к выключателю. Потеря напряжения считается от ввода, для тёплых жил. Токи короткого замыкания (КЗ) — в конце линии, с запасом на нагрев жил. Автомат по нормам — наибольший номинал, который защищает кабель (ПУЭ:2026, п. 3.1.32), но не больше принятого у вас и не больше 16 А для обычных розеток. Пока прокладка не указана, берётся худшая. Характеристику решает измеренная петля. Расчёт не заменяет измерений после монтажа.'}));
+            el('p', {className: 'boards_hint', textContent: 'Пока нагрузка не указана, линия считается нагруженной на весь автомат. Путь — до самой дальней точки со всеми подъёмами, для света ещё и к выключателю. Потеря напряжения считается от ввода, для тёплых жил. Токи короткого замыкания (КЗ) — в конце линии, с запасом на нагрев жил. Автомат по нормам — наибольший номинал, который защищает кабель (ПУЭ:2026, п. 3.1.32), но не больше принятого у вас и не больше 16 А для обычных розеток. Пока прокладка не указана, берётся худшая. Характеристику решает измеренная петля: впишите её в разделе «Ввод и защита». Расчёт не заменяет измерений после монтажа.'}));
     }
 
     // ---- the diagram and the rail ----

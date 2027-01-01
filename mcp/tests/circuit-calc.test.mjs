@@ -142,8 +142,8 @@ test('the measured loop gives the short circuit, and everything is saved', async
 test('the window shows the calculation and takes the loads', async () => {
   await call('show_sheet', { sheet: 'cables' });
   await page.click('#open_boards');
-  const section = page.locator('.boards_calculation'), row = section.locator('tbody tr').first();
-  assert.match(await section.innerText(), /Расчётная мощность ввода 5,0 кВт, ток 23,6 А/);
+  const section = page.locator('.boards_calculation'), row = section.locator('tbody tr').first(), inlet = page.locator('.boards_inlet');
+  assert.match(await inlet.innerText(), /Расчётная мощность ввода 5,0 кВт, ток 23,6 А/);
   assert.match(await row.innerText(), /13,0 А/);
   // 13 A need 16 A at least, and that is the most for 2.5 mm² laid in the worst way. The loop L-N of 0.9 Ω is too high for C.
   const { breaker } = await calculated(line);
@@ -154,7 +154,7 @@ test('the window shows the calculation and takes the loads', async () => {
   await load.press('Enter');
   await page.waitForFunction(() => /10,0 А/.test(document.querySelector('.boards_calculation tbody tr').innerText));
   assert.equal((await calculated(line)).current_a, 10);
-  await section.locator('[data-key="earthing"]').selectOption('TT');
+  await inlet.locator('[data-key="earthing"]').selectOption('TT');
   await page.waitForFunction(() => /TT без УЗО/.test(document.querySelector('.boards_checks').textContent));
   await page.evaluate(() => document.activeElement.blur()); // an agent waits while somebody types
   await saved(page);

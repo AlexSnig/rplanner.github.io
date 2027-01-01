@@ -257,8 +257,8 @@ const boardParts = (() => {
                 for (const [id, ends] of Object.entries(branches)) boxes.set(id, [...boxes.get(id) || [], ...ends.map(end => ({...end, cores, mm2}))]);
                 if (cores > 2) withEarth.push({ends, sockets, mm2});
             }
-            const breaker = line.device && model.upstream(board, line.device).find(({kind, curve}) => ['breaker', 'rcbo'].includes(kind) || (kind === 'afdd' && curve));
-            const isThree = !['1', '1N', '2'].includes(breaker?.poles); // five cores behind a single-phase breaker are one phase with several switched cores
+            const breaker = line.device && model.upstream(board, line.device).find(model.hasBreaker);
+            const isThree = model.isThreePhase(board, breaker);
             const put = (place, mm2, joints) => {
                 const row = WAGO.find(({upTo}) => mm2 <= upTo);
                 if (!row && joints.length) thick[place].add(line.number);
