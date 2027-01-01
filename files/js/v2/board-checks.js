@@ -1,4 +1,5 @@
-// Compares the contents of boards with ДБН В.2.5-23:2025, in force since 2026-01-01, and breakers with ПУЕ:2026, chapter 3.1.
+// Compares the contents of boards with ДБН В.2.5-23:2025, in force since 2026-01-01, breakers with ПУЕ:2026, chapter 3.1, and the way of
+// the cables past risers with chapter 2.1.
 // It only tells, it changes nothing.
 // The browser and Node.js both load this file. boards-ui.js shows the result, agent-commands.js gives it to agents.
 //
@@ -9,7 +10,7 @@
 //
 // It knows only what is on the plan. circuit-calc.js calculates load, short-circuit currents and voltage drop.
 const boardChecks = (() => {
-    const model = typeof boards === 'undefined' ? require('./boards.js') : boards;
+    const model = typeof boards === 'undefined' ? require('./boards.js') : boards, shapes = typeof cableRoutes === 'undefined' ? require('./cable-routes.js') : cableRoutes;
 
     // Permissible current of PVC cable with copper cores, A, by the way it is laid and the number of loaded cores.
     // IEC 60364-5-52:2009, tables B.52.2 and B.52.4, 30 °C. Cables laid in a bundle or in a hot place stand less.
@@ -33,6 +34,14 @@ const boardChecks = (() => {
 
     const SECTIONS = {'05': 0.5, '07': 0.75, 15: 1.5, 25: 2.5, 40: 4, 60: 6, 100: 10};
 
+    // How near a cable may pass a riser and how near it may run along one, in centimetres: ПУЕ:2026, 2.1.77 and 2.1.79. Nearer than SLEEVE
+    // it needs protection from damage. A duct for air may be as near as you like, only inside of it there must be no cable: 2.1.15.
+    const GAS = {across: 10, beside: 40}, PIPE = {across: 5, beside: 10}, SLEEVE = 25;
+    const RISERS = {
+        gas_pipe: {whose: 'газового стояка', ...GAS}, heat_pipe: {whose: 'стояка отопления', isHot: true, ...PIPE}, water: {whose: 'сантехнического стояка', ...PIPE},
+        drainage_column: {whose: 'канализационного стояка', ...PIPE}, ceiling_water: {whose: 'ввода водоснабжения', ...PIPE}, air: {whose: 'вентиляционного короба', isDuct: true, across: 0, beside: 0}
+    };
+
     const BATHS = /^(bathtub|steel_bath|asym_bath|separate_bath|cabin_with_bath|cabin_with_sauna|(rectangular_|rounded_|quarter_)?shower_(cabin|system|set|panel|screen|ladder|pan|faucet)|hidden_shower_system|ceiling_shower|pentagonal_shower_corner|bath_mixer)/;
     const WET_NAMES = /ванн|душ|сануз|санвуз|с\/[ув]/i;
 
@@ -49,6 +58,13 @@ const boardChecks = (() => {
         return SECTIONS[size] && {cores: Number(cores), mm2: SECTIONS[size]};
     }
 
+    // What the cable comes to, and in which room.
+    function titleOf(vertex) {
+        const [itemId, postId] = vertex.split('|s|'), {props} = ITEMS[itemId], {name, socket_group} = props, room = nameOfRoom(roomOf(props));
+        return `«${global_tools[socket_group?.find(({id}) => id === postId)?.name || name]?.title || name}»${room && ` (${room})`}`;
+    }
+
+    const nameOfRoom = room => [...(room?.zones || []), room || {}].map(({name}) => name).find(name => name && name !== 'none') || '';
     const roomOf = ({id_room, pc}) => ROOMS2[id_room] || Object.values(ROOMS2).find(({polygon}) => pc && polygon.length && LIB.isPointOverPolygon(pc, polygon));
 
     // Rooms with a bath or a shower, by the name of a zone or by what stands there.
@@ -84,6 +100,71 @@ const boardChecks = (() => {
         return new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cable.vertexes.map(consumer).filter(Boolean)]));
     }
 
+    // The risers on the plan: {id, room, polygon, whose, across, beside}. One that stands in a wall or behind plasterboard has no room and counts all round.
+    // A pipe along the floor has no height and no diameter on the plan.
+    const pipes = () => Object.values(ITEMS).filter(({props, polygon}) => RISERS[props?.name] && !props.demount && polygon?.length > 2)
+        .map(({props, polygon}) => ({id: props.id, room: roomOf(props)?.id, polygon, ...RISERS[props.name]}));
+
+    // How near the cables on the plan come to risers, the nearest first: [{cable, pipe, kind, gap, least, isTooNear, device, between}], gap =
+    // centimetres, least = how many it takes. Only what lies in the room of the riser or in its walls counts. kind: "along" = the cable goes up or down
+    // the wall to this device, "past" = it passes the riser, "behind" = it does so inside a wall, and how deep is not on the plan. between = what it
+    // joins there, if that are devices.
+    function nearPipes() {
+        const found = [], risers = typeof ITEMS === 'undefined' ? [] : pipes(), rooms = risers.length ? Object.values(ROOMS2).map(({polygon}) => polygon) : [];
+        const deviceAt = ({id, type, point}) => type === 'node' ? model.placeOf(id, type, point) : id, propsOf = device => ITEMS[device?.split('|s|')[0]]?.props || {};
+        // Where a device hangs on the face of its wall. The cable ends in the symbol, somewhere before the wall.
+        const faceAt = vertex => {
+            const {name, projection, pc} = propsOf(deviceAt(vertex)), {x, y} = vertex.point;
+            if (global_tools[name]?.anchor !== 'wall' || !projection || !pc) return null;
+            const out = {x: pc.x - projection.x, y: pc.y - projection.y}, t = ((x - projection.x) * out.x + (y - projection.y) * out.y) / (out.x ** 2 + out.y ** 2 || 1);
+            return {x: x - out.x * t, y: y - out.y * t};
+        };
+        for (const cable of risers.length ? Object.values(CABLES_SOCKET) : []) {
+            const {vertexes} = cable, devices = vertexes.map(deviceAt), faces = vertexes.map(faceAt), parts = [], isBend = i => !devices[i];
+            const nextTo = i => cable.getConnectedVertexes(vertexes[i].id).map(id => vertexes.findIndex(other => other.id === id));
+            // With bends in the walls a cable stays there from one device to the next, as wiring-layers.js counts it. Otherwise it comes down
+            // from the ceiling or up from the floor.
+            const staysInWalls = (from, to) => {
+                const way = [from, to];
+                while (isBend(way.at(-1))) { // no ring is without a device: the ends of a cable that comes back to a box are two points of the box
+                    const further = nextTo(way.at(-1)).filter(i => i !== way.at(-2));
+                    if (further.length !== 1) return false; // it ends or branches here
+                    way.push(further[0]);
+                }
+                const heights = [from, way.at(-1)].map(i => parseFloat(propsOf(devices[i]).over_floor?.value) || 0);
+                return way.length > 2 && shapes.isInsideWalls(way.map(i => faces[i] || vertexes[i].point), heights, WALLS);
+            };
+            vertexes.forEach((_, i) => {
+                for (const next of nextTo(i)) {
+                    const pair = [i, next], hasBend = pair.some(isBend), way = shapes.partsOf(rooms, ...pair.map(k => hasBend && faces[k] || vertexes[k].point));
+                    parts.push(...way.map(part => ({...part, kind: part.isInWall ? 'behind' : 'past', between: pair.map(k => devices[k])})));
+                    if (faces[i] && !staysInWalls(i, next)) parts.push({...shapes.partsOf(rooms, faces[i])[0], kind: 'along', device: devices[i]});
+                }
+            });
+            for (const pipe of risers) for (const {kind, ends, room, device, between} of parts) {
+                if (pipe.room && room !== ROOMS2[pipe.room].polygon) continue;
+                const gap = shapes.gapTo(pipe.polygon, ...ends), least = kind === 'along' ? pipe.beside : pipe.across;
+                found.push({cable: cable.id, pipe, kind, gap, least, device, between, isTooNear: gap < (pipe.isDuct ? 0.1 : least - 0.01)});
+            }
+        }
+        return found.sort((one, other) => one.gap - other.gap);
+    }
+
+    // What of it has to be told: for every riser each device that it stands too near to, and the nearest place of each cable that passes it. A cable
+    // that begins at a device is as near as the device itself, and that is told already. One that is too near in the room has to be moved anyway, so
+    // then there is nothing to ask about the wall.
+    function tooNear(near) {
+        return [...new Set(near.map(({pipe}) => pipe))].flatMap(pipe => {
+            const [along, past, behind] = ['along', 'past', 'behind'].map(kind => near.filter(one => one.pipe === pipe && one.kind === kind && one.isTooNear));
+            const nearest = (list, field) => list.filter((one, i) => i === list.findIndex(other => other[field] === one[field]));
+            const isToldOf = ({cable, gap, between}) => along.some(one => one.cable === cable && between.includes(one.device) && one.gap < gap + 0.1);
+            return [
+                ...nearest(along, 'device'), ...nearest(past.filter(one => !isToldOf(one)), 'cable'),
+                ...nearest(behind.filter(({cable}) => !past.some(one => one.cable === cable)), 'cable'),
+            ];
+        });
+    }
+
     // Does the breaker protect the cable? While nobody has said how it is laid, only what is wrong everywhere is a mistake.
     function overload(say, breaker, laying, loaded, mm2) {
         const {current} = breaker, clause = 'п. 8.7, ПУЕ:2026 п. 3.1.32', way = laying || 'C';
@@ -100,14 +181,14 @@ const boardChecks = (() => {
     }
 
     function check(survey = model.survey(), consumers = drawn()) {
-        const found = [];
+        const found = [], near = nearPipes();
         const report = (level, rule, clause, board, text, place = {}) => found.push({level, rule, clause, board: board.id, text, ...place});
         const all = model.all();
         const feedsBoard = line => all.some(({fed_by}) => fed_by === line.id);
         const below = new Map(); // RCD → RCDs right behind it
 
         for (const board of all) {
-            const noRcd = [], noAfdd = [], bareRcd = new Set(), bareAfdd = new Set(), told = model.phasesOf(board), trunk = model.trunkOf(board), [main] = model.protectionOf(board).breaker;
+            const noRcd = [], noAfdd = [], bareRcd = new Set(), bareAfdd = new Set(), shared = new Map(), told = model.phasesOf(board), trunk = model.trunkOf(board), [main] = model.protectionOf(board).breaker;
             const top = aboveOf(board).at(-1), second = model.secondInletOf(top);
             let feedsItself = !board.lines.length; // something other than boards
             for (const line of board.lines) {
@@ -148,6 +229,22 @@ const boardChecks = (() => {
                     if (to.some(({kind}) => kind !== 'stove')) say('must', 'stove_line', 'п. 7.23', 'электроплите нужна отдельная линия, а здесь есть и другие потребители.');
                 }
                 if (has('socket') && (light || has('switch'))) say('advice', 'mixed_line', 'п. 7.23', 'питает и розетки, и освещение. Рекомендуются отдельные линии.');
+
+                // ---- risers ----
+                // What is true for several lines, as where they all leave the board, is told once for all of them.
+                const tell = (level, rule, clause, text) => shared.set(text, {level, rule, clause: `ПУЕ:2026 п. ${clause}`, text, lines: (shared.get(text)?.lines || new Set()).add(line)});
+                const risers = near.filter(({cable}) => cables.some(({id}) => id === cable)), sleeves = risers.filter(({pipe, kind, gap}) => !pipe.isDuct && kind !== 'along' && gap < SLEEVE);
+                for (const {pipe: {whose, isDuct}, kind, gap, least, device} of tooNear(risers)) {
+                    const where = gap < 1 ? `на месте ${whose}` : `в ${Math.floor(gap)} см от ${whose}`;
+                    if (isDuct) tell('must', 'air_duct', '2.1.15', `кабель проходит на месте ${whose}. Внутри него вести проводку нельзя, а пересечь его можно только одиночным кабелем в стальной трубе.`);
+                    else if (kind === 'along') tell('must', 'pipe_beside', '2.1.79', `кабель идёт по стене к прибору ${titleOf(device)} ${where}, а вдоль него нужно не меньше ${least} см.`);
+                    else if (kind === 'past') tell('must', 'pipe_across', '2.1.77', `кабель проходит ${where}, а нужно не меньше ${least} см.`);
+                    else tell('unknown', 'pipe_behind', '2.1.77', `кабель идёт в стене возле ${whose}. Проверьте, чтобы между ними было не меньше ${least} см.`);
+                }
+                if (sleeves.length) {
+                    const isHot = sleeves.some(({pipe}) => pipe.isHot);
+                    tell('unknown', 'pipe_sleeve', isHot ? '2.1.77, 2.1.78' : '2.1.77', `кабель проходит ближе ${SLEEVE} см к стояку. Защитите его от повреждений по ${SLEEVE} см в каждую сторону от трубы${isHot ? ', а возле отопления и от нагрева' : ''}: на плане такой защиты не видно.`);
+                }
 
                 if (!line.device) {
                     say('unknown', 'no_device', null, 'не выбран аппарат, поэтому её защита не проверена.');
@@ -230,6 +327,9 @@ const boardChecks = (() => {
                 if (has('heat') && !(rcds.length && afdd)) {
                     say('must', 'heat', 'п. 13.1', `электрическому обогреву нужно ${[!rcds.length && 'УЗО', !afdd && 'УЗДП'].filter(Boolean).join(' и ')}.`);
                 }
+            }
+            for (const {level, rule, clause, text, lines: [line, ...others]} of shared.values()) {
+                report(level, rule, clause, board, `${others.length ? listed([line, ...others]) : model.lineTitle(line)}: ${text}`, others.length ? {} : {line: line.id});
             }
             if (noRcd.length && !model.isRefused(board, 'rcd')) report('advice', 'fire_rcd', 'п. 7.24', board, `${listed(noRcd)}: нет УЗО до 300 мА. На вводе его рекомендуют ставить для защиты от возгорания.`);
             if (noAfdd.length && !model.isRefused(board, 'afdd')) report('advice', 'afdd', 'п. 7.26', board, `${listed(noAfdd)}: нет УЗДП. Для новых жилых домов его рекомендуют, для гостиниц и общежитий оно обязательно. Хватит одного общего в щите. На линии пожарной защиты его ставить нельзя (п. Д.3.5).`);
@@ -315,6 +415,6 @@ const boardChecks = (() => {
         return found.sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level));
     }
 
-    return {highest, check, sectionOf, hasBreaker, hasRcd, bathrooms, drawn, isOrdinary, RATINGS, OWNER, SOCKET, MM2};
+    return {highest, check, sectionOf, hasBreaker, hasRcd, bathrooms, drawn, pipes, nearPipes, tooNear, isOrdinary, RATINGS, OWNER, SOCKET, MM2};
 })();
 if (typeof module !== 'undefined') module.exports = boardChecks;

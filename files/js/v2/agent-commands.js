@@ -2661,7 +2661,7 @@ const agentCommands = (() => {
 
     define('check_boards', {
         kind: 'read',
-        description: 'Compares the boards with the Ukrainian codes ДБН В.2.5-23:2025 and ПУЕ:2026: breaker against cable section, RCD and arc fault protection of sockets, bathrooms and stoves, selectivity, surge protection, voltage drop, tripping at a short circuit, load of the inlet. "level": must = the code demands it, advice = it recommends it, unknown = something is not filled in, so it was not checked. "clause" is the place in ДБН unless ПУЕ is named. get_line_calculations gives the numbers behind it. It changes nothing: tell the user, and let the user decide.',
+        description: 'Compares the boards with the Ukrainian codes ДБН В.2.5-23:2025 and ПУЕ:2026: breaker against cable section, RCD and arc fault protection of sockets, bathrooms and stoves, selectivity, surge protection, voltage drop, tripping at a short circuit, load of the inlet, cables too near to risers of gas, heating and water. "level": must = the code demands it, advice = it recommends it, unknown = something is not filled in, so it was not checked. "clause" is the place in ДБН unless ПУЕ is named. get_line_calculations gives the numbers behind it. It changes nothing: tell the user, and let the user decide.',
         run(args, bridge) {
             return {revision: bridge.revisionOf(bridge.copy()), findings: boardFindings()};
         }
@@ -2899,6 +2899,8 @@ const agentCommands = (() => {
         const isBoard = ({props}) => boardModel.SYMBOLS.includes(props.name) || /^electric_box/.test(props.name);
         const symbols = () => Object.values(ITEMS).filter(item => item.polygon?.length && isBoard(item)).map(({polygon}) => polygon);
         const taken = Object.values(ITEMS).filter(isBoard).map(({props}) => props.pc), ZONES = [[15, 45], [100, 130]]; // ДБН В.2.5-23:2025, Е.2.1: where a cable may go along a wall from one device to the next
+        const pipes = boardChecks.pipes(), BESIDE = 2000; // centimetres of cable that it is worth not to go down a wall along a riser
+        const isBeside = ({props: {id_room, projection, pc}}) => pipes.some(({polygon, room, beside}) => (!room || room === id_room) && wayfinder.gapTo(polygon, projection || pc) < beside);
 
         return ({from, to, scheme}, way) => {
             const twice = [from, ...to].find((id, i, all) => all.indexOf(id) !== i);
@@ -2913,26 +2915,30 @@ const agentCommands = (() => {
             own.forEach((group, i) => { group.lamps = group.lamps.filter(id => !own.slice(0, i).some(({lamps}) => lamps.includes(id))); });
             const net = isUp => {
                 if (!nets.has(isUp)) nets.set(isUp, wayfinder.network({
-                    rooms, doors, windows, solids: columns.map(({polygon}) => polygon), devices: ends.map(id => ({id, point: lining.get_point('', itemOf(id), id), room: itemOf(id).props.id_room})),
+                    rooms, doors, windows, pipes, solids: columns.map(({polygon}) => polygon), devices: ends.map(id => ({id, point: lining.get_point('', itemOf(id), id), room: itemOf(id).props.id_room})),
                     blocks: symbols(),
                     spots: isUp ? Object.values(ITEMS).filter(item => mountingHeights.hangsOnCeiling(item) || item.props.name === 'electric_box').map(({props}) => props.pc) : []
                 }, {way: isUp ? 'ceiling' : 'floor', along}));
                 return nets.get(isUp);
             };
+            const inWall = (a, b) => {
+                const items = [a, b].map(itemOf), heights = items.map(mountingHeights.heightOf), [p, q] = items.map(({props}) => props.projection), [one, other] = [a, b].map(id => net(true).ends.get(id).wall);
+                if (!mayStayInWalls || !one || one !== other || items.some(({props}) => props.name !== 'socket_group') || !ZONES.some(([low, high]) => heights.every(height => height >= low && height <= high))) return null;
+                // A box or a board on the way would take in the bend. One on the other face of the wall does not.
+                const steps = p && q ? Math.ceil(LIB.distance(p, q) / 5) : 0, stretch = Array.from({length: Math.max(steps - 1, 0)}, (_, i) => (i + 1) / steps).map(t => ({x: p.x + (q.x - p.x) * t - one.n.x, y: p.y + (q.y - p.y) * t - one.n.y}));
+                if (!p || !q || LIB.distance(p, q) < 2 * APART || symbols().some(polygon => stretch.some(point => LIB.isPointOverPolygon(point, polygon))) || !wiringLayers.isOneWall(...items) || wiringLayers.isBlocked(...items)) return null;
+                if (pipes.some(({polygon, room, across}) => (!room || room === one.room.id) && wayfinder.gapTo(polygon, p, q) < Math.max(across, 5))) return null; // nor can the wall be cut behind a duct
+                return {points: [{x: (p.x + q.x) / 2 - one.n.x, y: (p.y + q.y) / 2 - one.n.y}], length: LIB.distance(p, q) + Math.abs(heights[0] - heights[1])};
+            };
+            // The chain can come to such a device through the wall, from a neighbour. Where there is none, a longer way to the others helps nothing.
+            const detours = new Set(targets.filter(id => isBeside(itemOf(id)) && targets.some(other => other !== id && inWall(id, other))));
             return wayfinder.plan({from: start, to: targets, scheme}, {
-                net, groups: own.filter(({lamps}) => lamps.length), openings: holes, taken,
+                net, groups: own.filter(({lamps}) => lamps.length), openings: holes, taken, pipes,
                 isUp: ids => way === 'ceiling' || ids.some(id => mountingHeights.needsCeiling(itemOf(id))),
                 isEnd: id => isBoard(itemOf(id)),
                 isCross: id => crossed.has(placeOf(id)),
-                rise: (id, isUp) => mountingHeights.hangsOnCeiling(itemOf(id)) ? 0 : mountingHeights.rise(itemOf(id), isUp),
-                inWall(a, b) {
-                    const items = [a, b].map(itemOf), heights = items.map(mountingHeights.heightOf), [p, q] = items.map(({props}) => props.projection), [one, other] = [a, b].map(id => net(true).ends.get(id).wall);
-                    if (!mayStayInWalls || !one || one !== other || items.some(({props}) => props.name !== 'socket_group') || !ZONES.some(([low, high]) => heights.every(height => height >= low && height <= high))) return null;
-                    // A box or a board on the way would take in the bend. One on the other face of the wall does not.
-                    const steps = p && q ? Math.ceil(LIB.distance(p, q) / 5) : 0, stretch = Array.from({length: Math.max(steps - 1, 0)}, (_, i) => (i + 1) / steps).map(t => ({x: p.x + (q.x - p.x) * t - one.n.x, y: p.y + (q.y - p.y) * t - one.n.y}));
-                    if (!p || !q || LIB.distance(p, q) < 2 * APART || symbols().some(polygon => stretch.some(point => LIB.isPointOverPolygon(point, polygon))) || !wiringLayers.isOneWall(...items) || wiringLayers.isBlocked(...items)) return null;
-                    return {points: [{x: (p.x + q.x) / 2 - one.n.x, y: (p.y + q.y) / 2 - one.n.y}], length: LIB.distance(p, q) + Math.abs(heights[0] - heights[1])};
-                },
+                rise: (id, isUp) => mountingHeights.hangsOnCeiling(itemOf(id)) ? 0 : mountingHeights.rise(itemOf(id), isUp) + (detours.has(id) ? BESIDE : 0),
+                inWall,
                 addBox(point) {
                     const id = addBox(point);
                     taken.push(point);
@@ -2963,7 +2969,7 @@ const agentCommands = (() => {
             routes: list(object({key: KEY, type: text('Type of a power cable, e.g. "wire_3_25"'), from: text('Where it starts: a board symbol, a junction box or the key of one. Default: the symbol of "board".'),
                 to: list(text('Device ID'), 'Sockets, switches, lamps and other devices, in any order. A lamp gets its cable from the switch of its light group, on the plan or in "lights", if that switch is in "to" as well.'),
                 scheme: {enum: Object.keys(wayfinder.SCHEMES), description: Object.entries(wayfinder.SCHEMES).map(([name, title]) => `${name} = ${title}`).join('; ') + '. Boxes hang 30 cm below the ceiling, so these cables run along it.'}
-            }, ['key', 'type', 'to', 'scheme']), 'Cables whose ways are found here, instead of drawing them point by point in "cables". One entry for one line of the board. Compare schemes with "preview".'),
+            }, ['key', 'type', 'to', 'scheme']), 'Cables whose ways are found here, instead of drawing them point by point in "cables". One entry for one line of the board. They go round risers and air ducts on the plan. Compare schemes with "preview".'),
             way: {enum: Object.keys(DIRECTIONS), description: 'Whether "routes" run along the floor or the ceiling. Default: as the plan says now. It counts for the whole plan. Cables to lamps always run along the ceiling. On the floor they go through doorways; where there is none, through the wall, and "notices" says so.'},
             along: {enum: ['walls', 'straight'], description: 'walls = parallel to the walls, in the zones of ДБН В.2.5-23:2025, annex Е (default); straight = the shortest way over the slab, as ПУЕ:2026 2.1.14 allows'},
             in_walls: {type: 'boolean', description: 'Lead a chain straight through the wall between neighbours on it that hang 15 to 45 or 100 to 130 cm high. Default true.'},
@@ -3122,6 +3128,17 @@ const agentCommands = (() => {
             const own = [...now].filter(([key, is]) => key.startsWith('cables_socket ') && JSON.stringify(is) !== JSON.stringify(standing.get(key))).map(([, {id}]) => id), metresOf = id => now.get(`cables_socket ${id}`).metres;
             const keysFor = id => [...cablesOf].flatMap(([key, ids]) => ids.includes(id) && typeof key === 'string' ? [key] : []), totals = {};
             for (const id of own) totals[CABLES_SOCKET[id].type] = round((totals[CABLES_SOCKET[id].type] || 0) + metresOf(id));
+            // Of the lines of the named board "findings" tells this. Not of a cable without a line, nor of one that got its line from a junction box while
+            // the call names no board.
+            const near = boardChecks.nearPipes(), isTold = id => Boolean(board) && boardModel.findLine(now.get(`cables_socket ${id}`).line)?.board.id === result.board;
+            for (const id of own.filter(id => !isTold(id))) {
+                const name = `Cable "${keysFor(id)[0] ?? id}"`;
+                for (const {pipe, kind, gap, least, device} of boardChecks.tooNear(near.filter(({cable}) => cable === id))) {
+                    if (pipe.isDuct) notices.push(`${name} goes through the air duct "${pipe.id}". ПУЕ:2026, 2.1.15 allows that only across it and in a steel pipe.`);
+                    else if (kind === 'behind') notices.push(`${name} lies in the wall beside the riser "${pipe.id}". How deep is not on the plan, and ПУЕ:2026, 2.1.77 asks for ${least} cm between them.`);
+                    else notices.push(`${name} ${kind === 'along' ? `runs down the wall to "${device}"` : 'passes'} ${round(gap)} cm from the riser "${pipe.id}", and ПУЕ:2026, ${kind === 'along' ? '2.1.79' : '2.1.77'} asks for ${least} cm.`);
+                }
+            }
             const report = {...(ways.length && {routes: ways}), cables: own.map(id => ({...(!preview && {id}), keys: keysFor(id), type: CABLES_SOCKET[id].type, length_with_lifting_m: metresOf(id)})), metres_by_type: totals};
             if (lines.length) {
                 const survey = boardModel.survey(), reach = circuitCalc.reaches(survey), consumers = boardChecks.drawn();

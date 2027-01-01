@@ -1,7 +1,8 @@
 // The checks against ДБН В.2.5-23:2025 without a browser. How consumers are read from the drawing is tested in mcp/tests/boards.test.mjs.
-import { beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { isPointOverPolygon } from '../tools/norms/saved-plan.mjs';
 
 const require = createRequire(import.meta.url);
 const boards = require('../files/js/v2/boards.js'), checks = require('../files/js/v2/board-checks.js');
@@ -651,4 +652,163 @@ test('the inputs of a change-over switch may be swapped: the phases come from th
   // Without that way there is one phase for all of them.
   boards.setDevice(board, { id: change, from: inverter, reserve: null });
   assert.deepEqual(only('phase_conflict').map(({ device }) => device), [inverter]);
+});
+
+// Two rooms with a wall of 10 cm between them, as the editor keeps them. Places are in centimetres, y grows down.
+const rect = (x1, y1, x2, y2) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].map(([x, y]) => ({ x, y }));
+const standing = (name, x, y, size, more = {}) => ({ props: { name, id_room: y < 0 ? 'hall' : 'kitchen', pc: { x, y }, ...more }, polygon: rect(x - size / 2, y - size / 2, x + size / 2, y + size / 2) });
+const atWall = (x, more) => standing('socket_group', x, 5, 7, { projection: { x, y: 0 }, socket_group: [{ id: 'post', name: 'socket' }], ...more });
+// ways: cable → its points, each an ID of "items" or [x, y]. holes: what is in the wall, "p1d" cm from its left end.
+function drawing(items, ways, holes = {}) {
+  Object.assign(globalThis, {
+    LIB: { isPointOverPolygon },
+    global_tools: {
+      socket_group: { title: 'Рамка', anchor: 'wall' }, socket: { title: 'Розетка' }, bra: { title: 'Бра', anchor: 'wall' }, chandelier: { title: 'Люстра', anchor: 'free' },
+      wire_oven: { title: 'Духовка', anchor: 'wall' }, electric_box_wall: { title: 'Коробка', anchor: 'wall' }, electric_shield: { title: 'Щит', anchor: 'wall' },
+    },
+    ROOMS2: { kitchen: { id: 'kitchen', name: 'none', zones: [{ name: 'none' }, { name: 'Кухня' }], polygon: rect(0, 0, 400, 300) }, hall: { id: 'hall', name: 'Коридор', polygon: rect(0, -200, 400, -10) }, empty: { id: 'empty', polygon: [] } },
+    WALLS: { wall: { p1: { x: 0, y: -5 }, p2: { x: 400, y: -5 }, l1: { x: 0, y: -10 }, l2: { x: 400, y: -10 }, r1: { x: 0, y: 0 }, r2: { x: 400, y: 0 }, depth: 10, height: 270, archive: 0, demount: 0, holes } },
+    ITEMS: Object.fromEntries(Object.entries(items).map(([id, item]) => [id, { ...item, props: { id, ...item.props } }])),
+    CABLES_SOCKET: Object.fromEntries(Object.entries(ways).map(([id, way]) => {
+      const vertexes = way.map((end, i) => {
+        if (Array.isArray(end)) return { id: `${id} ${i}`, type: 'node', point: { x: end[0], y: end[1] } };
+        const { socket_group: posts, pc, point = pc } = items[end].props;
+        return { id: posts ? `${end}|s|${posts[0].id}` : end, type: 'item', point };
+      });
+      return [id, { id, vertexes, getConnectedVertexes: one => { const i = vertexes.findIndex(vertex => vertex.id === one); return [vertexes[i - 1], vertexes[i + 1]].filter(Boolean).map(vertex => vertex.id); } }];
+    })),
+  });
+}
+afterEach(() => { for (const name of ['LIB', 'global_tools', 'ROOMS2', 'WALLS', 'ITEMS', 'CABLES_SOCKET']) delete globalThis[name]; });
+const ofPipes = () => run().filter(({ rule }) => /^(pipe|air)/.test(rule)).map(({ level, rule }) => `${level}:${rule}`);
+const gas = (x, y, more) => standing('gas_pipe', x, y, 8, more);
+
+test('a cable that passes a riser too near is told, by the clause for that pipe', () => {
+  line(null, 'wire_3_25', [socket]);
+  const passing = (item, y = 25) => { drawing({ item }, { c0: [[20, y], [380, y]] }); return ofPipes(); };
+  const WRONG = ['must:pipe_across', 'unknown:pipe_sleeve'], NEAR = ['unknown:pipe_sleeve'];
+  for (const [name, size, across] of [['gas_pipe', 8, 10], ['heat_pipe', 8, 5], ['water', 20, 5], ['drainage_column', 15, 5], ['ceiling_water', 20, 5]]) {
+    const at = gap => passing(standing(name, 200, 25 + size / 2 + gap, size));
+    assert.deepEqual([at(across - 0.05), at(across - 0.005), at(24), at(25)], [WRONG, NEAR, NEAR, []], name);
+    assert.deepEqual(at(-size / 2), WRONG, `${name}: through the middle of it`);
+  }
+  assert.match((passing(gas(200, 35)), only('pipe_across')[0].text), /^Л1: кабель проходит в 6 см от газового стояка, а нужно не меньше 10 см\.$/);
+  assert.match((passing(gas(200, 25)), only('pipe_across')[0].text), /проходит на месте газового стояка/);
+  drawing({ item: gas(200, 35) }, { c0: [[20, 25], [380, 25], [380, 42], [20, 42]] });
+  assert.match(only('pipe_across')[0].text, /в 3 см/, 'where it is the nearest');
+  assert.equal(only('pipe_across')[0].clause, 'ПУЕ:2026 п. 2.1.77');
+  assert.deepEqual([passing(gas(200, 35, { demount: true })), passing(gas(200, 35, { id_room: 'hall' })), passing(standing('chandelier', 200, 35, 8)), passing(gas(200, 250))], [[], [], [], []], 'demolished, behind a wall, no riser, far away');
+  assert.deepEqual(passing(gas(200, 35, { id_room: undefined })), WRONG, 'the room is found by the place');
+  assert.deepEqual(passing(gas(500, 35, { id_room: undefined })), [], 'outside of the rooms');
+  // A riser in the wall between two rooms, which the editor puts into none of them.
+  const inWall = gas(200, -5, { id_room: undefined });
+  assert.deepEqual([passing(inWall, 5), passing(inWall, 20), passing(inWall, -15), passing(inWall, -30)], [WRONG, NEAR, WRONG, NEAR], 'on both sides');
+  const beside = x => { drawing({ inWall }, { c0: [[x, 50], [x, -50]] }); return ofPipes(); };
+  assert.deepEqual([beside(200), beside(213), beside(215), beside(230)], [WRONG, WRONG, NEAR, []], 'through the wall');
+});
+
+test('down the wall to a device a cable runs along a riser', () => {
+  line(null, 'wire_3_25', [socket]);
+  const to = (pipe, way, items = { one: atWall(100), two: atWall(300) }) => { drawing({ ...items, pipe }, { c0: way }); return ofPipes(); };
+  const down = [[20, 60], [100, 60], 'one'];
+  // From the face of the wall, 100, 0, and not from the middle of the symbol.
+  assert.deepEqual([to(gas(143.5, 4), down), to(gas(144.5, 4), down)], [['must:pipe_beside'], []]);
+  assert.deepEqual([to(standing('heat_pipe', 113.5, 4, 8), down), to(standing('heat_pipe', 114.5, 4, 8), down)], [['must:pipe_beside', 'unknown:pipe_sleeve'], ['unknown:pipe_sleeve']]);
+  to(gas(130, 4), down);
+  assert.match(only('pipe_beside')[0].text, /^Л1: кабель идёт по стене к прибору «Розетка» \(Кухня\) в 26 см от газового стояка, а вдоль него нужно не меньше 40 см\.$/);
+  assert.equal(only('pipe_beside')[0].clause, 'ПУЕ:2026 п. 2.1.79');
+  drawing({ lamp: standing('bra', 100, -15, 7, { projection: { x: 100, y: -10 } }), pipe: gas(130, -14) }, { c0: [[100, -60], 'lamp'] });
+  assert.match(only('pipe_beside')[0].text, /«Бра» \(Коридор\) в 26 см/, 'a room without zones has a name of its own');
+  // The cable ends in the symbol, but not always in the middle of it. Of a cable whose end was drawn first, a box put over it is the end too.
+  for (const y of [1, 7, 12]) assert.deepEqual(to(gas(130, 4), down, { one: standing('wire_oven', 100, 10, 20, { projection: { x: 100, y: 0 }, point: { x: 100, y } }) }), ['must:pipe_beside'], `${y} cm before the wall`);
+  const box = { one: standing('electric_box_wall', 100, 4, 8, { projection: { x: 100, y: 0 } }) };
+  for (const end of ['one', [101, 5]]) assert.deepEqual(to(gas(130, 4), [...down.slice(0, 2), end], box), ['must:pipe_beside'], JSON.stringify(end));
+  assert.match(only('pipe_beside')[0].text, /к прибору «Коробка» \(Кухня\)/);
+  // One remark is enough where the cable begins that near, two where it comes nearer on its way.
+  assert.deepEqual(to(gas(107, 4), down), ['must:pipe_beside', 'unknown:pipe_sleeve']);
+  assert.deepEqual(to(gas(88, 30), down), ['must:pipe_beside', 'must:pipe_across', 'unknown:pipe_sleeve']);
+  // So are another stretch of the cable and another cable of the line, even if they come less near than the device.
+  const BOTH = ['must:pipe_beside', 'must:pipe_across', 'unknown:pipe_sleeve'], over = [[20, 17], [200, 17]];
+  assert.deepEqual([to(gas(107, 4), [...over, [200, 60], [100, 60], 'one']), to(gas(107, 4), down)], [BOTH, [BOTH[0], BOTH[2]]]);
+  boards.setLine(board, { id: boards.get(board).lines[0].id, cables: ['c0', 'c1'] });
+  cables.push({ ...cables[0], id: 'c1' });
+  consumers.set('c1', [socket]);
+  const two = (second, more) => { drawing({ one: atWall(100), pipe: gas(110, 4), ...more }, { c0: down, c1: second }); return ofPipes(); };
+  assert.deepEqual(two(over), BOTH);
+  assert.deepEqual(two(['left', [110, -1], 'right'], { left: atWall(20), right: atWall(300) }), ['must:pipe_beside', 'unknown:pipe_behind', 'unknown:pipe_sleeve'], 'in the wall behind the riser');
+  assert.deepEqual(checks.tooNear(checks.nearPipes()).map(({ kind }) => kind), ['along', 'behind'], 'once, though the cable has a bend there');
+  // Each device beside a riser is told, and each cable that passes it, but of all its places only the nearest.
+  const gapsOf = rule => only(rule).map(({ text }) => text.match(/в \d+ см/)[0]);
+  assert.deepEqual(two([[122, 200], [122, 60], 'next'], { next: atWall(122) }), ['must:pipe_beside', 'must:pipe_beside', 'unknown:pipe_sleeve']);
+  assert.deepEqual(gapsOf('pipe_beside'), ['в 6 см', 'в 8 см']);
+  assert.deepEqual([two([[102, 60], [102, 5]], box), gapsOf('pipe_beside')], [['must:pipe_beside', 'unknown:pipe_sleeve'], ['в 4 см']], 'two cables to one box');
+  two([[102, 60], [102, 5]], { ...box, pipe: gas(110, 8) });
+  assert.deepEqual([gapsOf('pipe_beside'), gapsOf('pipe_across')], [['в 5 см'], ['в 4 см', 'в 6 см']], 'both come nearer on their way');
+  drawing({ pipe: gas(200, 200) }, { c0: [[20, 211], [190, 211], [190, 209], [380, 209]], c1: [[20, 188], [380, 188]] });
+  assert.deepEqual(gapsOf('pipe_across'), ['в 5 см', 'в 8 см']);
+  cables.pop();
+  // On the ceiling there is no wall to go down. A wall lamp has one.
+  const lampAt = name => ({ one: standing(name, 100, 5, 7, { projection: { x: 100, y: 0 } }) });
+  assert.deepEqual([to(gas(130, 4), down, lampAt('chandelier')), to(gas(130, 4), down, lampAt('bra'))], [[], ['must:pipe_beside']]);
+});
+
+test('inside the wall a cable comes from the side, and how deep it lies has to be looked at', () => {
+  line(null, 'wire_3_25', [socket]);
+  const between = (pipe, way) => { drawing({ one: atWall(100), two: atWall(300), pipe }, { c0: way }); return ofPipes(); };
+  for (const y of [-1, 0]) assert.deepEqual(between(gas(120, 30), ['one', [200, y], 'two']), [], 'no way down the wall at either of them');
+  assert.deepEqual(between(gas(120, 30), ['one', [100, 60], [300, 60], 'two']), ['must:pipe_beside', 'unknown:pipe_sleeve'], 'over the floor or the ceiling');
+  assert.deepEqual(between(gas(200, 10), ['one', [200, -1], 'two']), ['unknown:pipe_behind', 'unknown:pipe_sleeve']);
+  assert.match(only('pipe_behind')[0].text, /возле газового стояка\. Проверьте, чтобы между ними было не меньше 10 см/);
+  assert.deepEqual(between(gas(200, 20), ['one', [200, -1], 'two']), ['unknown:pipe_sleeve'], '16 cm are enough');
+  for (const pipe of [gas(200, 5), gas(200, -5, { id_room: undefined })]) assert.deepEqual(between(pipe, ['one', [200, -4.5], 'two']), ['unknown:pipe_behind', 'unknown:pipe_sleeve'], 'a bend in the middle of the wall, a riser before the wall or in it');
+  const boxAt = x => standing('electric_box_wall', x, -1.5, 8, { projection: { x, y: 0 } });
+  for (const way of [['one', [300, 1]], ['box', 'other']]) {
+    drawing({ one: atWall(100), box: boxAt(100), other: boxAt(300), pipe: gas(130, 4) }, { c0: way });
+    assert(ofPipes().includes('must:pipe_beside'), `${JSON.stringify(way)}: a box, also one in the wall, is no bend`);
+  }
+  drawing({ one: atWall(100), other: boxAt(300), pipe: gas(130, 4) }, { c0: ['one', [200, -1], [300, 1], [300, 90]] });
+  assert(!ofPipes().includes('must:pipe_beside'), 'through the wall to a box, and only there up or down');
+  // A cable may leave a box and come back to it, and a light strip is in no list of devices.
+  drawing({ one: atWall(100), lamp: standing('chandelier', 200, 100, 20), pipe: gas(130, 4) }, { c0: ['lamp', [200, 150], [250, 150], 'lamp', [100, 60], 'one'] });
+  assert(ofPipes().includes('must:pipe_beside'));
+  drawing({ one: atWall(100), strip: atWall(300), pipe: gas(130, 4) }, { c0: ['one', [200, -1], 'strip'] });
+  delete ITEMS.strip;
+  assert(ofPipes().includes('must:pipe_beside'));
+  // Without a bend in the wall the editor counts the cable over the floor or the ceiling, and there it goes as it is drawn. So it does to another wall.
+  assert.deepEqual([between(gas(200, 7), ['one', 'two']), between(gas(130, 4), ['one', 'two'])], [['must:pipe_across', 'unknown:pipe_sleeve'], ['must:pipe_beside', 'must:pipe_across', 'unknown:pipe_sleeve']]);
+  assert.deepEqual([between(gas(100, 150), ['one', [100, 301]]), between(gas(130, 4), ['one', [100, 301]])], [['must:pipe_across', 'unknown:pipe_sleeve'], ['must:pipe_beside']], 'a bend in the wall on the other side of the room');
+  assert.deepEqual(between(gas(200, -20, { id_room: 'hall' }), ['one', [200, -1], 'two']), [], 'on the other side of the wall');
+  // Round a door it goes over the floor or the ceiling too, wherever its bends lie. A window higher than the sockets is not in its way.
+  const low = { over_floor: { value: 30 } }, past = (hole, way = ['one', [150, -1], 'two']) => { drawing({ one: atWall(100, low), two: atWall(300, low), pipe: gas(130, 4) }, { c0: way }, { hole: { p1d: 200, width: 80, ...hole } }); return ofPipes(); };
+  const DOWN = ['must:pipe_beside', 'unknown:pipe_behind', 'unknown:pipe_sleeve'], INSIDE = DOWN.slice(1), DOOR = { type: 'single', height: 210 }, WINDOW = { type: 'window', height: 150, floor_height: 85 };
+  assert.deepEqual([past(DOOR), past(DOOR, ['two', [250, -1], [150, -1], 'one']), past(WINDOW), past({ ...DOOR, p1d: 350 })], [DOWN, DOWN, INSIDE, INSIDE]);
+  assert.deepEqual(past(WINDOW, ['one', [150, -1]]), DOWN, 'a cable that ends in the wall');
+  // One socket gets its cable from above and passes it on through the wall: its own way down counts.
+  assert.deepEqual(between(gas(120, 30), [[20, 90], [100, 90], 'one', [200, -1], 'two']), ['must:pipe_beside', 'unknown:pipe_sleeve']);
+});
+
+test('a duct for air takes no cable, beside it there may be one', () => {
+  line(null, 'wire_3_25', [socket]);
+  const duct = (y, way) => { drawing({ one: atWall(100), duct: standing('air', 200, y, 30) }, { c0: way }); return ofPipes(); };
+  assert.deepEqual([duct(25, [[20, 25], [380, 25]]), duct(41, [[20, 25], [380, 25]])], [['must:air_duct'], []]);
+  assert.deepEqual((duct(25, [[20, 25], [380, 25]]), only('air_duct').map(({ clause, text }) => [clause, /только одиночным кабелем в стальной трубе\.$/.test(text)])), [['ПУЕ:2026 п. 2.1.15', true]]);
+  assert.deepEqual([duct(5, ['one', [380, -1]]), duct(16, ['one', [380, -1]])], [['must:air_duct'], []], 'a duct in the wall, and one before it');
+});
+
+test('what is the same for several lines is one remark', () => {
+  const lines = [0, 1, 2].map(() => line(null, 'wire_3_25', [socket]));
+  const near = pipe => drawing({ pipe }, { c0: [[20, 25], [380, 25]], c1: [[20, 200], [380, 200]], c2: [[200, 25], [200, 250]] });
+  near(standing('heat_pipe', 180, 45, 8));
+  assert.deepEqual(ofPipes(), ['unknown:pipe_sleeve']);
+  const [{ text, clause }] = only('pipe_sleeve');
+  assert.match(text, /^Л1 и Л3: .*по 25 см в каждую сторону от трубы, а возле отопления и от нагрева/);
+  assert.equal(clause, 'ПУЕ:2026 п. 2.1.77, 2.1.78');
+  near(standing('water', 180, 45, 8));
+  assert.deepEqual([only('pipe_sleeve')[0].clause, /нагрев/.test(only('pipe_sleeve')[0].text)], ['ПУЕ:2026 п. 2.1.77', false]);
+  assert.equal(only('pipe_sleeve')[0].line, undefined);
+  // Each line leaves a board that hangs beside a riser. Only one of them passes a second riser of the same kind, and another one.
+  const shield = standing('electric_shield', 200, 5, 10, { projection: { x: 200, y: 0 } });
+  drawing({ shield, one: gas(230, 4), two: gas(100, 200), three: gas(140, 200) }, { c0: ['shield', [200, 100]], c1: ['shield', [200, 200], [20, 200]], c2: ['shield', [200, 290]] });
+  const told = run().filter(({ rule }) => /^pipe/.test(rule)).map(({ rule, text, line }) => [rule, text.split(':')[0], line]);
+  assert.deepEqual(told, [['pipe_beside', 'Л1, Л2 и Л3', undefined], ['pipe_across', 'Л2', lines[1]], ['pipe_sleeve', 'Л2', lines[1]]]);
 });
