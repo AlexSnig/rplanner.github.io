@@ -8,7 +8,7 @@ let scripts;
 
 function modules() {
   const catalogue = readdirSync(new URL('app/', MODULES)).find(name => name.startsWith('planner.tools'));
-  return scripts ??= [`app/${catalogue}`, 'boards.js', 'board-checks.js']
+  return scripts ??= [`app/${catalogue}`, 'boards.js', 'cable-routes.js', 'board-checks.js']
     .map(path => new vm.Script(readFileSync(new URL(path, MODULES), 'utf8'), { filename: path }));
 }
 
@@ -76,7 +76,7 @@ export function openPlan(document) {
   const context = {
     LIB: { isPointOverPolygon },
     ITEMS: map(plan.items, props => ({ props, polygon: outlineOf(props) })),
-    ROOMS2: plan.rooms2 ?? {},
+    ROOMS2: plan.rooms2 ?? {}, WALLS: plan.walls ?? {},
     CABLES_SOCKET: map(plan.cables_socket, cable => ({
       ...cable, items: cable.items ?? {}, length_cables: cable.length, updateCablesLength() {},
       getConnectedVertexes(id) {

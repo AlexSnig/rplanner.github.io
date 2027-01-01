@@ -28,12 +28,12 @@
 | Українські назви для друку й словник кімнат | [print-language.js](../files/js/v2/print-language.js) |
 | Автозбереження, Ctrl+S та індикатор стану | [local-project.js](../files/js/v2/local-project.js) |
 | Перетворення планів 22.5 на `v: 3` | [legacy-plan.js](../files/js/v2/legacy-plan.js) |
-| Пошук шляхів кабелів: смуги вздовж стін, отвори, двері, порядок шлейфу, місця коробок | [cable-routes.js](../files/js/v2/cable-routes.js) |
+| Пошук шляхів кабелів: смуги вздовж стін, отвори, двері, порядок шлейфу, місця коробок. Чи лежить кабель у стіні, для довжин і перевірок | [cable-routes.js](../files/js/v2/cable-routes.js) |
 | Реєстр команд і виконання дій у вкладці | [agent-commands.js](../files/js/v2/agent-commands.js) |
 | Пошук у каталозі та схожі назви для агентів | [agent-search.js](../files/js/v2/agent-search.js) |
 | Кнопка «Агент», ревізії, транзакції та відкат | [agent-bridge.js](../files/js/v2/agent-bridge.js) |
 
-Пошук у нормах і перевірка збереженого плану без браузера лежать у [tools/norms/](../tools/norms/). Вони виконують `boards.js`, `board-checks.js` і каталог редактора в окремому контексті Node.js. Якщо ці модулі почнуть читати нову глобальну змінну ядра, додайте її в [saved-plan.mjs](../tools/norms/saved-plan.mjs). Подробиці є в [довідці з норм](NORMS.md).
+Пошук у нормах і перевірка збереженого плану без браузера лежать у [tools/norms/](../tools/norms/). Вони виконують `boards.js`, `cable-routes.js`, `board-checks.js` і каталог редактора в окремому контексті Node.js. Якщо ці модулі почнуть читати нову глобальну змінну ядра, додайте її в [saved-plan.mjs](../tools/norms/saved-plan.mjs). Подробиці є в [довідці з норм](NORMS.md).
 
 Панелі та інструменти розмічено в [index.html](../index.html), стилі форку зібрано в [planner_ui.css](../files/css/planner_ui.css). Комплектацію, моделі й кольори розеток шукайте в [equipment.js](../files/js/equipment.js) і [fixture_options.js](../files/js/fixture_options.js). Серверні файли описано нижче та в [довідці MCP](MCP.md).
 

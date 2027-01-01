@@ -10,6 +10,7 @@ const cableRoutes = (() => {
     const DEEPEST = 30; // a board or a box can sit so deep in a wall
     const APART = 10; // between two points of a cable, as in the core
     const EDGE = 5; // from the corners of a common wall that is too short for CORNER
+    const CORNER_ZONE = 10; // here the vertical zone beside a corner begins, Е.2.1: a hole may go there if a riser takes the place further on
     // What a way costs besides its metres, in centimetres of cable. Not from the codes: these only choose among allowed ways.
     const hole = depth => 50 + 5 * depth;
     const SQUEEZED = 30; // through a doorway in another place than the usual one
@@ -17,6 +18,9 @@ const cableRoutes = (() => {
     const ASIDE = 15; // so far from a lamp a cable goes round it
     const OVER = 200; // over a lamp or a free box on the same slab
     const UNWANTED = 1000; // through a wall of a room to be avoided: twice for a cable that only passes, once for one that ends there
+    const TOO_NEAR = 2000; // nearer to a riser than ПУЕ:2026, 2.1.77 allows: only where there is no other way
+    const THROUGH = 10000; // through the riser itself
+    const ROUND = 5; // a cable keeps at least so far from a riser, even if the norm asks for less, as with an air duct
     // Away from the lanes, but parallel to a wall. The slab of a ceiling has no zones. The floor has them along the walls, so there a
     // cable may cross a corridor, but not a whole room.
     const across = {ceiling: length => 1.05 * length, floor: length => 2 * length + 10 * Math.max(length - 150, 0)};
@@ -71,25 +75,45 @@ const cableRoutes = (() => {
         return along >= 0 && along <= 1 && on >= 0 && on <= 1 ? along : null;
     }
 
+    const edges = polygon => polygon.map((a, i) => ({a, b: polygon[(i + 1) % polygon.length]}));
+    const apart = (p, q, {a, b}) => crossing(p, q, {a, b}) !== null ? 0 : Math.min(distanceTo([p, q], a), distanceTo([p, q], b), distanceTo([a, b], p), distanceTo([a, b], q));
+    // Between a stretch of a cable, or one point of it, and a polygon.
+    const gapTo = (polygon, p, q = p) => isInside(p, polygon) ? 0 : Math.min(...edges(polygon).map(edge => apart(p, q, edge)));
+    // A stretch cut where it meets the outlines of rooms: [{ends, room, isInWall}], room = the outline that the part lies in, or the nearest one to
+    // a part in a wall. What touches the face of a wall is in it.
+    function partsOf(rooms, p, q = p) {
+        const at = t => plus(p, minus(q, p), t), cuts = [0, ...rooms.flatMap(edges).map(edge => crossing(p, q, edge)).filter(t => t !== null), 1].sort((one, other) => one - other);
+        return cuts.slice(1).map((to, i) => {
+            const middle = at((cuts[i] + to) / 2), around = rooms.find(room => isInside(middle, room) && distanceTo(room, middle) > 0.5);
+            return {ends: [at(cuts[i]), at(to)], isInWall: !around, room: around || rooms.reduce((one, other) => distanceTo(other, middle) < distanceTo(one, middle) ? other : one, rooms[0])};
+        });
+    }
+
     // rooms: [{id, polygon, islands, avoid}]; doors, windows: [{point, width, isTall, isShut}] with the point in the middle of the wall,
     // isTall = there is no wall over it to drill, isShut = no cable passes in it under the ceiling, because of glass or a low lintel; devices: [{id, point, room, rise}], rise = centimetres from the slab to the device; blocks: polygons of boards and
-    // boxes; solids: polygons of columns, which are not drilled; spots: points of lamps and free boxes on the same slab.
-    function network({rooms, doors = [], windows = [], devices = [], blocks = [], solids = [], spots = []}, {way = 'ceiling', along = 'walls'} = {}) {
+    // boxes; solids: polygons of columns, which are not drilled; spots: points of lamps and free boxes on the same slab; pipes: [{polygon, across, room}],
+    // risers from the floor to the ceiling, across = centimetres between one and a cable that passes it, room = its ID. A riser in a wall or behind
+    // plasterboard has none and counts all round.
+    function network({rooms, doors = [], windows = [], devices = [], blocks = [], solids = [], spots = [], pipes = []}, {way = 'ceiling', along = 'walls'} = {}) {
         const lane = LANE[way], nodes = [], sides = new Map(rooms.map(room => [room, sidesOf(room)])), everySide = [...sides.values()].flat();
         const isSeen = (p, q, room) => isInRoom({x: (p.x + q.x) / 2, y: (p.y + q.y) / 2}, room) && !sides.get(room).some(side => crossing(p, q, side) !== null);
-        const solidSides = solids.flatMap(polygon => polygon.map((a, i) => ({a, b: polygon[(i + 1) % polygon.length]}))), hardSides = [...everySide.filter(({isIsland}) => isIsland), ...solidSides]; // of columns and free partitions
+        const solidSides = solids.flatMap(edges), hardSides = [...everySide.filter(({isIsland}) => isIsland), ...solidSides]; // of columns and free partitions
         // The cable begins in the device and not in front of it. Only the side where the device itself sits may be on the way.
         const isClear = (one, other) => !hardSides.some(side => crossing(one.p, other.p, side) !== null && ![one, other].some(({p, front}) => front && crossing(p, front, side) !== null));
+        // Half a centimetre more than the norm, because a stretch that is moved over can lose some millimetres.
+        const risers = pipes.map(({polygon, across, room}) => ({polygon, room, across: Math.max(across, ROUND) + 0.5, size: Math.max(...polygon.map(p => distance(p, polygon[0])))}));
+        const nearness = (p, q, {polygon, across, size}) => {
+            const gap = distanceTo([p, q], polygon[0]) > size + across ? Infinity : gapTo(polygon, p, q); // most are far away, and this is asked often
+            return gap < 0.1 ? THROUGH : gap < across - 0.1 ? TOO_NEAR : 0;
+        };
         // Straight on instead of over a bend: only if that touches no column, also one at a wall, that the cable does not touch anyway.
         const isShortcut = (before, p, after) => !hardSides.some(side => crossing(before, after, side) !== null && crossing(before, p, side) === null && crossing(p, after, side) === null);
         // Another way between the same two points: it comes nearer than 15 cm to no wall, column, board, box or lamp, unless the first one
         // did. The board or the box where the cable ends does not count: it may leave that on any side.
-        const things = [...everySide, ...solidSides, ...blocks.flatMap(polygon => polygon.map((a, i) => ({a, b: polygon[(i + 1) % polygon.length], block: polygon}))), ...spots.map(spot => ({a: spot, b: spot}))];
-        const clearance = (points, {a, b}) => Math.min(...points.slice(1).map((q, i) => {
-            const p = points[i];
-            return crossing(p, q, {a, b}) !== null ? 0 : Math.min(distanceTo([p, q], a), distanceTo([p, q], b), distanceTo([a, b], p), distanceTo([a, b], q));
-        }));
-        const freeBetween = (...ends) => (was, now, least = ASIDE) => things.every(thing => (thing.block && ends.some(p => isInside(p, thing.block))) || clearance(now, thing) >= Math.min(least, clearance(was, thing)) - 0.1);
+        const things = [...everySide, ...solidSides, ...blocks.flatMap(block => edges(block).map(edge => ({...edge, block}))), ...spots.map(spot => ({a: spot, b: spot})),
+            ...risers.flatMap(({polygon, across}) => edges(polygon).map(edge => ({...edge, across})))];
+        const clearance = (points, thing) => Math.min(...points.slice(1).map((q, i) => apart(points[i], q, thing)));
+        const freeBetween = (...ends) => (was, now, least = ASIDE) => things.every(thing => (thing.block && ends.some(p => isInside(p, thing.block))) || clearance(now, thing) >= Math.min(Math.max(least, thing.across || 0), clearance(was, thing)) - 0.1);
         const isBlocked = p => blocks.some(polygon => isInside(p, polygon) || distanceTo(polygon, p) < 3);
         // A board or a box takes the cable at its outline, so what lies between two points of a cable is counted from there.
         const outlines = new Map(devices.map(({point}) => [point, blocks.find(polygon => isInside(point, polygon))]).filter(([, polygon]) => polygon));
@@ -111,8 +135,9 @@ const cableRoutes = (() => {
             const way = minus(other.p, one.p), t = Math.min(Math.max(dot(minus(spot, one.p), way) / (dot(way, way) || 1), 0), 1);
             return distance(spot, plus(one.p, way, t)) < ASIDE - 0.5;
         }).length * OVER;
+        const past = (from, to) => risers.reduce((sum, pipe) => sum + (!pipe.room || [from, to].some(({room}) => room.id === pipe.room) ? nearness(from.p, to.p, pipe) : 0), 0);
         const link = (from, to, cost, passage) => {
-            cost += over(from, to);
+            cost += over(from, to) + past(from, to);
             from.links.push({to, cost, passage});
             to.links.push({to: from, cost, passage});
         };
@@ -178,6 +203,17 @@ const cableRoutes = (() => {
                 for (const at of [t - ASIDE, t + ASIDE]) if (onLane(side, at, true)) bend(side.room, pointAt(side, at, Math.max(deep + ASIDE, lane + APART)));
             }
         }
+        // And round a riser that stands in the lane or too near to it. In a corner one bend is enough.
+        for (const side of everySide) {
+            for (const {polygon, across} of risers) {
+                const spare = across + 0.5, [at, deep] = [place, depthOf].map(measure => polygon.map(p => measure(side, p))), far = Math.max(...deep) + spare;
+                if (Math.min(...deep) - spare > lane || far < lane) continue;
+                for (const t of [Math.min(...at) - spare, Math.max(...at) + spare]) {
+                    onLane(side, t, true);
+                    bend(side.room, pointAt(side, t, Math.max(far, lane + APART)));
+                }
+            }
+        }
         // Between two devices in the middle of a room: one bend at a right angle, or a way beside a lamp that hangs between them.
         for (const room of rooms) {
             const free = [...ends.values()].filter(end => end.room === room && !end.wall), axes = sides.get(room)[0];
@@ -230,11 +266,13 @@ const cableRoutes = (() => {
             const throughDoors = open.flatMap(({point, width}) => [...(width <= 90 ? [0] : []), ...(width > 2 * JAMB + APART ? [-1, 1] : [])].map(sign => place(side, point) + sign * (width / 2 - JAMB)));
             const middles = everySide.filter(other => isOpposite(side, other) && depthOf(side, other.a) < 0 && depthOf(side, other.a) > -THICKEST - 0.5).map(other => shared(side, other)).filter(([from, to]) => to > from).map(([from, to]) => (from + to) / 2);
             const atDevices = side.nodes.filter(node => node.links.length || node.isMirrored).map(({t}) => t);
-            // Close beside what stands in the way: a column or a free partition before the wall, an opening up to the ceiling in it.
-            const obstacles = [...(side.room.islands || []), ...solids].map(polygon => polygon.filter(p => Math.abs(depthOf(side, p)) < THICKEST).map(p => place(side, p))).filter(({length}) => length);
+            // Close beside what stands in the way: a column or a free partition before the wall, a riser, an opening up to the ceiling in the wall.
+            const placesOf = polygons => polygons.map(polygon => polygon.filter(p => Math.abs(depthOf(side, p)) < THICKEST).map(p => place(side, p))).filter(({length}) => length);
+            const closeTo = places => [Math.min(...places) - APART - 1, Math.max(...places) + APART + 1];
+            const besideRisers = placesOf(risers.map(({polygon}) => polygon)).flatMap(closeTo), obstacles = placesOf([...(side.room.islands || []), ...solids]);
             if (way === 'ceiling') for (const opening of [...windows, ...doors]) if (opening.isTall && isAt(opening, side, place(side, opening.point), 0)) obstacles.push([-1, 1].map(sign => place(side, opening.point) + sign * opening.width / 2));
-            const beside = obstacles.flatMap(places => [Math.min(...places) - APART - 1, Math.max(...places) + APART + 1]);
-            if (way === 'floor' && obstacles.length) beside.push(...open.flatMap(({point, width}) => ZONE.flatMap(gap => [-1, 1].map(sign => place(side, point) + sign * (width / 2 - gap)))));
+            const beside = [...obstacles.flatMap(closeTo), ...besideRisers];
+            if (way === 'floor' && beside.length) beside.push(...open.flatMap(({point, width}) => ZONE.flatMap(gap => [-1, 1].map(sign => place(side, point) + sign * (width / 2 - gap)))));
             for (const t of [...throughDoors, ...middles, ...beside, ...(way === 'floor' ? [] : [...regular, ...atDevices])]) {
                 if (t <= 0 || t >= side.length) continue;
                 const start = pointAt(side, t, -0.1), far = pointAt(side, t, -THICKEST - 0.5);
@@ -246,7 +284,7 @@ const cableRoutes = (() => {
                 if (isDoor && way === 'floor' && !throughDoors.includes(t) && !open.some(isInZone)) continue; // not in the middle of a wide opening
                 if (!isDoor) {
                     // Between corners that are too near to each other, only the middle is left.
-                    if (Math.min(t - from, to - t) < Math.max(Math.min(CORNER, (to - from) / 2 - 0.1), EDGE)) continue;
+                    if (Math.min(t - from, to - t) < Math.max(Math.min(besideRisers.includes(t) ? CORNER_ZONE : CORNER, (to - from) / 2 - 0.1), EDGE)) continue;
                     if ([...windows, ...doors].some(opening => way === 'ceiling' && opening.isTall && isAt(opening, side, t, APART, depth))) continue;
                 }
                 // Such a middle can be beyond the end of the lane. Only the two sides of the wall may be on the way, no column and no other wall.
@@ -443,15 +481,49 @@ const cableRoutes = (() => {
         return way.slice(1);
     }
 
+    // Does this way lie in walls that stand and are high enough, with no door and no window at the height of the cable?
+    // walls: {ID: wall} as the plan keeps them, heights: of the devices at both ends.
+    function isInsideWalls(way, heights, walls) {
+        const SLACK = 1, STEP = 2, low = Math.min(...heights), high = Math.max(...heights); // cm
+        const standing = Object.values(walls).filter(({archive, demount}) => Number(archive) !== 1 && Number(demount) !== 1).map(({p1, p2, depth, height, child, holes, sectors, l1, l2, r1, r2}) => {
+            const length = distance(p1, p2) || 1, openings = [], gaps = [];
+            for (const {type, height, door_height, floor_height, demount, p1d, width} of Object.values(holes || {})) {
+                const sill = Number(floor_height) || 0, stretch = [p1d - width / 2, p1d + width / 2];
+                if (demount) gaps.push(stretch); // until it is filled, nothing is there
+                else if (type !== 'ventHole' && low < sill + Number(height ?? door_height) && high > sill) openings.push(stretch); // a balcony block has a door and a window instead of a height
+            }
+            // On the sheet of the demolition the wall is still whole and only marked. On later ones pieces stand for it, but the core forgets how high they are.
+            for (const {p1d, width} of Object.values(sectors || {})) gaps.push([p1d - width / 2, p1d + width / 2]);
+            return {p1, length, openings, gaps, height: Number(walls[child]?.height ?? height), outline: [l1, l2, r2, r1], side: depth / 2 + SLACK, along: {x: (p2.x - p1.x) / length, y: (p2.y - p1.y) / length}};
+        }).filter(({height}) => !(height < low)); // into a low partition the cable comes down before it, or goes up behind it
+        const isFree = ({x, y}) => {
+            let isIn = false;
+            for (const {p1, length, outline, side, along, openings, gaps} of standing) {
+                const place = (x - p1.x) * along.x + (y - p1.y) * along.y, isBeside = Math.abs((x - p1.x) * along.y - (y - p1.y) * along.x) <= side, isAt = ([from, to]) => place > from && place < to;
+                // The outer half of a corner is beyond the ends of both axes, but inside the outlines of the walls.
+                if (!(isBeside && place >= -SLACK && place <= length + SLACK) && !isInside({x, y}, outline) && distanceTo(outline, {x, y}) > 0.5) continue;
+                if (openings.some(isAt)) return false;
+                isIn ||= !gaps.some(isAt); // a new wall may stand in the gap
+            }
+            return isIn;
+        };
+        return way.slice(1).every((to, i) => {
+            const from = way[i], steps = Math.ceil(distance(from, to) / STEP) || 1;
+            return Array.from({length: steps + 1}, (_, n) => n / steps).every(t => isFree({x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t}));
+        });
+    }
+
     // Where a box for these devices of one room hangs, and from which of the sources its cable comes. It has to stay within reach, so it
     // hangs on a wall, away from corners, doors, windows and other boxes. For devices of a room to be avoided it hangs outside of such rooms, or nowhere.
-    function boxPlace(net, sources, ids, {openings = [], taken = []} = {}) {
+    // pipes: risers as in network(), beside = centimetres between one and a cable that goes down the wall.
+    function boxPlace(net, sources, ids, {openings = [], taken = [], pipes = []} = {}) {
         const {room} = net.ends.get(ids[0]);
         let best;
         for (const node of net.nodes) {
             if ((room.avoid ? node.room.avoid : node.room !== room) || node.box === undefined || node.side.isIsland || node.side.length < 2 * CORNER) continue;
             const point = pointAt(node.side, node.box, 5);
             if (openings.some(opening => net.isAt(opening, node.side, node.box, APART)) || taken.some(other => distance(other, point) < 25)) continue;
+            if (pipes.some(({polygon, room, beside}) => (!room || room === node.room.id) && gapTo(polygon, pointAt(node.side, node.box), point) < Math.max(beside, ROUND))) continue;
             const reach = id => net.from(id).costs.get(node) ?? Infinity, source = sources.reduce((one, other) => reach(other) < reach(one) ? other : one);
             const cost = reach(source) + ids.reduce((sum, id) => sum + reach(id), 0);
             if (cost < (best?.cost ?? Infinity)) best = {point, source, cost};
@@ -465,7 +537,7 @@ const cableRoutes = (() => {
     // isUp(ids) = does a cable through these devices lie on the ceiling; isEnd(id) = every cable ends there, as in a board or a box;
     // isCross(id) = a switch that stands between two two-way switches; rise(id, isUp) = centimetres of one way up or down to a device;
     // inWall(a, b) = {points, length} of a cable that stays in the wall between the two, or nothing; addBox(point) returns an ID.
-    function plan({from, to, scheme}, {net, groups = [], isUp = () => true, isEnd = id => id === from, isCross = () => false, rise = () => 0, inWall = () => null, addBox, openings = [], taken = []}) {
+    function plan({from, to, scheme}, {net, groups = [], isUp = () => true, isEnd = id => id === from, isCross = () => false, rise = () => 0, inWall = () => null, addBox, openings = [], taken = [], pipes = []}) {
         const legs = [], hung = new Set(groups.flatMap(({lamps}) => lamps)), main = to.filter(id => !hung.has(id)), slabs = new Map();
         const on = up => {
             if (slabs.has(up)) return slabs.get(up);
@@ -536,7 +608,7 @@ const cableRoutes = (() => {
             const far = ids => Math.min(...ids.map(id => net(true).cost(from, id)));
             for (const [, ids] of [...byRoom].sort(([, one], [, other]) => far(one) - far(other))) {
                 const own = groups.filter(({switches}) => ids.includes(switches[0])), lamps = own.flatMap(group => group.lamps);
-                const found = ids.length + lamps.length > 1 ? boxPlace(net(true), starts, [...ids, ...own.map(group => group.lamps[0])], {openings, taken}) : null;
+                const found = ids.length + lamps.length > 1 ? boxPlace(net(true), starts, [...ids, ...own.map(group => group.lamps[0])], {openings, taken, pipes}) : null;
                 if (found) {
                     const box = addBox(found.point);
                     slabs.clear();
@@ -607,6 +679,6 @@ const cableRoutes = (() => {
         return legs;
     }
 
-    return {LANE, SCHEMES, network, order, boxPlace, plan, straighten, isInside};
+    return {LANE, SCHEMES, network, order, boxPlace, plan, straighten, isInside, isInsideWalls, gapTo, partsOf};
 })();
 if (typeof module !== 'undefined') module.exports = cableRoutes;

@@ -620,3 +620,132 @@ test('floor sockets in the middle of a room are joined at right angles, and a la
   const lamps = [at('a', 250, 300), at('b', 450, 320), at('c', 350, 310)], { points } = routes.network({ rooms: [room], devices: lamps, spots: lamps.map(({ point }) => point) }).route('a', 'b');
   points.slice(1).forEach((q, i) => { const p = points[i]; assert(Math.abs(p.x - q.x) < 0.5 || Math.abs(p.y - q.y) < 0.5); for (let t = 0; t <= 1; t += 0.01) assert(Math.hypot(p.x + (q.x - p.x) * t - 350, p.y + (q.y - p.y) * t - 310) >= 14.4); });
 });
+
+const riser = (x, y, size, across, room = 'left') => ({ polygon: box('', x - size / 2, y - size / 2, x + size / 2, y + size / 2).polygon, room, across });
+const gapOf = (points, { polygon }) => Math.min(...points.slice(1).map((q, i) => routes.gapTo(polygon, points[i], q)));
+const xy = points => points.map(({ x, y }) => [x, y].map(value => Math.round(value * 10) / 10));
+
+test('the distance between a cable and a riser', () => {
+  const { polygon } = riser(100, 100, 20, 0), p = (x, y) => ({ x, y });
+  for (const [ends, gap] of [[[p(100, 100)], 0], [[p(130, 100)], 20], [[p(113, 114)], 5], [[p(0, 100), p(200, 100)], 0], [[p(95, 100), p(105, 100)], 0], [[p(0, 117), p(200, 117)], 7], [[p(85, 130), p(85, 120)], Math.hypot(5, 10)]]) {
+    near(routes.gapTo(polygon, ...ends), gap, 1e-9, JSON.stringify(ends));
+  }
+  // A stretch is cut at the faces of walls. What lies in a wall belongs to the nearest room.
+  const outlines = rooms.map(room => room.polygon), parts = (...ends) => routes.partsOf(outlines, ...ends).map(({ ends, room, isInWall }) => [rooms[outlines.indexOf(room)].id, isInWall, xy(ends)]);
+  assert.deepEqual(parts(p(350, 50), p(450, 50)), [['left', false, [[350, 50], [400, 50]]], ['left', true, [[400, 50], [410, 50]]], ['right', false, [[410, 50], [450, 50]]]], 'through the wall');
+  for (const [x, room] of [[399.6, 'left'], [400, 'left'], [404, 'left'], [406, 'right'], [410.4, 'right']]) assert.deepEqual(parts(p(x, 50), p(x, 250)), [[room, true, [[x, 50], [x, 250]]]], `in the wall at ${x}`);
+  for (const [x, room] of [[399, 'left'], [411, 'right']]) assert.deepEqual(parts(p(x, 50), p(x, 250)).map(part => part.slice(0, 2)), [[room, false]], `before the wall at ${x}`);
+  assert.deepEqual(parts(p(50, 50)), [['left', false, [[50, 50], [50, 50]]]], 'one point');
+});
+
+test('a cable goes round a riser in its lane, as near as the norm allows', () => {
+  const round = (pipe, options) => flat(options, { pipes: [pipe] }).route('a', 'b').points;
+  assert.deepEqual(xy(round(riser(200, 15, 8, 10))), [[100, 5], [100, 25], [185, 25], [185, 35], [215, 35], [215, 25], [300, 25], [300, 5]]);
+  assert.deepEqual(xy(round(riser(200, 15, 30, 0))), [[100, 5], [100, 25], [179, 25], [179, 36], [221, 36], [221, 25], [300, 25], [300, 5]], 'an air duct is passed at 5 cm');
+  for (const way of ['ceiling', 'floor']) for (const along of ['walls', 'straight']) {
+    const free = flat({ way, along }).route('a', 'b').points;
+    assert.deepEqual(round(riser(200, 100, 8, 10), { way, along }), free, 'far from the lane');
+    for (const [size, deep, across] of [[8, 5, 10], [8, 15, 10], [8, 30, 10], [8, 45, 10], [15, 20, 5], [20, 30, 5], [40, 20, 5], [30, 15, 0]]) {
+      const pipe = riser(200, deep, size, across), points = round(pipe, { way, along }), text = `${way} ${along} ${size} cm at ${deep}: ${JSON.stringify(xy(points))}`;
+      assert(gapOf(points, pipe) >= Math.max(across, 5) - 0.1, text);
+      assert(metres(points) <= metres(free) + 1, text);
+      if (along === 'walls') for (let i = 1; i < points.length; i++) assert(Math.min(Math.abs(points[i].x - points[i - 1].x), Math.abs(points[i].y - points[i - 1].y)) < 0.5, text);
+    }
+  }
+});
+
+test('a shaft in a corner takes one more bend, and two risers side by side are passed together', () => {
+  const ends = [at('one', 5, 150, 'left'), at('two', 150, 5, 'left')], shaft = riser(25, 25, 50, 5);
+  for (const way of ['ceiling', 'floor']) {
+    const { points } = routes.network({ rooms, devices: ends, pipes: [shaft] }, { way }).route('one', 'two');
+    assert(gapOf(points, shaft) >= 4.9 && points.length <= 7 && metres(points) < 3.3, `${way} ${JSON.stringify(xy(points))}`);
+  }
+  const pair = [riser(190, 12, 8, 10), riser(215, 12, 15, 5)], { points } = flat({}, { pipes: pair }).route('a', 'b');
+  assert(pair.every(pipe => gapOf(points, pipe) >= pipe.across - 0.1), JSON.stringify(xy(points)));
+  assert(metres(points) < metres(flat().route('a', 'b').points) + 0.5);
+});
+
+test('a hole in a wall keeps away from a riser, on whichever side it stands', () => {
+  for (const along of ['walls', 'straight']) {
+    const free = flat({ along }).route('b', 'c'), [{ point }] = free.passages;
+    for (const [x, room] of [[point.x - 30, 'left'], [point.x + 30, 'right'], [point.x - 12, 'left'], [point.x + 12, 'right']]) {
+      const pipe = riser(x, point.y, 8, 10, room), { points, passages } = flat({ along }, { pipes: [pipe] }).route('b', 'c');
+      assert.equal(passages.length, 1);
+      assert(gapOf(points, pipe) >= 9.9 && metres(points) < metres(free.points) + 0.6, `${along} ${x} ${JSON.stringify(xy(points))}`);
+    }
+  }
+});
+
+test('a device right beside a riser still gets its cable, and that does not go through the riser', () => {
+  for (const way of ['ceiling', 'floor']) {
+    const pipe = riser(112, 10, 8, 10), { points } = flat({ way }, { pipes: [pipe] }).route('a', 'b');
+    assert(gapOf(points, pipe) > 0.1 && metres(points) < metres(flat({ way }).route('a', 'b').points) + 1, `${way} ${JSON.stringify(xy(points))}`);
+  }
+  // A corridor that a duct closes from wall to wall: through the duct, or there would be no cable at all.
+  const closed = { polygon: box('', 380, 310, 420, 430).polygon, room: 'hall', across: 0 }, ends = [at('one', 100, 315, 'hall'), at('two', 700, 315, 'hall')];
+  assert.equal(gapOf(routes.network({ rooms: rooms.slice(2), devices: ends, pipes: [closed] }).route('one', 'two').points, closed), 0);
+});
+
+test('a stretch is not moved over to where a riser is too near', () => {
+  const room = box('left', 0, 0, 450, 350), find = (way, a, b, pipes) => routes.network({ rooms: [room], devices: [at('a', ...a, 'left'), at('b', ...b, 'left')], pipes }, { way }).route('a', 'b').points;
+  for (const [way, a, b, pipe] of [['ceiling', [7, 20], [443, 34], riser(380, 10, 8, 10)], ['ceiling', [7, 17], [443, 125], riser(380, 10, 8, 10)], ['ceiling', [7, 44], [443, 53], riser(225, 60, 8, 10)], ['floor', [7, 44], [443, 53], riser(380, 60, 8, 10)]]) {
+    const points = find(way, a, b, [pipe]), text = `${way} ${a} ${b} ${JSON.stringify(xy(points))}`;
+    assert(gapOf(find(way, a, b, []), pipe) < 9, `without the riser it is moved over: ${text}`);
+    assert(gapOf(points, pipe) >= 9.9 && points.length <= 6, text);
+  }
+});
+
+test('beside a riser a hole may be nearer to a corner, where the vertical zone begins', () => {
+  const rooms = [box('left', 0, 0, 300, 81), box('right', 310, 0, 600, 81)], devices = [at('a', 100, 7, 'left'), at('b', 500, 74, 'right')];
+  const find = (pipes, way = 'ceiling') => { const { points, passages: [{ point }] } = routes.network({ rooms, devices, pipes }, { way }).route('a', 'b'); return { corner: Math.min(point.y, 81 - point.y), gap: pipes.length && gapOf(points, pipes[0]) }; };
+  near(find([]).corner, 40.5, 0.5);
+  for (const way of ['ceiling', 'floor']) for (const [x, room] of [[321, 'right'], [289, 'left']]) {
+    const { corner, gap } = find([riser(x, 40.5, 8, 10, room)], way);
+    assert(gap >= 9.9 && corner >= 10 && corner < 30, `${way}, ${room}: ${corner} cm from the corner, ${gap} from the riser`);
+  }
+  assert(find([riser(321, 40.5, 44, 10, 'right')]).corner >= 10, 'nearer to the corner there is no hole, not even for a big riser');
+});
+
+test('a cramped room: near a riser if there is no other way, but not through it', () => {
+  // Two big risers leave 7 cm between them, and the socket is behind them.
+  const narrow = [box('one', 5, 5, 244, 133), box('two', 254, 5, 382, 133)], big = [box('', 289, 15, 336, 61), box('', 343, 21, 381, 64)].map(({ polygon }) => ({ polygon, across: 5 }));
+  for (const way of ['ceiling', 'floor']) for (const along of ['walls', 'straight']) {
+    const { points } = routes.network({ rooms: narrow, doors: [{ point: { x: 249, y: 77 }, width: 80 }], devices: [at('a', 237, 58, 'one'), at('b', 361, 12, 'two')], pipes: big }, { way, along }).route('a', 'b');
+    assert(big.every(pipe => gapOf(points, pipe) > 0.1), `${way} ${along} ${JSON.stringify(xy(points))}`);
+  }
+  // A stretch that is moved over, because two points are too near to each other, may come close to a box, but not to a riser.
+  const three = [box('one', 5, 5, 312, 248), box('two', 322, 5, 407, 248), box('three', 417, 5, 499, 248)], pipe = { polygon: box('', 455, 72, 493, 83).polygon, across: 5 };
+  const { points } = routes.network({ rooms: three, doors: [[317, 154], [412, 92]].map(([x, y]) => ({ point: { x, y }, width: 80 })), devices: [at('a', 215, 12, 'one'), at('b', 453, 12, 'three')], pipes: [pipe] }, { way: 'floor', along: 'straight' }).route('a', 'b');
+  assert(gapOf(points, pipe) >= 5, JSON.stringify(xy(points)));
+});
+
+test('a box hangs where its cables do not run down along a riser', () => {
+  const net = flat(), ids = ['a', 'b', 'lamp'], { point } = routes.boxPlace(net, ['board'], ids), pipe = { ...riser(point.x, point.y < 150 ? 15 : 285, 8, 10), beside: 40 };
+  const other = routes.boxPlace(net, ['board'], ids, { pipes: [pipe] }).point;
+  assert(routes.gapTo(pipe.polygon, point) < 40 && routes.gapTo(pipe.polygon, other) >= 40, JSON.stringify(other));
+  assert.deepEqual(routes.boxPlace(net, ['board'], ids, { pipes: [{ ...pipe, room: 'right' }] }).point, point, 'one behind the wall does not count');
+  const devices = [at('board', 5, 370, 'hall'), at('a', 100, 5, 'left'), at('b', 300, 5, 'left')], boxes = [];
+  for (const pipes of [[], [pipe]]) {
+    plan('boxes', ['a', 'b'], { devices: [...devices], pipes });
+    const all = [...devices];
+    plan('boxes', ['a', 'b'], { devices: all, pipes });
+    boxes.push(all.at(-1).point);
+  }
+  assert(routes.gapTo(pipe.polygon, boxes[1]) >= 40, 'plan() passes the risers on');
+  // A duct for air may be as near as the cable itself passes it, but a box does not hang in it.
+  const duct = { polygon: box('', point.x - 20, point.y < 150 ? 0 : 285, point.x + 20, point.y < 150 ? 15 : 300).polygon, across: 0, beside: 0 };
+  for (const room of ['left', undefined]) assert(routes.gapTo(duct.polygon, routes.boxPlace(net, ['board'], ids, { pipes: [{ ...duct, room }] }).point) >= 5, `a duct in ${room}`);
+  // In the wall it is measured from the face, where the box goes in.
+  const inWall = { polygon: box('', point.x - 20, point.y < 150 ? -31 : 301, point.x + 20, point.y < 150 ? -1 : 331).polygon, across: 0, beside: 0 };
+  assert(Math.abs(routes.boxPlace(net, ['board'], ids, { pipes: [inWall] }).point.x - point.x) >= 20, 'a duct 1 cm behind the face of the wall');
+  const before = { ...duct, polygon: box('', point.x - 20, point.y < 150 ? 7 : 263, point.x + 20, point.y < 150 ? 37 : 293).polygon };
+  assert(Math.abs(routes.boxPlace(net, ['board'], ids, { pipes: [before] }).point.x - point.x) >= 20, 'nobody gets to a box behind a duct');
+});
+
+test('a riser behind a wall does not count, one in the wall does', () => {
+  // The box sits 8 cm deep in the wall between two rooms, so a riser on the other side of it stands nearer than the norm allows.
+  const deep = [at('box', 408, 150, 'left'), at('a', 100, 5, 'left')], pipe = { ...riser(416, 150, 8, 10), room: 'right' };
+  const cost = pipes => flat({}, { devices: deep, pipes }).cost('box', 'a');
+  near(cost([pipe]), cost([]), 1e-9);
+  for (const room of ['left', undefined]) assert(cost([{ ...pipe, room }]) > cost([]) + 1900, `room ${room}`);
+});

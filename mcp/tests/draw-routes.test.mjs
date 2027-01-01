@@ -5,7 +5,7 @@ import { at, startEditor } from './harness.mjs';
 
 const editor = await startEditor(), { call, refused } = editor;
 after(editor.close);
-let shield, living, kitchen, switches, lamps, bath, rooms;
+let page, shield, living, kitchen, switches, lamps, bath, rooms;
 const place = async (name, x, y, more) => (await call('add_items', { items: [{ name, ...at(x, y), ...more }] })).ids[0];
 const lines = async () => (await call('list_objects', { collection: 'cables_socket' })).objects;
 const draw = (args, more = {}) => call('draw_wiring', { board: { name: 'ЩО-1', item: shield }, ...args, ...more });
@@ -15,7 +15,7 @@ const close = (actual, expected, by = 0.05) => assert(Math.abs(actual - expected
 
 // Hall below, over it a living room, a bathroom and a kitchen. The partitions are 10 cm thick, a door leads from the hall into every room.
 before(async () => {
-  await editor.openPage();
+  page = await editor.openPage();
   await editor.addRoom(100, 100, 1100, 600);
   const [long] = (await call('add_walls', { walls: [{ p1: at(100, 450), p2: at(1100, 450) }, { p1: at(500, 100), p2: at(500, 450) }, { p1: at(700, 100), p2: at(700, 450) }] })).ids;
   for (const distance of [200, 500, 800]) await call('add_opening', { type: 'door', wall: long, distance });
@@ -307,6 +307,56 @@ test('a glass door lets a cable through at the floor, a window with a sill does 
     await undo();
   }
   await undo();
+  await undo();
+});
+
+test('cables go round risers, and a chain comes through the wall to a socket beside one', async () => {
+  const route = { key: 'r', type: 'wire_3_25', to: kitchen, scheme: 'chain' }, drawn = (more, settings) => draw({ way: 'ceiling', routes: [{ ...route, ...more }], lines: [{ name: 'Розетки', cables: ['r'] }], ...settings });
+  const told = ({ findings }) => findings.filter(({ rule }) => /^(pipe|air)/.test(rule)).map(({ rule }) => rule), orderOf = ({ routes: [{ order }] }) => order.map(id => kitchen.indexOf(id.split('|s|')[0]));
+  // How near the cables come to the riser on the plan, and whether one of them lies in the wall behind it.
+  const measure = id => page.evaluate(id => {
+    const stretches = Object.values(CABLES_SOCKET).flatMap(line => line.vertexes.flatMap(one => line.getConnectedVertexes(one.id).map(other => [one.point, line.vertexes.find(vertex => vertex.id === other).point])));
+    return { gap: Math.min(...stretches.map(ends => cableRoutes.gapTo(ITEMS[id].polygon, ...ends))), isInWall: stretches.flat().some(({ x }) => x > 1095) };
+  }, id);
+  const during = async (more, settings, id) => { const reply = await drawn(more, settings), found = { told: told(reply), order: orderOf(reply), ...(id && await measure(id)) }; await undo(); return found; };
+  assert.deepEqual(await during(), { told: [], order: [1, 0] });
+  // 31 cm from the lower socket, in the wall or before it: there the cable must not run down the wall.
+  await place('gas_pipe', 1101, 385);
+  assert.deepEqual((await during()).order, [0, 1]);
+  await undo();
+  let pipe = await place('gas_pipe', 1085, 385);
+  assert.deepEqual([await during(), (await during({}, { in_walls: false })).told.includes('pipe_beside'), (await during({ scheme: 'star' })).told.includes('pipe_beside')], [{ told: ['pipe_sleeve'], order: [0, 1] }, true, true]);
+  assert.deepEqual((await during({}, { in_walls: false })).order, [1, 0], 'without a way through the wall the chain makes no detour for it');
+  const loose = await call('draw_wiring', { way: 'ceiling', routes: [{ ...route, from: shield, scheme: 'star' }], preview: true });
+  assert.equal(loose.notices.length, 1, JSON.stringify(loose.notices));
+  assert.match(loose.notices[0], new RegExp(`^Cable "r" runs down the wall to "${kitchen[1]}.*" 3\\d(\\.\\d+)? cm from the riser "${pipe}", and ПУЕ:2026, 2\\.1\\.79 asks for 40 cm`));
+  // Each clause is told. In the wall nobody knows how near it is.
+  const about = async (path, more) => { const { notices = [], findings } = await call('draw_wiring', { cables: [{ key: 'own', type: 'wire_3_25', path }], preview: true, ...more }); return { notices: notices.filter(text => text.includes(pipe)), ...(findings && { told: told({ findings }) }) }; };
+  const near = await about([{ id: shield }, at(900, 525), at(900, 385), at(1075, 385), { id: kitchen[1] }], { way: 'ceiling' });
+  assert.deepEqual(near.notices.map(text => text.match(/runs down|passes|2\.1\.7\d asks for \d+/g)), [['runs down', '2.1.79 asks for 40'], ['passes', '2.1.77 asks for 10']]);
+  // A junction box gives its line to a cable, also in a call that names no board and so has no findings.
+  const fed = await draw({ way: 'ceiling', boxes: [{ key: 'box', x: 1095, y: 250 }], cables: [{ key: 'feed', type: 'wire_3_25', path: [{ id: shield }, at(900, 525), at(900, 250), { id: 'box' }] }], lines: [{ name: 'Розетки', cables: ['feed'] }] });
+  const branch = [{ id: fed.boxes.box }, at(1075, 250), at(1075, 300), { id: kitchen[1] }], [silent, named] = [await about(branch), await about(branch, { board: { id: fed.board } })];
+  assert.deepEqual([silent.notices.length, silent.told, named.notices.length, named.told.includes('pipe_beside')], [1, undefined, 0, true]);
+  assert.match(silent.notices[0], /runs down the wall to/);
+  await undo();
+  await undo();
+  pipe = await place('gas_pipe', 1085, 275);
+  assert.match((await about([{ id: kitchen[0] }, at(1097, 275), { id: kitchen[1] }])).notices.join(), /^Cable "own" lies in the wall beside the riser "[^"]*"\. How deep is not on the plan, and ПУЕ:2026, 2\.1\.77 asks for 10 cm between them\.$/);
+  await undo();
+  // Between the two it shuts the way through the wall, also when it stands in the wall, and so does a duct. All are passed in the room.
+  for (const [name, x, least] of [['gas_pipe', 1085, 10], ['gas_pipe', 1101, 10], ['air', 1080, 5]]) {
+    pipe = await place(name, x, 275);
+    for (const way of ['ceiling', 'floor']) {
+      const found = await during({}, { way }, pipe);
+      assert(found.gap >= least - 0.1 && !found.isInWall && !found.told.some(rule => ['pipe_across', 'pipe_beside', 'air_duct'].includes(rule)), `${name} at ${x} ${way}: ${JSON.stringify(found)}`);
+    }
+    await undo();
+  }
+  // What the user draws is checked too.
+  const duct = await place('air', 900, 300), own = { cables: [{ key: 'own', type: 'wire_3_25', path: [{ id: shield }, at(900, 525), at(900, 200), { id: kitchen[0] }] }] };
+  assert(told(await draw({ ...own, way: 'ceiling', lines: [{ name: 'Розетки', cables: ['own'] }] }, { preview: true })).includes('air_duct'));
+  assert((await call('draw_wiring', { ...own, way: 'ceiling', preview: true })).notices.some(text => text.startsWith(`Cable "own" goes through the air duct "${duct}"`)));
   await undo();
 });
 

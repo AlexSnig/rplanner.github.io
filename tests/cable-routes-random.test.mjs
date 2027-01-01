@@ -11,7 +11,7 @@ const rect = (x1, y1, x2, y2) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].map(([
 
 function flat() {
   const ends = (count, longest) => Array.from({ length: count }, () => between(90, longest)).reduce((all, size) => [...all, all.at(-1) + size], [0]);
-  const xs = ends(1 + upTo(3), 500), ys = ends(1 + upTo(2), 400), rooms = [], doors = [], devices = [], solids = [];
+  const xs = ends(1 + upTo(3), 500), ys = ends(1 + upTo(2), 400), rooms = [], doors = [], devices = [], solids = [], pipes = [];
   const add = (kind, room, point) => { if (devices.every(other => gap(other.point, point) >= 25)) devices.push({ id: `${kind} ${devices.length}`, point, room }); };
   for (let r = 1; r < ys.length; r++) for (let c = 1; c < xs.length; c++) {
     const [x1, y1, x2, y2] = [xs[c - 1] + 5, ys[r - 1] + 5, xs[c] - 5, ys[r] - 5], id = `${r}.${c}`, islands = [];
@@ -32,23 +32,38 @@ function flat() {
       if (!islands.some(([a, , b]) => p.x > a.x - 15 && p.x < b.x + 15 && p.y > a.y - 15 && p.y < b.y + 15)) add('lamp', id, p);
     }
   }
-  return { rooms, doors, devices, solids };
+  // Risers at the walls and in the corners, each with enough room round it: one between a door and a socket is a case for the electrician.
+  for (const { id, polygon: [a, , b], islands } of rooms) for (let k = upTo(2); k--;) {
+    const [w, h] = random() < 0.6 ? [8, 8] : [between(10, 50), between(10, 50)], off = between(0, 12), [x, y] = [between(a.x + off, b.x - w - off), between(a.y + off, b.y - h - off)];
+    const [left, top] = [[x, a.y + off], [b.x - w - off, y], [x, b.y - h - off], [a.x + off, y], [a.x + off, a.y + off], [b.x - w - off, b.y - h - off]][upTo(5)], polygon = rect(left, top, left + w, top + h);
+    const isFar = (other, least) => polygon.every((p, i) => routes.gapTo(other, p, polygon[(i + 1) % 4]) >= least) && routes.gapTo(polygon, other[0]) >= least;
+    if (Math.min(b.x - a.x - w, b.y - a.y - h) < 70 || ![...pipes.filter(({ room }) => room === id).map(pipe => pipe.polygon), ...islands].every(other => isFar(other, 30))) continue;
+    if (devices.some(({ point, room }) => room === id && routes.gapTo(polygon, point) < 30) || doors.some(({ point }) => routes.gapTo(polygon, point) < 75)) continue;
+    pipes.push({ polygon, room: id, ...(w === 8 ? { across: 10, beside: 40 } : w < 30 ? { across: 5, beside: 10 } : { across: 0, beside: 0 }) }); // gas, water, a duct for air
+  }
+  // And some in the walls, which belong to no room.
+  for (const { id, polygon: [a, , b] } of rooms) {
+    const polygon = rect(a.x - 9, (a.y + b.y) / 2 - 4, a.x - 1, (a.y + b.y) / 2 + 4);
+    if (!id.endsWith('.1') && devices.every(({ point }) => routes.gapTo(polygon, point) >= 30) && doors.every(({ point }) => routes.gapTo(polygon, point) >= 75)) pipes.push({ polygon, across: 10, beside: 40 });
+  }
+  return { rooms, doors, devices, solids, pipes };
 }
 
 test('every device gets a cable that stays in the rooms, without a loop', () => {
-  let cables = 0, stretches = 0, slanted = 0;
+  let cables = 0, stretches = 0, slanted = 0, risers = 0;
   for (let count = Number(process.env.FLATS) || 6; count;) {
-    const start = seed, { rooms, doors, devices, solids } = flat(), isLamp = id => id.startsWith('lamp'), from = devices.find(({ id }) => !isLamp(id));
+    const start = seed, { rooms, doors, devices, solids, pipes } = flat(), isLamp = id => id.startsWith('lamp'), from = devices.find(({ id }) => !isLamp(id));
     const others = devices.filter(device => device !== from), needsCeiling = id => /^(lamp|box)/.test(id), first = others.find(({ id }) => !isLamp(id)), lamps = others.filter(({ id }) => isLamp(id)).map(({ id }) => id);
     if (!first) continue;
     count--;
     for (const scheme of ['star', 'chain', 'boxes']) for (const way of ['floor', 'ceiling']) for (const along of ['walls', 'straight']) {
       const all = [...devices], nets = new Map(), where = `SEED=${start} ${scheme} ${way} ${along}`;
-      const net = isUp => nets.get(isUp) || nets.set(isUp, routes.network({ rooms, doors, devices: all, solids, spots: isUp ? devices.filter(({ id }) => isLamp(id)).map(({ point }) => point) : [] }, { way: isUp ? 'ceiling' : 'floor', along })).get(isUp);
+      const net = isUp => nets.get(isUp) || nets.set(isUp, routes.network({ rooms, doors, devices: all, solids, pipes, spots: isUp ? devices.filter(({ id }) => isLamp(id)).map(({ point }) => point) : [] }, { way: isUp ? 'ceiling' : 'floor', along })).get(isUp);
       const legs = routes.plan({ from: from.id, to: others.map(({ id }) => id), scheme }, {
-        net, groups: lamps.length ? [{ switches: [first.id], lamps }] : [], isUp: ids => way === 'ceiling' || ids.some(needsCeiling), openings: doors,
+        net, groups: lamps.length ? [{ switches: [first.id], lamps }] : [], isUp: ids => way === 'ceiling' || ids.some(needsCeiling), openings: doors, pipes,
         addBox(point) {
           assert(doors.every(door => gap(door.point, point) >= 40), `${where}: a box over a door`);
+          assert(pipes.every(pipe => pipe.room && !routes.isInside(point, rooms.find(({ id }) => id === pipe.room).polygon) || routes.gapTo(pipe.polygon, point) >= Math.max(pipe.beside, 5)), `${where}: a box at a riser`);
           all.push({ id: `box ${all.length}`, point });
           nets.clear();
           return all.at(-1).id;
@@ -67,6 +82,10 @@ test('every device gets a cable that stays in the rooms, without a loop', () => 
           assert(isUp || !isDoor || doors.some(door => gap(door.point, point) <= door.width / 2 - 14.9), `${text}: too near to the side of a doorway`);
         }
         assert(passages.every(({ point }) => !solids.some(column => routes.isInside(point, column))), `${text}: through a column`);
+        for (const { polygon, across } of pipes) {
+          risers++;
+          assert(points.slice(1).every((q, i) => routes.gapTo(polygon, points[i], q) >= Math.max(across, 5) - 0.1), `${text}: too near to the riser at ${polygon[0].x}, ${polygon[0].y}`);
+        }
         points.slice(1).forEach((q, i) => {
           const p = points[i], length = gap(p, q);
           if (along === 'walls') {
@@ -86,6 +105,6 @@ test('every device gets a cable that stays in the rooms, without a loop', () => 
       assert.equal(fed.size, all.length, `${where}: a device without a cable`);
     }
   }
-  assert(cables > 100);
+  assert(cables > 100 && risers > 100);
   assert(slanted <= 0.02 * stretches, `${slanted} of ${stretches} stretches are slanted`);
 });

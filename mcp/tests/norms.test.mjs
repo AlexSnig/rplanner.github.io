@@ -102,7 +102,23 @@ test('also with junction boxes, light strips and heated floors', async () => {
   assert(saved.lines.every(({ rooms, socketRooms }) => Array.isArray(rooms) && Array.isArray(socketRooms)));
 });
 
-test('the outline of a box or a shield is the one of the editor', async () => {
+test('and with risers beside the cables', async () => {
+  // One gas riser stands in the wall beside the first socket, the other one behind plasterboard beside the outlet for a stove.
+  await call('add_pillar', { type: 'gypsum_box', point: at(540, 675), width: 40, height: 40 });
+  for (const [name, x, y] of [['gas_pipe', 702, 320], ['gas_pipe', 535, 680], ['heat_pipe', 400, 304], ['air', 300, 300]]) await place(name, x, y);
+  // Two sockets with a cable in the wall between them, and two with a door between them: only there it goes up or down the wall, beside a riser.
+  const wall = (await call('list_objects', { collection: 'walls' })).objects.find(({ p1, p2 }) => [p1, p2].every(({ x, y }) => y > 690 && x > 990)).id;
+  await call('add_opening', { type: 'door', wall, distance: 150 });
+  const pairs = [[at(215, 400), at(197, 450), at(215, 500)], [at(1060, 685), at(1090, 702), at(1240, 685)]], between = [];
+  for (const [one, bend, other] of pairs) between.push(await cable('wire_3_25', await place('socket_ip44', one.x, one.y), bend, await place('socket_ip44', other.x, other.y)));
+  for (const [x, y] of [[215, 380], [1040, 685]]) await place('gas_pipe', x, y);
+  await call('set_board_lines', { board, lines: between.map(id => ({ device: devices[2], cables: [id] })) });
+  const { findings, rules } = await same();
+  for (const rule of ['pipe_across', 'pipe_sleeve', 'air_duct']) assert(rules.includes(rule), `${rule}: ${rules}`);
+  assert.deepEqual(findings.filter(({ rule }) => rule === 'pipe_beside').map(({ text }) => text.match(/«.*?»/)[0]).sort(), ['«Вывод под варочную панель»', '«Розетка с влагозащитой»', '«Стандартная розетка»']);
+});
+
+test('the outline of a box, a shield or a riser is the one of the editor', async () => {
   const corners = [at(1500, 200), at(1900, 200), at(1900, 700)]; // one wall runs at an angle
   await call('add_walls', { walls: corners.map((p1, i) => ({ p1, p2: corners[(i + 1) % 3] })) });
   const names = ['electric_box', 'electric_box_wall', 'electric_shield', 'electric_shield_internal', 'electric_shield_old'], ids = [];
@@ -119,6 +135,8 @@ test('the outline of a box or a shield is the one of the editor', async () => {
     return new Set(drawn.map(({ props }) => Math.round(props.angle)));
   };
   assert((await compare()).size >= 5, 'every wall and the one at an angle');
+  const risers = ['gas_pipe', 'heat_pipe', 'drainage_column', 'water', 'air'].map((name, i) => ({ name, ...at(300 + i * 60, 620), angle: i * 20 }));
+  ids.push(...(await call('add_items', { items: [...risers, { name: 'ceiling_water', ...at(600, 215) }] })).ids);
   await saved(page);
   await page.reload();
   await connected(page);
