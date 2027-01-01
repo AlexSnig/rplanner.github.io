@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 
 const routes = createRequire(import.meta.url)('../files/js/v2/cable-routes.js');
 let seed = Number(process.env.SEED) || 7;
-const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31, between = (a, b) => a + random() * (b - a), upTo = n => Math.floor(random() * (n + 1));
+const random = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 2 ** 31, between = (a, b) => a + random() * (b - a), upTo = n => Math.floor(random() * (n + 1));
 const rect = (x1, y1, x2, y2) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].map(([x, y]) => ({ x, y })), gap = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 
 function flat() {

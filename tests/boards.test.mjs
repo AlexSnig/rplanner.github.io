@@ -578,7 +578,7 @@ test('surge protection may have a breaker of its own', () => {
   assert.deepEqual(boards.protectionOf(boards.get(past)).breaker, []);
   boards.protect(past, 'rcd', '300');
   assert.deepEqual(outline(past), ['breaker 40 А', '  spd тип 2', 'rcd 2P · 300 мА · S', '  breaker 16 А → Л1', 'rail: breaker spd rcd breaker']);
-  // And when a line goes past it.
+  // A line right on the meter has no breaker at all, and that is told. The main one stays, also with nothing but surge protection behind it.
   boards.load({});
   const bare = boards.setBoard({ phases: '1' }).id, meter = boards.setDevice(bare, { kind: 'meter', from: null }).id;
   boards.protect(bare, 'breaker', 40);
@@ -586,7 +586,7 @@ test('surge protection may have a breaker of its own', () => {
   assert.deepEqual(boards.protectionOf(boards.get(bare)).breaker.map(({ current }) => current), [40]);
   boards.setLine(bare, { device: meter });
   boards.protect(bare, 'rcd', '300');
-  assert.deepEqual(outline(bare), ['meter', '  breaker 40 А', '    spd тип 2', '  rcd 2P · 300 мА · S → Л1', 'rail: meter breaker spd rcd']);
+  assert.deepEqual(outline(bare), ['meter → Л1', '  breaker 40 А', '    spd тип 2', '    rcd 2P · 300 мА · S', 'rail: meter breaker spd rcd']);
   // The breaker that the user has called the main one keeps that name when there are more of them.
   boards.load({});
   const own = boards.setBoard({}).id, [named] = boards.protect(own, 'breaker', 40), upper = boards.setDevice(own, { kind: 'breaker', from: null, current: 63 }).id;
@@ -713,13 +713,356 @@ test('one RCD for three phases goes before the devices of each phase', () => {
     const [{ from, poles }] = boards.protect(id, 'rcd', '300');
     assert.deepEqual([from, poles], [main, '2']);
   }
-  // Behind a change-over switch of two poles the whole board has one phase.
+  // Behind a change-over switch of two poles the whole board has one phase. There may be a common breaker of two poles behind it.
+  for (const between of [[], ['breaker']]) for (const order of orders([['rcd', '300'], ['afdd', 'common']])) {
+    boards.load({});
+    const { id } = boards.setBoard({ phases: '3' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+    const change = add('changeover', add('breaker', null, { current: 40, poles: '4' }), { poles: '2', reserve: add('generator') }), last = between.reduce((from, kind) => add(kind, from, { current: 32, poles: '2' }), change);
+    boards.setLine(id, { device: add('breaker', last, { current: 16 }) });
+    assert.deepEqual(order.map(([what, choice]) => boards.protect(id, what, choice)[0]).map(({ poles }) => poles), ['2', '2']);
+    assert.deepEqual(boards.trunkOf(boards.get(id)).map(({ kind }) => kind), ['breaker', 'changeover', ...between, 'afdd', 'rcd'], order.map(([what]) => what).join(', '));
+  }
+});
+
+test('surge protection of the whole board does not get behind a new device for all', () => {
+  const make = fields => {
+    boards.load({});
+    const { id } = boards.setBoard(fields), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+    return { id, add, group: (from, fields = {}) => { const device = add('breaker', from, { current: 16, ...fields }); boards.setLine(id, { device }); return device; } };
+  };
+  // The load switch turns off everything but the fridge, so its group goes past the switch and past the surge protection behind it.
+  for (const hasFuse of [false, true]) for (const hasLine of [false, true]) for (const order of orders([['rcd', '300'], ['afdd', 'common']])) {
+    const { id, add, group } = make({ phases: '1', inlet: 40 }), isolator = add('switch', null, { current: 63 });
+    add('spd', hasFuse ? add('breaker', isolator, { current: 32 }) : isolator);
+    group(isolator);
+    if (hasLine) group(null, { current: 10 });
+    else add('breaker', null, { current: 10 });
+    for (const [what, choice] of order) boards.protect(id, what, choice);
+    assert.deepEqual(outline(id).slice(0, -1), [...hasFuse ? ['breaker 32 А', '  spd'] : ['spd'], 'afdd 2P', '  rcd 2P · 300 мА · S', '    switch 63 А', '      breaker 16 А → Л1', `    breaker 10 А${hasLine ? ' → Л2' : ''}`], JSON.stringify([hasFuse, hasLine, order]));
+  }
+  // The same when it hangs on the voltage relay of one phase.
+  {
+    const { id, add, group } = make({ phases: '3', inlet: 25 }), relays = ['L1', 'L2', 'L3'].map(phase => add('voltage_relay', null, { phase })), spd = add('spd', relays[0]);
+    relays.forEach(relay => group(relay));
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([spd, ...relays].map(id => boards.findDevice(id).device.from), [null, rcd.id, rcd.id, rcd.id]);
+  }
+  // Or behind a change-over switch for a generator that does not feed the stove.
+  {
+    const { id, add, group } = make({ phases: '1' }), main = boards.protect(id, 'breaker', 40)[0].id, change = add('changeover', main, { reserve: add('generator') }), spd = add('spd', change);
+    [change, change, main].forEach(from => group(from));
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([rcd.from, ...[spd, change].map(id => boards.findDevice(id).device.from)], [main, main, rcd.id]);
+  }
+  // The switch or the main breaker of the user may have no group yet when the common protection comes.
+  for (const order of orders([['rcd', '300'], ['afdd', 'common']])) {
+    const { id, add, group } = make({ phases: '1', inlet: 40 }), isolator = add('switch', null, { current: 63 }), [spd] = boards.protect(id, 'spd', '2'), relay = add('voltage_relay', isolator);
+    add('breaker', null, { current: 10 });
+    boards.protect(id, ...order[0]);
+    [1, 2].forEach(() => group(relay));
+    boards.protect(id, ...order[1]);
+    assert.deepEqual(outline(id).slice(0, 4), ['spd тип 2', 'afdd 2P', '  rcd 2P · 300 мА · S', '    switch 63 А'], order.map(([what]) => what).join(', '));
+    assert.equal(spd.from, null);
+  }
+  // The breaker that it hangs on may be the main one with a line right on it, one with groups of its own, or feed nothing but a relay yet. When the group
+  // there is another one, all of them get the RCD.
+  for (const kind of ['the main breaker', 'a breaker with groups', 'a breaker with a relay']) {
+    const isMain = kind === 'the main breaker', { id, add, group } = make({ phases: '1', inlet: isMain ? null : 63 }), first = isMain ? boards.protect(id, 'breaker', 40)[0].id : add('breaker', null, { current: 40 }), spd = add('spd', first);
+    if (isMain) boards.setLine(id, { device: first });
+    else if (kind === 'a breaker with groups') [1, 2].forEach(() => group(first));
+    else add('voltage_relay', first);
+    boards.setBoard({ id, inlet: 63 });
+    assert.equal(boards.get(id).main, isMain ? first : undefined);
+    group(null);
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([rcd.from, boards.findDevice(first).device.from, boards.findDevice(spd).device.from], [null, rcd.id, null], kind);
+  }
+  // Or it hangs on the main breaker of the user, when a group goes past that one and another breaker stands before the board. The next main breaker comes before all of them.
+  {
+    const { id, group } = make({ phases: '1' }), [first] = boards.protect(id, 'breaker', 40), [spd] = boards.protect(id, 'spd', '2');
+    boards.setBoard({ id, inlet: 63 });
+    [first.id, null].forEach(from => group(from));
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([spd, rcd, first].map(({ from }) => from), [null, null, rcd.id]);
+    const [main] = boards.protect(id, 'breaker', 50);
+    assert.deepEqual([spd, rcd, first].map(({ from }) => from), [main.id, main.id, rcd.id]);
+  }
+  // That of a single group, of an inverter, and one that the user has put behind an RCD stay where they are.
+  const { id, add, group } = make({ phases: '1', inlet: 40 }), own = group(null), output = add('breaker', add('inverter', add('breaker')), { current: 25 }), first = add('rcd', null, { leakage: 100 });
+  const fuse = add('breaker', own, { current: 32 }), kept = [own, fuse, output, first].map(from => add('spd', from));
+  [output, output, first, first].forEach(from => group(from));
+  const [rcd] = boards.protect(id, 'rcd', '300');
+  assert.deepEqual([fuse, ...kept].map(id => boards.findDevice(id).device.from), [own, own, fuse, output, first]);
+  assert.deepEqual([own, first].map(id => boards.findDevice(id).device.from), [rcd.id, rcd.id]);
+});
+
+test('the main breaker of the user stays the main one, whatever comes beside it', () => {
+  // [what comes beside it from "place" → the device for a line, does it do nothing until then with a breaker before the board too?]
+  const besides = [
+    [(add, place) => add('breaker', place, { current: 16 }), true], [(add, place) => add('rcbo', place), true], [(add, place) => add('rcd', place), true], [(add, place) => add('switch', place), true],
+    [(add, place) => add('breaker', add('rcd', place)), false], [(add, place) => add('changeover', place, { reserve: add('generator') }), false]
+  ];
+  for (const [put, isAlways] of besides) for (const start of [null, 'meter', 'switch']) for (const inlet of [null, 63]) for (const groups of [0, 2]) for (const order of orders([['spd', '2'], ['rcd', '300'], ['afdd', 'common']])) {
+    boards.load({});
+    const { id } = boards.setBoard({ phases: '1' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id, before = start && add(start), main = boards.protect(id, 'breaker', 40)[0].id;
+    boards.setBoard({ id, inlet });
+    for (let i = 0; i < groups; i++) boards.setLine(id, { device: add('breaker', main, { current: 16 }) });
+    // Right at the inlet, or behind the meter or the switch that stands before the main breaker.
+    const beside = put(add, groups ? before : null), found = () => Object.values(boards.protectionOf(boards.get(id))).map(([device]) => device?.id), trunk = () => boards.trunkOf(boards.get(id)).map(({ id }) => id), lead = before ? [before] : [];
+    const say = JSON.stringify([beside && boards.findDevice(beside).device.kind, start, inlet, groups, order]);
+    if (!groups && !isAlways) continue; // see the breaker of the surge protection above
+    assert.deepEqual([trunk(), found()], [[...lead, main], [main, undefined, undefined, undefined]], say);
+    const added = Object.fromEntries(order.map(([what, choice]) => [what, boards.protect(id, what, choice)[0]]));
+    assert.deepEqual([added.spd, added.afdd, added.rcd].map(({ from }) => from), [main, main, added.afdd.id], say);
+    boards.setLine(id, { device: beside });
+    const common = [...lead, main, added.afdd.id, added.rcd.id], all = [main, added.spd.id, added.rcd.id, added.afdd.id], { past } = boards.besideMain(boards.get(id));
+    // Nothing else protects the board, so that breaker is still the main one, and what goes past it is told. With another breaker before the board nothing is there for all any more.
+    if (!inlet) assert.deepEqual([trunk(), found(), past.map(({ id }) => id)], [common, all, [boards.upstream(boards.get(id), beside).findLast(device => device.id !== before).id]], say);
+    else assert.deepEqual([trunk(), found(), past], [groups && before ? lead : [], [undefined, added.spd.id, undefined, undefined], []], say);
+  }
+});
+
+test('what has no line yet beside the meter changes nothing', () => {
+  for (const isBehind of [false, true]) for (const hasLine of [false, true]) for (const order of orders([['spd', '2'], ['rcd', '300'], ['afdd', 'common']])) {
+    boards.load({});
+    const { id } = boards.setBoard({ phases: '1', inlet: isBehind ? null : 40 }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+    const main = isBehind ? boards.protect(id, 'breaker', 40)[0].id : null, meter = add('meter', main), beside = add('breaker', add('rcd', main, { leakage: 30 }), { current: 16 }), sub = add('meter', add('breaker', meter, { current: 25 }));
+    for (const from of [meter, sub]) boards.setLine(id, { device: add('breaker', from, { current: 16 }) });
+    if (hasLine) boards.setLine(id, { device: beside });
+    const added = Object.fromEntries(order.map(([what, choice]) => [what, boards.protect(id, what, choice)[0]])), say = JSON.stringify([isBehind, hasLine, order]);
+    assert.deepEqual([added.spd, added.afdd, added.rcd].map(({ from }) => from), hasLine ? [main, main, added.afdd.id] : [meter, meter, added.afdd.id], say);
+    assert.equal(boards.findDevice(meter).device.from, hasLine ? added.rcd.id : main, say);
+  }
+});
+
+test('the meter and the main breaker that are there for the whole board', () => {
+  const start = fields => { boards.load({}); const { id } = boards.setBoard({ phases: '1', ...fields }); return { id, add: (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id }; };
+  const found = (id, what) => boards.protectionOf(boards.get(id))[what][0]?.id, from = id => boards.findDevice(id).device.from, spare = { current: 16 };
+  // A breaker that nobody has named, with the meter behind it, is the main one, also beside a spare one. The next choice names it.
+  {
+    const { id, add } = start(), main = add('breaker', null, { current: 40 }), meter = add('meter', main);
+    boards.setLine(id, { device: add('breaker', meter, spare) });
+    const beside = add('breaker', null, spare), [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([found(id, 'breaker'), rcd.from, boards.get(id).main, from(beside)], [main, meter, main, null]);
+  }
+  // A meter that nothing hangs on yet is that of the board too. One before the main breaker stays so when a group goes past that breaker.
+  for (const isBare of [true, false]) {
+    const { id, add } = start(), meter = add('meter');
+    if (!isBare) {
+      for (const from of [boards.protect(id, 'breaker', 40)[0].id, meter]) boards.setLine(id, { device: add('breaker', from, spare) });
+      boards.setBoard({ id, inlet: 63 });
+    }
+    const beside = add('breaker', null, spare);
+    assert.deepEqual([boards.trunkOf(boards.get(id)).map(({ id }) => id), boards.protect(id, 'rcd', '300')[0].from, from(beside)], [[meter], meter, null], isBare ? 'bare' : 'a group past the main breaker');
+  }
+  // Behind the main breaker the meter counts too, whether there is another breaker outside or not.
+  for (const inlet of [null, 63]) {
+    const { id, add } = start(), main = boards.protect(id, 'breaker', 40)[0].id, meter = add('meter', main);
+    boards.setBoard({ id, inlet });
+    boards.setLine(id, { device: add('breaker', meter, spare) });
+    const beside = add('breaker', main, spare);
+    assert.deepEqual([boards.protect(id, 'rcd', '300')[0].from, from(beside)], [meter, main], inlet);
+  }
+  // With a group past it the meter tells nothing about the rest. One that goes past the only main breaker is told by the check and does not count here.
+  for (const isOnly of [false, true]) {
+    const { id, add } = start(), first = isOnly ? boards.protect(id, 'breaker', 40)[0].id : add('switch'), meter = add('meter', first);
+    for (const from of [meter, isOnly ? null : first]) boards.setLine(id, { device: add('breaker', from, spare) });
+    const beside = add('breaker', isOnly ? first : null, spare), [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([rcd.from, from(first), from(beside)], isOnly ? [meter, null, first] : [null, rcd.id, rcd.id], isOnly ? 'past the main breaker' : 'past the meter');
+  }
+  // What another supply feeds is not set aside, so its line still counts where each line has to have something.
+  for (const other of ['generator', 'second']) {
+    const { id, add } = start(), main = boards.protect(id, 'breaker', 40)[0].id, second = add(other === 'second' ? 'breaker' : 'generator', null, other === 'second' ? { current: 25 } : {});
+    boards.setBoard({ id, inlet: 63 });
+    const lines = [other === 'second' ? add('changeover', main, { reserve: second }) : main, second].map(from => boards.setLine(id, { device: add('breaker', from, spare) }).id);
+    assert.equal(found(id, 'afdd'), undefined);
+    boards.protect(id, 'afdd', 'lines');
+    const { afdd } = boards.protectionOf(boards.get(id));
+    assert.deepEqual([afdd.length, lines.every(line => afdd.some(({ id: device }) => boards.upstream(boards.get(id), boards.get(id).lines.find(({ id }) => id === line).device).some(({ id }) => id === device)))], [2, true], other);
+  }
+  // Nor is an inverter that feeds all the lines there are beside a meter with nothing behind it.
+  {
+    const { id, add } = start(), inverter = add('inverter'), meter = add('meter');
+    boards.setLine(id, { device: add('breaker', inverter, spare) });
+    assert.deepEqual([boards.protect(id, 'rcd', '300')[0].from, from(meter)], [inverter, null]);
+  }
+  // Of two meters side by side it is the one in use: that with lines, or else that with devices. When nobody can tell, neither is.
+  for (const [firstHas, secondHas, isFirst] of [['line', '', true], ['line', 'device', true], ['device', '', true], ['line', 'line', false], ['device', 'device', false], ['', '', false]]) {
+    const { id, add } = start(), meters = [firstHas, secondHas].map(has => {
+      const meter = add('meter'), device = has && add('breaker', meter, spare);
+      if (has === 'line') boards.setLine(id, { device });
+      return meter;
+    });
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([boards.upstream(boards.get(id), rcd.id).some(device => device.id === meters[0]), ...meters.map(from)], isFirst ? [true, null, null] : [false, rcd.id, rcd.id], `${firstHas || 'nothing'}, ${secondHas || 'nothing'}`);
+  }
+  // Nor is that of one phase of three: those of the others come beside it.
+  {
+    const { id, add } = start({ phases: '3' }), first = add('meter', null, { poles: '2' });
+    boards.setLine(id, { device: add('breaker', first, spare) });
+    add('breaker', null, { ...spare, phase: 'L2' });
+    assert.deepEqual([boards.trunkOf(boards.get(id)), boards.protect(id, 'spd', '2')[0].from], [[], null]);
+  }
+  // Behind the relay of one phase it is the same, also while nobody has said how many come in.
+  for (const phases of ['3', null]) {
+    const { id, add } = start({ phases }), [first] = ['L1', 'L2'].map(phase => add('voltage_relay', null, { phase }));
+    boards.setLine(id, { device: add('breaker', add('meter', first), spare) });
+    assert.deepEqual([boards.trunkOf(boards.get(id)), boards.protect(id, 'spd', '2')[0].from], [[], null], phases);
+  }
+  // A new main breaker covers all, also what has no line yet.
+  {
+    const { id, add } = start(), meter = add('meter'), beside = add('breaker', null, spare);
+    boards.setLine(id, { device: add('breaker', meter, spare) });
+    const [main] = boards.protect(id, 'breaker', 40);
+    assert.deepEqual([main.from, from(meter), from(beside)], [null, main.id, main.id]);
+  }
+  // With nothing but surge protection behind it the main breaker still stays when a group goes past it: nothing else protects the board.
+  for (const fields of [{}, { inlet: 63 }, { fed_by: true }]) {
+    boards.load({});
+    const feeder = fields.fed_by && boards.setLine(boards.setBoard({ phases: '1' }).id, {}).id, { id } = boards.setBoard({ ...fields, fed_by: feeder || null }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
+    const main = boards.protect(id, 'breaker', 40)[0].id;
+    boards.setBoard({ id, ...fields.inlet && fields }); // the main breaker has just taken its place
+    boards.protect(id, 'spd', '2');
+    const group = add('breaker', null, spare);
+    boards.setLine(id, { device: group });
+    const isOnly = !Object.keys(fields).length, { past } = boards.besideMain(boards.get(id));
+    assert.deepEqual([found(id, 'breaker'), past.map(({ id }) => id), boards.protect(id, 'rcd', '300')[0].from], isOnly ? [main, [group], main] : [undefined, [], null], JSON.stringify(fields));
+  }
+  // A fuse with surge protection beside it is no group, so with a breaker outside the main one does not give way to that, whatever else waits there for its line.
+  {
+    const { id, add } = start(), meter = add('meter'), main = boards.protect(id, 'breaker', 40)[0].id;
+    boards.setBoard({ id, inlet: 63 });
+    add('spd', add('breaker', meter, { current: 32 }));
+    add('breaker', meter, spare);
+    assert.deepEqual([found(id, 'breaker'), boards.protect(id, 'rcd', '300')[0].from], [main, main]);
+  }
+  // The meter may stand beside the main breaker by mistake. Then it is the breaker, and nothing can be added twice. With another breaker outside it is
+  // the meter when all lines are there.
+  for (const [inlet, hasLine] of [[null, false], [null, true], [63, false], [63, true]]) {
+    const { id, add } = start(), main = boards.protect(id, 'breaker', 40)[0].id;
+    boards.setBoard({ id, inlet });
+    if (hasLine) add('breaker', main, spare);
+    else boards.protect(id, 'spd', '2');
+    const meter = add('meter');
+    if (hasLine) boards.setLine(id, { device: add('breaker', meter, spare) });
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    assert.deepEqual([rcd.from, found(id, 'rcd'), from(main), from(meter)], [inlet && hasLine ? meter : main, rcd.id, null, null], `${inlet}, ${hasLine}`);
+    assert.throws(() => boards.protect(id, 'rcd', '300'), /has it already/);
+  }
+  // As a switch the old main breaker is none any more, also in a plan that has been saved so. The next one is named by the next choice.
+  for (const isSaved of [false, true]) {
+    const { id, add } = start(), old = boards.protect(id, 'breaker', 40)[0].id;
+    boards.setDevice(id, { id: old, kind: 'rcbo' });
+    assert.equal(boards.get(id).main, old, 'an RCBO is a breaker too');
+    boards.setDevice(id, { id: old, kind: 'switch' });
+    if (isSaved) { const plan = saved(); plan.boards[id].main = old; boards.load(plan); }
+    assert.equal(boards.get(id).main, undefined);
+    const main = add('breaker', old, { current: 40 });
+    for (let i = 0; i < 2; i++) boards.setLine(id, { device: add('breaker', main, spare) });
+    const [rcd] = boards.protect(id, 'rcd', '300');
+    add('breaker', old, spare);
+    assert.deepEqual([boards.get(id).main, found(id, 'breaker'), found(id, 'rcd')], [main, main, rcd.id]);
+  }
+  // A line of another supply does not go past it, whether that has a breaker outside or not. One right on what stands before it does, though there is no device to tell it.
+  for (const inlet of [null, 63]) for (const other of ['generator', 'second', 'meter']) {
+    const { id, add } = start(), meter = add('meter'), main = boards.protect(id, 'breaker', 40)[0].id, second = other === 'second' && add('breaker', null, { current: 25 });
+    boards.setBoard({ id, inlet });
+    boards.setLine(id, { device: add('breaker', second ? add('changeover', main, { reserve: second }) : main, spare) });
+    boards.setLine(id, { device: other === 'meter' ? meter : add('breaker', second || add('generator'), spare) });
+    add('rcd', meter);
+    const isPast = Boolean(inlet) && other === 'meter';
+    assert.deepEqual([boards.besideMain(boards.get(id)).past, found(id, 'breaker')], [[], isPast ? undefined : main], `${inlet}, ${other}`);
+  }
+  // When the inverter goes, its change-over switch is left right at the inlet. The grid does not come through the breaker of the bypass then.
+  {
+    const { id, add } = start(), bypass = add('breaker', null, { current: 40 }), inverter = add('inverter'), change = add('changeover', inverter, { reserve: bypass });
+    boards.setLine(id, { device: add('breaker', change, spare) });
+    boards.protect(id, 'afdd', 'common');
+    assert.equal(boards.get(id).main, bypass);
+    boards.remove(inverter);
+    boards.setLine(id, { device: add('breaker', null, spare) });
+    assert.deepEqual([boards.besideMain(boards.get(id)).past, boards.trunkOf(boards.get(id))], [[], []]);
+  }
+  // Another breaker or an inverter before it protects the rest, or needs a main breaker of its own. So it is not the only one any more.
+  for (const kind of ['breaker', 'inverter']) {
+    const { id, add } = start(), main = boards.protect(id, 'breaker', 40)[0].id, first = add(kind);
+    boards.setDevice(id, { id: main, from: first });
+    boards.setLine(id, { device: add('breaker', main, spare) });
+    boards.setLine(id, { device: add('breaker', kind === 'breaker' ? first : null, spare) });
+    assert.deepEqual([boards.besideMain(boards.get(id)).past, found(id, 'breaker')], [[], kind === 'breaker' ? first : undefined], kind);
+  }
+});
+
+test('a branch past the main breaker is told by its first device on the way from the grid', () => {
+  const { id } = boards.setBoard({ phases: '1' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id, line = device => boards.setLine(id, { device }).id;
+  const isolator = add('switch'), main = boards.protect(id, 'breaker', 40)[0].id, past = () => boards.besideMain(boards.get(id)).past.map(({ id }) => id);
+  line(add('breaker', main));
+  // [the device for the line, ...the first ones]
+  const branches = [
+    () => { const first = add('rcd', isolator); return [add('breaker', first), first]; },
+    () => { const first = add('changeover', add('generator'), { reserve: isolator }); return [add('breaker', first), first]; }, // the grid at the second input
+    () => { const inverter = add('inverter', isolator), bypass = add('changeover', inverter, { reserve: isolator }); return [add('breaker', bypass), inverter, bypass]; }, // both have to be moved
+    () => { const first = add('inverter', isolator); return [add('breaker', first), first]; }, // charged from the grid
+    () => { const first = add('breaker', isolator); return [add('breaker', add('changeover', add('inverter', first), { reserve: add('generator') })), first]; },
+    // The breaker charges the inverter behind the main one. Alone it is no line, but the line on it goes past the main breaker.
+    () => { const first = add('breaker', isolator); line(add('breaker', add('changeover', main, { reserve: add('inverter', first) }))); return [first, first]; }
+  ];
+  for (const [i, branch] of branches.entries()) {
+    const known = new Set(boards.get(id).devices.map(({ id }) => id)), [last, ...first] = branch();
+    assert.deepEqual(past(), [], `branch ${i} has no line yet`);
+    line(last);
+    assert.deepEqual(past(), first, `branch ${i}`);
+    for (const { id: device } of [...boards.get(id).devices]) if (!known.has(device)) boards.remove(device);
+  }
+  // A supply of its own does not go past it, and neither does what has to do with the groups behind it. Surge protection may hang there too.
+  for (const source of ['generator', 'inverter']) line(add('breaker', add(source)));
+  add('spd', add('breaker', isolator));
+  const second = add('breaker', null, { current: 25 });
+  line(add('changeover', main, { reserve: second }));
+  line(second);
+  assert.deepEqual(past(), []);
+  // Behind the switch of an inverter the main breaker is fed by the charging breaker too. That one cannot come behind it, so only the branch is told. A line
+  // on the inverter or on its charging breaker has to be moved itself, so the device that it hangs on is told.
+  for (const { id: device } of [...boards.get(id).devices]) if (device !== main) boards.remove(device);
+  const charger = add('breaker'), inverter = add('inverter', charger), change = add('changeover', null, { reserve: inverter });
+  boards.setDevice(id, { id: main, from: change });
+  line(add('breaker', main));
+  assert.deepEqual(past(), []);
+  const branch = add('breaker', change), last = add('breaker', branch);
+  line(last);
+  assert.deepEqual(past(), [branch]);
+  // A line right on the switch has no breaker at all. Nothing has to be moved behind the main one for it.
+  line(change);
+  assert.deepEqual(past(), [branch]);
+  line(inverter);
+  assert.deepEqual(past(), [inverter, branch]);
+  line(charger);
+  assert.deepEqual(past(), [charger, inverter, branch]);
+});
+
+test('a breaker that the section shows as the main one is named by the next choice there', () => {
+  for (const [what, choice] of [['spd', '2'], ['rcd', '300'], ['afdd', 'common'], ['afdd', 'lines']]) {
+    boards.load({});
+    const { id } = boards.setBoard({ phases: '1' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id, main = add('breaker', null, { current: 40 });
+    for (let i = 0; i < 2; i++) boards.setLine(id, { device: add('breaker', main) });
+    boards.protect(id, what, 'no');
+    assert.equal(boards.get(id).main, undefined);
+    boards.protect(id, what, choice);
+    assert.equal(boards.get(id).main, main, what);
+    boards.setLine(id, { device: add('breaker', main) });
+    boards.setLine(id, { device: add('breaker') });
+    assert.equal(boards.protectionOf(boards.get(id)).breaker[0]?.id, main, what);
+    // As another kind of device it is no breaker any more.
+    boards.setDevice(id, { id: main, kind: 'switch' });
+    assert.deepEqual([boards.protectionOf(boards.get(id)).breaker, boards.besideMain(boards.get(id)).past], [[], []]);
+  }
+  // The breaker of the only group is not the main one, and protection on its line does not make it one.
   boards.load({});
-  const { id } = boards.setBoard({ phases: '3' }), add = (kind, from = null, fields = {}) => boards.setDevice(id, { kind, from, ...fields }).id;
-  const change = add('changeover', add('breaker', null, { current: 40, poles: '4' }), { poles: '2', reserve: add('generator') });
-  boards.setLine(id, { device: add('breaker', change, { current: 16 }) });
-  assert.deepEqual([['rcd', '300'], ['afdd', 'common']].map(([what, choice]) => boards.protect(id, what, choice)[0]).map(({ poles }) => poles), ['2', '2']);
-  assert.deepEqual(boards.trunkOf(boards.get(id)).map(({ kind }) => kind), ['breaker', 'changeover', 'afdd', 'rcd']);
+  const { id } = boards.setBoard({ phases: '1' });
+  boards.setLine(id, { device: boards.setDevice(id, { kind: 'breaker', from: null }).id });
+  boards.protect(id, 'afdd', 'lines');
+  boards.protect(id, 'rcd', '300');
+  assert.equal(boards.get(id).main, undefined);
 });
 
 test('nothing goes between the main breaker and a meter behind it', () => {

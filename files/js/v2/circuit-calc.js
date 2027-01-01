@@ -15,6 +15,7 @@ const circuitCalc = (() => {
     const checks = typeof boardChecks === 'undefined' ? require('./board-checks.js') : boardChecks;
 
     const VOLTAGE = 230; // between a phase and the neutral
+    const PHASES = ['L1', 'L2', 'L3'];
     // Greatest resistance of one copper core at 20 °C, Ω/km: IEC 60228, classes 1 and 2.
     const OHMS = {1.5: 12.1, 2.5: 7.41, 4: 4.61, 6: 3.08, 10: 1.83};
     // Copper of a loaded PVC cable is at 70 °C. IEC 60228 brings resistance to another temperature by (234.5 + t) / (234.5 + 20).
@@ -327,25 +328,33 @@ const circuitCalc = (() => {
     const amps = (list, watts = one => one.line.load / (one.three ? 3 : 1)) => Math.hypot(total(list.map(watts)), total(list.map(one => watts(one) * Math.sqrt(1 / (one.line.cos || 1) ** 2 - 1)))) / VOLTAGE;
 
     // Which loads every breaker carries: device → its lines, also those of the boards behind it. A line to another board with a load of its
-    // own stands for all that is behind it. "tooSmall" = breaker further up → the lines that are too much for it even alone.
+    // own stands for all that is behind it. "tooSmall" = breaker further up → the lines that are too much for it even alone. All that is behind one device
+    // of a single phase is on one phase. "shared" is the last such device before the breaker. A name is about the normal supply of its device, so it tells
+    // the "phase" of every such device on that way, also where no line has a load yet. Names that differ have a remark of their own, see phase_conflict. Here
+    // the one nearest to the line counts then.
     function burdens(all) {
-        const lists = new Map(), tooSmall = new Map(), homes = new Map(model.all().flatMap(board => board.devices.map(device => [device, board])));
+        const lists = new Map(), tooSmall = new Map(), names = new Map(), homes = new Map(model.all().flatMap(board => board.devices.map(device => [device, board])));
         const add = (map, device, one) => map.set(device, [...map.get(device) || [], one]);
+        for (const [device, board] of homes) if (device.phase && isSingle(device)) for (const other of waysOf(board, device.id)[0]) add(names, other, device);
         for (const result of all) {
             const {board, line, breaker} = result, counted = new Set([board]), seen = new Set(), hasOnePhase = way => model.phasesOf(board) === 1 && !model.isSource(way.at(-1)); // the user has said so about the grid
             if (!line.load || !line.device) continue;
             for (let feeder = model.findLine(board.fed_by); feeder && !feeder.line.load && !counted.has(feeder.board); feeder = model.findLine(feeder.board.fed_by)) counted.add(feeder.board);
+            const alongWay = way => {
+                const shared = way.findLast(isSingle), about = names.get(shared) || [], isSure = new Set(about.map(({phase}) => phase)).size === 1;
+                return {...result, three: result.three && !shared, phase: (isSure ? about[0] : way.find(device => about.includes(device)))?.phase, shared};
+            };
             waysOf(board, line.device).forEach((way, number) => way.forEach((device, i) => {
                 if (seen.has(device) || !checks.hasBreaker(device) || !device.current || !counted.has(homes.get(device))) return;
                 seen.add(device);
-                const one = {...result, three: result.three && !way.some(isSingle), phase: way.find(({phase}) => phase)?.phase, isOnePole: way.slice(i).some(isSingle) || (hasOnePhase(way) && !isThree(device)), isDirect: device === breaker, isReserve: number > 0};
+                const one = {...alongWay(way), isOnePole: way.slice(i).some(isSingle) || (hasOnePhase(way) && !isThree(device)), isDirect: device === breaker, isReserve: number > 0};
                 if (!exceeds(amps([one]), device.current)) add(lists, device, one);
                 else if (!one.isDirect) add(tooSmall, device, one);
             }));
             // The main breaker may stand before the first board. There it is no device, so the board stands for it. Its poles nobody has given.
             const top = model.aboveOf(board).at(-1), way = waysOf(board, line.device)[0];
             if (!top.inlet || !counted.has(top) || model.isSource(way.at(-1)) || model.secondInletOf(top).has(way.at(-1).id)) continue;
-            const one = {...result, three: result.three && !way.some(isSingle), phase: way.find(({phase}) => phase)?.phase, isOnePole: hasOnePhase(way) || model.trunkOf(top).some(isSingle), isDirect: false, isReserve: false};
+            const one = {...alongWay(way), isOnePole: hasOnePhase(way), isDirect: false, isReserve: false};
             add(exceeds(amps([one]), top.inlet) ? tooSmall : lists, top, one);
         }
         return {lists, tooSmall};
@@ -402,17 +411,33 @@ const circuitCalc = (() => {
                 if (isWeakEarth) say('must', 'fault_earth', 'ПУЕ:2026 п. 1.7.82, 3.1.11', `${because(fault)} УЗО нет, поэтому отключение замыкания на корпус за 0,4 с не гарантировано. ${advice}`);
                 else if (isWeakNeutral) say('advice', 'fault_neutral', 'п. 8.4, ПУЕ:2026 п. 3.1.17', `${because(faultN)} Замыкание L–N может отключиться с задержкой. ${advice}`);
             }
-            // Lines behind one breaker together, each pole for itself. Behind three poles a line whose phase is not given cannot be placed.
-            // Behind other breakers not everything is on at once, so there it is no fault. The inlet of a dwelling has its own rule, see below.
+            // Lines behind one breaker together, each pole for itself. Behind three poles a line whose phase is not given cannot be placed, but those
+            // behind one device of a single phase belong together, see burdens(). Behind other breakers not everything is on at once, so there it is no
+            // fault. The inlet of a dwelling has its own rule, see below.
             const inside = mainsOf(board), mains = supply(board) ? [...Object.values(inside), board] : [], nameOfLine = one => 'Л' + one.line.number + (one.board === board ? '' : ` (${one.board.name || 'другой щит'})`);
             for (const breaker of [...board.devices, board].filter(one => lists.has(one) || tooSmall.has(one))) {
                 const isBefore = breaker === board, rating = isBefore ? board.inlet : breaker.current, name = isBefore ? 'вводной автомат до щита' : nameOf(breaker); // see burdens()
                 const list = lists.get(breaker) || [], direct = list.filter(({isDirect}) => isDirect), alone = tooSmall.get(breaker) || [], isReserve = alone.length > 0 && alone.every(one => one.isReserve);
-                // The lines that are too much even alone make no sum too great, but they belong to it.
-                const heaviest = (list, alone = []) => (list[0]?.isOnePole ? [null] : ['L1', 'L2', 'L3']).map(phase => [phase, one => !phase || one.three || one.phase === phase])
-                    .filter(([, isHere]) => exceeds(amps(list.filter(isHere)), rating)).map(([phase, isHere]) => [phase, [...list, ...alone].filter(isHere)])
-                    .map(([phase, here]) => ({phase, here, sum: amps(here)})).sort((one, other) => other.sum - one.sum);
-                const sums = ([{phase, here, sum}, ...others], level) => `Линиям ${here.map(nameOfLine).join(', ')} вместе нужно ${comma(sum, 1)}\u00a0А${phase ? ' на фазе ' + phase : ''}, а ${isBefore ? '' : 'общий '}${name} рассчитан на ${comma(rating)}\u00a0А${level === 'unknown' ? ' на полюс' : ''}.${others.length ? ` Слишком много и на других фазах: ${others.map(({phase, sum}) => `${phase} — ${comma(sum, 1)}\u00a0А`).join(', ')}.` : ''}`;
+                // The lines that are too much even alone make no sum too great, but they belong to it. Where nobody knows the phase, the device that the lines share
+                // stands for it, but not when all its lines have the same name. Beside such devices, named phases with nothing but lines of three phases are what is
+                // left of the three.
+                const heaviest = (list, alone = []) => {
+                    const whole = [...list, ...alone], namesAt = device => new Set(whole.filter(({shared}) => shared === device).map(({phase}) => phase));
+                    const devices = [...new Set(whole.map(({shared}) => shared).filter(Boolean))].filter(device => namesAt(device).size > 1 || namesAt(device).has(undefined));
+                    const found = (list[0]?.isOnePole ? [null] : [...PHASES, ...devices]).map(phase => {
+                        const isHere = one => !phase || one.three || [one.phase, one.shared].includes(phase), here = whole.filter(isHere);
+                        return {phase, here, sum: amps(here), isTooMuch: exceeds(amps(list.filter(isHere)), rating), isAll: here.length === whole.length};
+                    });
+                    const isUnnamed = found.some(({phase}) => phase?.id), isRest = ({here}) => isUnnamed && here.every(({three}) => three);
+                    const isLeft = found.filter(one => !isRest(one) && !(one.phase?.id && one.here.some(({phase}) => phase))).length < PHASES.length; // a device with two names is on one of these
+                    return found.map(one => ({...one, isRest: isRest(one)})).filter(({isTooMuch, isRest}) => isTooMuch && (!isRest || isLeft)).sort((one, other) => other.sum - one.sum);
+                };
+                const sums = ([{phase, here, sum, isAll, isRest}, ...others], level) => {
+                    const rest = !isRest && others.find(({isRest}) => isRest), each = others.filter(one => !rest || !one.isRest).map(({phase, sum}) => `${phase.id ? nameOf(phase) : phase} — ${comma(sum, 1)}\u00a0А`);
+                    const where = !phase || (phase.id && isAll && !rest) ? '' : ` на ${phase.id && isAll ? 'одной фазе' : `фазе ${phase.id ? nameOf(phase) : phase}`}`, more = rest ? `${each.length ? ', остальные фазы —' : ''} ${comma(rest.sum, 1)}\u00a0А` : '';
+                    const also = others.length ? ` Слишком много и ${rest && !each.length ? 'на остальных фазах' : rest || [{phase}, ...others].some(({phase}) => phase.id) ? 'здесь' : 'на других фазах'}:${each.length ? ' ' : ''}${each.join(', ')}${more}.` : '';
+                    return `Линиям ${here.map(nameOfLine).join(', ')} вместе нужно ${comma(sum, 1)}\u00a0А${where}, а ${isBefore ? '' : 'общий '}${name} рассчитан на ${comma(rating)}\u00a0А${level === 'unknown' ? ' на полюс' : ''}.${also}`;
+                };
                 // One remark for each breaker and rule, with everything that is too much for it.
                 const say = (level, rule, clause, ...texts) => texts.some(Boolean) && report(level, rule, clause, texts.filter(Boolean).join(' '), isBefore ? {} : {device: breaker.id});
                 // The second inlet is often weaker on purpose, so for it this is only an advice.
@@ -423,7 +448,7 @@ const circuitCalc = (() => {
                     say('unknown', 'no_poles', 'ПУЕ:2026 п. 3.1.32', sums([{here: direct, sum: amps(direct)}], 'unknown'), 'Укажите, сколько у него полюсов.');
                 }
                 // Of two breakers that all goes through the smaller one tells enough.
-                const upper = mains.includes(breaker) || (isBefore && inside.main?.current <= rating) ? [] : heaviest(list, alone).filter(({phase}) => !worst.some(one => one.phase === phase)); // where the direct lines alone are too much, that has been said
+                const upper = mains.includes(breaker) || (isBefore && inside.main?.current <= rating) ? [] : heaviest(list, alone).filter(({phase}) => !worst.some(one => [one.phase, ...one.here.map(({shared}) => shared)].includes(phase))); // where the direct lines alone are too much, that has been said
                 say('advice', 'load_upstream', null, isReserve && each, upper.length && sums(upper) + ' Это если включить всё сразу. Обычно так не бывает, но тогда он отключит все эти линии: решите, достаточно ли его.');
             }
 

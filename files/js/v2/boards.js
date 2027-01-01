@@ -118,7 +118,7 @@ const boards = (() => {
             }
             for (const device of board.devices) if (below(board, device.id).has(device.id)) delete device.reserve;
             for (const device of board.devices) if (below(board, device.id).has(device.id)) device.from = null;
-            if (!board.devices.some(({id}) => id === board.main)) delete board.main;
+            if (!board.devices.some(device => device.id === board.main && hasBreaker(device))) delete board.main;
             for (const line of board.lines) {
                 line.name = String(line.name ?? '');
                 line.device = board.devices.some(({id, kind}) => id === line.device && kind !== 'spd') ? line.device : null;
@@ -341,6 +341,7 @@ const boards = (() => {
         device.from = from;
         put(device, {reserve});
         put(device, next);
+        if (board.main === device.id && !hasBreaker(device)) delete board.main;
         if (!old) board.devices.push(device);
         changed();
         return device;
@@ -439,15 +440,54 @@ const boards = (() => {
         return found && (feedsBreaker(board, found) || board.lines.some(line => feedsBoard(line) && chainOf(board, line.device).includes(found))) ? found : null;
     }
 
+    // Two devices are there for the whole board, whatever comes beside them: the main breaker that the user has named, and the first meter in use. Not
+    // when they are for one phase of three, nor when the grid goes past them to something that they feed. Side by side it is the breaker, unless another
+    // one is given before the board and all lines go through the meter. With nothing but surge protection behind it the breaker gives way to another
+    // supply that is built beside it and, with a breaker given before the board, to any group. Of what stands beside the way to these two, and nothing
+    // behind them needs, surge protection left out:
+    //   aside = what changes nothing for the whole board: devices without a line, as long as every line goes through that breaker or meter. When no
+    //   other breaker and no inverter stands before the main one, here or outside, nothing else protects the board. Then everything past it is aside,
+    //   with all "lines" there.
+    //   past = the first device on every way of these lines from the grid that does not feed the main breaker. When all of them do, it is the one that the
+    //   line hangs on, unless that stands before the main breaker as usual: then the line has no breaker at all, and the check tells that.
+    function besideMain(board) {
+        const told = phasesOf(board), isOfOnePhase = device => told !== 1 && (told ? isSinglePhase(device) : Boolean(device.phase));
+        const isAlone = !board.inlet && !board.fed_by, second = secondInletOf(board), above = device => chainOf(board, device.id);
+        const ways = new Map(board.devices.map(device => [device, routes(board, device.id).flat()])), wayOf = line => ways.get(board.devices.find(({id}) => id === line.device)) || [];
+        const used = new Set(board.lines.flatMap(wayOf)), isElsewhere = device => isSource(above(device).at(-1)) || second.has(above(device).at(-1).id); // another supply does not go past them
+        const feeds = ({id}, isCounted = () => true) => board.devices.some(other => (other.from === id && isCounted(other)) || other.reserve === id) || board.lines.some(({device}) => device === id);
+        const meters = board.devices.filter(({kind}) => kind === 'meter'), inUse = [device => used.has(device), device => feeds(device), () => true].map(is => meters.filter(is)).find(({length}) => length) || [];
+        const [main, meter] = [board.devices.find(({id}) => id === board.main), inUse.find(device => inUse.every(other => above(other).includes(device)))]
+            .map(device => device && !above(device).some(isOfOnePhase) && board.devices.every(other => !ways.get(other).includes(device) || above(other).includes(device)) ? device : null);
+        const beside = device => {
+            const needed = new Set([...ways.values()].filter(way => way.includes(device)).flat());
+            return board.devices.filter(other => ways.get(other).some(one => !needed.has(one) && !isSurgeBranch(board, one)));
+        };
+        const others = main ? beside(main) : [], givesWay = others.some(device => feeds(device) && (!isAlone || isJoint(device))) && !feeds(main, other => !isSurgeBranch(board, other));
+        const isMain = Boolean(main) && !givesWay, isOnly = isMain && isAlone && !above(main).slice(1).some(device => hasBreaker(device) || isSource(device));
+        const aside = isOnly ? [...others] : [], lines = isOnly ? board.lines.filter(line => line.device && !wayOf(line).includes(main)) : [];
+        const isBehind = isMain && meter && above(meter).includes(main), anchors = [isMain && !isOnly && main, (isBehind || !isOnly) && meter]
+            .filter(one => one && board.lines.every(line => !line.device || lines.includes(line) || chainOf(board, line.device).includes(one) || isElsewhere(wayOf(line)[0])));
+        for (const anchor of isBehind ? anchors : anchors.slice(0, 1)) aside.push(...beside(anchor).filter(device => !used.has(device) && !aside.includes(device)));
+        const past = new Set(lines.flatMap(line => routes(board, line.device)).filter(way => !isSource(way.at(-1)) && !second.has(way.at(-1).id)).map(way => way.findLast(device => !ways.get(main).includes(device)) || way.slice(0, 1).find(device => !above(main).includes(device))));
+        return {past: board.devices.filter(device => past.has(device)), aside, lines};
+    }
+
+    // The board without what stands aside of its main breaker or meter.
+    function atMain(board) {
+        const {aside, lines} = besideMain(board);
+        return aside.length || lines.length ? {...board, devices: board.devices.filter(device => !aside.includes(device)), lines: board.lines.filter(line => !lines.includes(line))} : board;
+    }
+
     // Devices that stand at the inlet for the whole board, from there on: the way down to where it branches or feeds a line. The way to the
     // other input of a change-over switch is a branch too, unless this one reaches that switch, where both join. The groups begin earlier
     // at a breaker behind the main one, an RCD or an inverter. But not before a meter, a change-over switch, an inverter and the common breaker behind
     // it, an RCD of type S or of more than 30 mA, surge protection, nor before the breaker that the user has called the main one: those are for the
     // whole board, and so is all before them. When the main breaker stands before the board, one that feeds no other breaker begins a group too.
     // If there is only one way, down to lines that feed no board, its last breaker belongs to the group with all that stands behind it, unless that is
-    // one of those devices, a switch or a voltage relay.
-    function trunkOf(board) {
-        const way = [], beginsGroups = device => hasBreaker(device) || hasRcd(device) || isAfdd(device) || isSource(device);
+    // one of those devices, a switch or a voltage relay. What stands aside of the main breaker or the meter does not count, see besideMain().
+    function trunkOf(whole) {
+        const board = atMain(whole), way = [], beginsGroups = device => hasBreaker(device) || hasRcd(device) || isAfdd(device) || isSource(device);
         const isCommon = ({id, kind, selective, leakage}) => id === board.main || ['meter', 'changeover', 'inverter'].includes(kind) || (kind === 'rcd' && Boolean(selective || leakage > 30)) ||
             board.devices.some(device => device.from === id && isSurgeBranch(board, device));
         const joint = jointOf(board);
@@ -513,14 +553,14 @@ const boards = (() => {
     // before this one. The main breaker has to stand before all that this inlet of the grid feeds. Surge protection counts on the side of the grid, arc
     // fault devices on the lines when every line has one.
     function protectionOf(board) {
-        const feeder = findLine(board.fed_by), own = trunkOf(board), before = feeder?.line.device ? upstream(feeder.board, feeder.line.device) : [];
+        const feeder = findLine(board.fed_by), own = trunkOf(board), common = atMain(board), before = feeder?.line.device ? upstream(feeder.board, feeder.line.device) : [];
         const first = (list, is) => list.filter(is).slice(0, 1), arc = first([...own, ...before], isAfdd), onLines = groupsOf(board).map(({device}) => upstream(board, device).find(isAfdd));
         const surge = aboveOf(board).flatMap(board => {
             const second = secondInletOf(board);
             return board.devices.filter(({id, kind}) => kind === 'spd' && !upstream(board, id).some(device => isSource(device) || second.has(device.id)));
         });
         return {
-            breaker: first(own, device => hasBreaker(device) && isBeforeAll(board, device)), spd: surge.slice(0, 1), rcd: first([...own, ...before], hasRcd),
+            breaker: first(own, device => hasBreaker(device) && isBeforeAll(common, device)), spd: surge.slice(0, 1), rcd: first([...own, ...before], hasRcd),
             afdd: !arc.length && onLines.length && onLines.every(Boolean) ? [...new Set(onLines)] : arc
         };
     }
@@ -569,13 +609,32 @@ const boards = (() => {
         return device;
     }
 
+    // Surge protection may hang further down: behind a load switch that a group goes past, or on the voltage relay of one phase. When a device for all
+    // comes before that, it goes before the device, with a breaker or a fuse of its own. That of a single group or of an inverter stays there, and so
+    // does one that the user has put behind an RCD.
+    function keepSurgeBefore(board, device) {
+        const isBehind = (id, breaker) => chainOf(board, id).includes(breaker);
+        const isGroup = breaker => hasBreaker(breaker) && breaker.id !== board.main && board.lines.some(line => isBehind(line.device, breaker)) &&
+            !board.devices.some(other => other !== breaker && hasBreaker(other) && !isSurgeBranch(board, other) && isBehind(other.id, breaker));
+        for (const {id} of board.devices.filter(({kind}) => kind === 'spd')) {
+            const way = chainOf(board, id), behind = way.slice(0, Math.max(way.indexOf(device), 0)), feeder = behind.findIndex(other => !isSurgeBranch(board, other));
+            if (feeder < 0 || behind.slice(feeder).some(other => isSource(other) || hasRcd(other) || isGroup(other))) continue;
+            const branch = behind[feeder - 1], others = board.devices.filter(other => other !== branch);
+            branch.from = device.from;
+            others.splice(others.indexOf(device), 0, branch);
+            board.devices = others;
+        }
+        changed();
+    }
+
     // Puts protection of the whole board into its place, or remembers that there will be none. what = 'breaker' for the main breaker, choice = its
     // rating or null; or a key of PROTECTION, choice = a key of its "choices", 'no', or null to leave the question open again. Returns the new devices.
     //   ДБН В.2.5-23:2025: one arc fault device for all stands right behind the main breaker (Д.3.1 а). An RCD at the inlet needs three times the
     //   residual current of those behind it and has to be slower (7.24), which type S is. So the order is: main breaker, arc fault device, RCD,
     //   groups. The arc fault device comes after a change-over switch or an inverter, to work on every supply. Surge protection is a branch right
-    //   behind the main breaker, as usual, but never behind an RCD: then it goes to the inlet. Neither goes between the main breaker and a meter: that
-    //   part is sealed. An arc fault device needs a breaker before it on every supply (Д.3.2), so it comes after a common one behind the inverter too.
+    //   behind the main breaker, as usual, but never behind an RCD: then it goes to the inlet. What already hangs further down goes before the new
+    //   device. Neither goes between the main breaker and a meter: that part is sealed. An arc fault device needs a breaker before it on every supply
+    //   (Д.3.2), so it comes after a common one behind the inverter too.
     //   The order in which the user chooses them does not matter. How many poles an RCD needs follows from the phases, a single-phase arc fault device
     //   has two (figure Д.2). Other ratings are left to the user.
     function protect(boardId, what, choice = null) {
@@ -585,7 +644,7 @@ const boards = (() => {
         const [known] = protectionOf(board)[what], trunk = trunkOf(board);
         if (known && (isBreaker || choice)) throw new Error(`This board has it already: ${label(known)}. Change or delete that device instead.`);
 
-        const isShared = device => isBeforeAll(board, device), start = trunk.findIndex(device => !['switch', 'meter'].includes(device.kind) || !isShared(device));
+        const counting = isBreaker ? board : atMain(board), isShared = device => isBeforeAll(counting, device), start = trunk.findIndex(device => !['switch', 'meter'].includes(device.kind) || !isShared(device));
         const lead = start < 0 ? trunk.at(-1) : trunk[start - 1]; // a meter may stand before the main breaker
         if (isBreaker) {
             const next = fedFrom(board, lead), branches = board.devices.filter(device => device.from === (lead?.id ?? null) && isSurgeBranch(board, device));
@@ -598,17 +657,21 @@ const boards = (() => {
         putWithout(board, [...(board.without || []).filter(other => other !== what), ...choice === 'no' ? [what] : []]);
         changed();
         if (!choice || choice === 'no') return [];
-        const add = (after, fields) => [insert(board, after, fedFrom(board, after), fields)];
+        const add = (after, fields) => {
+            const device = insert(board, after, fedFrom(board, after), fields);
+            if (device.kind !== 'spd') keepSurgeBefore(board, device);
+            return [device];
+        };
         let main = trunk.findIndex(device => hasBreaker(device) && isShared(device));
-        if (what === 'spd' && main >= 0 && !board.main) put(board, {main: trunk[main].id}); // with nothing else behind it yet it could pass for one of the surge protection
+        if (main >= 0 && !board.main) put(board, {main: trunk[main].id}); // the window has just called it that, so it stays so, whatever comes beside it
         const isBehindRcd = trunk.slice(0, main + 1).some(hasRcd); // the main breaker, or it is an RCD itself
         while (main >= 0 && trunk[main + 1]?.kind === 'meter') main++;
         if (what === 'spd') return add(isBehindRcd ? lead : trunk[main] || lead, {kind: 'spd', spd_type: choice});
         const counted = trunk.find(({poles}) => poles), phases = phasesOf(board) || (counted && (hasThreePoles(counted) ? 3 : 1));
         // Three phases do not go through a device of one phase, for example a voltage relay: those of the other phases come beside it. So the place is
         // before it, unless there is one phase already behind the main breaker, a change-over switch or an inverter.
-        const last = Math.max(main, trunk.findLastIndex(isJoint)), single = trunk.findIndex((device, i) => i > last && isSinglePhase(device));
-        const common = phases === 3 && single >= 0 ? trunk.slice(0, single) : trunk;
+        const last = Math.max(main, trunk.findLastIndex(isJoint)), single = trunk.findIndex(isSinglePhase);
+        const common = phases === 3 && single > last ? trunk.slice(0, single) : trunk;
         const polesBehind = after => phases === 1 || trunk.slice(0, trunk.indexOf(after) + 1).some(isSinglePhase) ? '2' : null;
         const arc = {kind: 'afdd', poles: phases === 1 ? '2' : null};
         if (choice === 'lines') {
@@ -1044,7 +1107,7 @@ const boards = (() => {
     }
 
     return {
-        FIELDS, KINDS, LAYING, SUPPLY, PROTECTION, SYMBOLS, SOCKETS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree, hasBreaker, hasRcd, isAfdd, aboveOf, earthingOf, phasesOf, isThreePhase, secondInletOf, trunkOf, groupsOf, protectionOf, isRefused, undecided, protect,
+        FIELDS, KINDS, LAYING, SUPPLY, PROTECTION, SYMBOLS, SOCKETS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree, hasBreaker, hasRcd, isAfdd, aboveOf, earthingOf, phasesOf, isThreePhase, secondInletOf, besideMain, trunkOf, groupsOf, protectionOf, isRefused, undecided, protect,
         setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, nextTo, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };

@@ -238,6 +238,8 @@ const boardChecks = (() => {
             if (bareRcd.size) report('advice', 'backup_fire_rcd', 'п. 7.24', board, `${listed([...bareRcd])}: ${elsewhere} УЗО до 300 мА, ${behind}`);
             if (bareAfdd.size) report('advice', 'backup_afdd', 'п. 7.26', board, `${listed([...bareAfdd])}: ${elsewhere} УЗДП, ${behind}`);
 
+            const {past} = model.besideMain(board), other = model.secondInletOf(board), named = board.devices.find(({id}) => id === board.main);
+            const meter = trunk.find(({kind}) => kind === 'meter'), early = trunk.slice(0, trunk.indexOf(meter) + 1); // all lines go through this meter
             for (const device of board.devices) {
                 const before = model.upstream(board, device.id).slice(1), isOnOwnSupply = [device, before.at(-1)].some(one => one && model.isSource(one) && !one.from);
                 const say = (level, rule, clause, text) => report(level, rule, clause, board, text, {device: device.id});
@@ -259,6 +261,10 @@ const boardChecks = (() => {
                     if (several.length > 1) say('unknown', 'phase_conflict', null, `${nameOf(device)}: однофазный аппарат, а после него указаны фазы ${several.join(', ')}. Проверьте полюса или фазы.`);
                     else if (told === 3 && !isOnOwnSupply && trunk.includes(device)) say('unknown', 'phase_conflict', null, `${nameOf(device)}: однофазный аппарат стоит на вводе всего щита, а ввод указан трёхфазный. Проверьте полюса или фазы ввода.`);
                 }
+                // The order at the inlet, however it has come about. Surge protection beside the meter stands before it as well.
+                if (past.includes(device)) say('unknown', 'past_main', null, `${nameOf(device)}: питание идёт мимо вводного автомата «${nameOf(named)}», поэтому он и общая защита щита здесь не действуют. Подключите аппарат после них. Если вводной автомат стоит до щита, укажите его номинал.`);
+                const isEarly = device.kind === 'spd' ? !before.some(one => one === meter || model.isSource(one) || other.has(one.id)) : (hasRcd(device) || isAfdd(device)) && early.includes(device);
+                if (meter && isEarly) say('advice', 'before_meter', 'п. 16.4', `${nameOf(device)}: стоит до счётчика «${nameOf(meter)}». Если счётчик расчётный, аппараты до него пломбируют, поэтому защиту щита ставят после него.`);
                 // The line that hangs on it says so itself.
                 if (device === main && !device.current && !board.lines.some(line => line.device === device.id)) say('unknown', 'no_current', null, `${nameOf(device)}: не указан ток вводного автомата, поэтому нагрузка с ним не сравнена.`);
                 if (device.kind === 'changeover') {

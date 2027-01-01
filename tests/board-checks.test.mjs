@@ -582,6 +582,65 @@ test('a main breaker without a rating is asked about', () => {
   assert.deepEqual([about(), typeof own], [[], 'string']);
 });
 
+test('what goes past the main breaker of the user is told', () => {
+  const [main] = boards.protect(board, 'breaker', 40), about = () => only('past_main').map(({ level, clause, device }) => [level, clause, device]);
+  line(add('breaker', main.id, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  const rcd = add('rcd', null, { poles: '2', current: 40, leakage: 30 }), stray = add('breaker', rcd, { poles: '1', current: 16, curve: 'B' });
+  assert.deepEqual(about(), [], 'it feeds nothing yet');
+  const id = line(stray, 'wire_3_25', [socket]);
+  assert.deepEqual(about(), [['unknown', null, rcd]], 'the first device tells enough');
+  assert.match(only('past_main')[0].text, /^QD1 УЗО 40 А · 2P · 30 мА: питание идёт мимо вводного автомата «QF1 Автомат 40 А»/);
+  // With another breaker before the board this one is no longer for all, so the section asks again and nobody has to be told.
+  boards.setBoard({ id: board, inlet: 63 });
+  assert.deepEqual([about(), boards.undecided(boards.get(board)).includes('rcd')], [[], true]);
+  boards.setBoard({ id: board, inlet: null });
+  // A supply of its own does not go past it.
+  boards.setLine(board, { id, device: add('breaker', add('generator'), { poles: '1', current: 16, curve: 'B' }) });
+  assert.deepEqual(about(), []);
+  boards.setLine(board, { id, device: stray });
+  boards.setDevice(board, { id: rcd, from: main.id });
+  assert.deepEqual(about(), []);
+});
+
+test('protection of the board does not belong before the meter', () => {
+  const about = () => only('before_meter').map(({ level, clause, device }) => [level, clause, boards.findDevice(device).device.kind]).sort(), advice = kind => ['advice', 'п. 16.4', kind];
+  const group = from => line(add('breaker', from, { poles: '1', current: 16, curve: 'B' }), 'wire_3_25', [socket]);
+  // Wherever the user puts the main breaker, protect() finds the right place.
+  for (const isFirst of [false, true]) {
+    boards.load({});
+    board = boards.setBoard({ name: 'ЩО-1', phases: '1' }).id;
+    const meter = isFirst ? null : add('meter', null), [main] = boards.protect(board, 'breaker', 40), last = isFirst ? add('meter', main.id) : main.id;
+    group(last);
+    for (const [what, choice] of [['spd', '2'], ['afdd', 'common'], ['rcd', '300']]) boards.protect(board, what, choice);
+    assert.deepEqual(about(), [], isFirst ? 'main breaker, meter' : 'meter, main breaker');
+    if (meter) continue;
+    // The user may move them.
+    for (const { id, kind } of [...boards.get(board).devices]) if (kind === 'spd') boards.setDevice(board, { id, from: main.id });
+    assert.deepEqual(about(), [advice('spd')]);
+  }
+  boards.load({});
+  board = boards.setBoard({ name: 'ЩО-1', phases: '1', inlet: 40 }).id;
+  const afdd = add('afdd', add('rcd', null, { poles: '2', leakage: 300, selective: true }), { poles: '2' }), meter = add('meter', afdd);
+  add('spd', add('breaker', null, { current: 32 }), { spd_type: '2' });
+  group(meter);
+  assert.deepEqual(about(), ['afdd', 'rcd', 'spd'].map(advice));
+  assert.match(only('before_meter').at(-1).text, /: стоит до счётчика «PI1 Счётчик»\. Если счётчик расчётный/);
+  // A breaker with an RCD inside is told as well.
+  boards.setDevice(board, { id: boards.upstream(boards.get(board), afdd).at(-1).id, kind: 'rcbo' });
+  boards.setDevice(board, { id: afdd, kind: 'breaker' });
+  assert.deepEqual(about(), ['rcbo', 'spd'].map(advice));
+  boards.setDevice(board, { id: afdd, kind: 'afdd' });
+  // Surge protection of another supply has nothing to do with it, and neither has an RCD that still waits for its lines.
+  const generator = add('generator'), second = add('breaker', null, { current: 25 }), change = add('changeover', add('changeover', meter, { reserve: second }), { reserve: generator });
+  [generator, second].forEach(from => add('spd', from));
+  group(change);
+  add('rcd', afdd, { poles: '2', leakage: 30 });
+  assert.equal(about().length, 3);
+  // A meter of a single group is not that of the board.
+  group(afdd);
+  assert.deepEqual(about(), []);
+});
+
 test('the inputs of a change-over switch may be swapped: the phases come from the way past an inverter', () => {
   const meter = add('meter', null, { poles: '4' }), inverter = add('inverter', meter, { poles: '2' }), change = add('changeover', inverter, { poles: '4', reserve: meter });
   for (const phase of ['L1', 'L2']) line(add('breaker', change, { poles: '1', current: 16, curve: 'B', phase }), 'wire_3_25', [socket]);
