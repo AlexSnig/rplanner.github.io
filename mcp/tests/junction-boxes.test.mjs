@@ -82,12 +82,12 @@ test('a box put over the end of a ready cable takes its line and its metres', as
   await call('show_sheet', { sheet: 'cables' });
   await page.waitForTimeout(100); // the summary is written in the next frame
   const before = await state();
-  near(before.all, before.length + 0.15 + before.height); // to nowhere: along the floor
+  near(before.all, before.length + 0.8 + before.height); // to nowhere: along the floor, with the spare in a board of 12 places
   near(await shown(), before.all);
   box = await place('electric_box', 503, 452);
   await page.waitForTimeout(100);
   const joined = await state();
-  near(joined.all, joined.length + 0.15 * 2 + joined.room - joined.height); // to a box under the ceiling
+  near(joined.all, joined.length + 0.8 + 0.15 + joined.room - joined.height); // to a box under the ceiling
   near(await shown(), joined.all);
   assert.equal(await page.evaluate(id => CABLES_SOCKET[id].vertexes.at(-1).type, main), 'node', 'the drawing itself stays as it was');
 });

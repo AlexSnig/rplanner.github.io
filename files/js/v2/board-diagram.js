@@ -266,6 +266,8 @@ const boardDiagram = (() => {
         const metres = value => value.toFixed(2).replace('.', ',');
         const data = ({id}) => survey.lines.get(id);
         const fed = line => model.all().filter(({fed_by}) => fed_by === line.id).map(({name}) => `живить ${name || 'щит'}`);
+        const places = new Map(board.lines.map(line => [line, model.placesOf(board, line, data(line).cables).map(place => say(place))])), most = Math.max(0, ...[...places.values()].map(({length}) => length));
+        const routeOf = line => places.get(line).map((place, i) => i ? place.toLowerCase() : place).join(', ');
         return [
             ['№ лінії', 5, line => 'Л' + line.number],
             ['Назва', 12, line => [line.name, ...fed(line)].filter(Boolean).join(', ')],
@@ -274,6 +276,7 @@ const boardDiagram = (() => {
             withReserve(1) !== 1 && ['Із запасом, м', 5, line => data(line).types.length ? metres(withReserve(data(line).length)) : ''],
             board.lines.some(line => phaseOf(board, line)) && ['Фаза', 5, line => phaseOf(board, line)],
             board.lines.some(line => sourceNames(board, line.device)) && ['Резерв', 5, line => sourceNames(board, line.device)],
+            most && ['Траса', 1.6 + 3.4 * most, routeOf],
             board.lines.some(({laying}) => laying) && ['Прокладання', 15.5, line => say(model.LAYING[line.laying] || '')]
         ].filter(Boolean);
     }

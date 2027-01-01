@@ -40,8 +40,8 @@ const mountingHeights = (() => {
     // A cable to a wall box under the ceiling goes along the ceiling, even when the sockets are wired along the floor.
     const isBoxUnderCeiling = item => item.props.name === 'electric_box_wall' && heightOf(item) > clearHeight(item) / 2;
 
-    // Does the core lay a whole cable on the ceiling because of this device, whatever the board says? Its list is in updateCablesLength(),
-    // with everything that it draws as a lamp: a fan in a duct too.
+    // Does a whole cable lie on the ceiling because of this device, whatever its line or board says? The list for the metres is in cable-geometry.js,
+    // with everything that the core draws as a lamp: a fan in a duct too.
     const ON_WALLS = ['bra', 'bra_shades', 'led_lamp', 'light_stick', 'wall_spot', 'wall_lamp', 'painting_lighting'];
     const needsCeiling = item => hangsOnCeiling(item) || isBoxUnderCeiling(item) || item.props.name === 'electric_box' || ON_WALLS.includes(item.props.name) || cabling_socket.is_lamp(item);
     // The device because of which this ready cable lies on the ceiling: a strip of light, or a box that has been put on its end, counts too.

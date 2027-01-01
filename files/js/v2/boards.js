@@ -1,10 +1,13 @@
 // Contents of electrical boards: the devices, what feeds what, and the lines with their cables.
 // The browser and Node.js both load this file. boards-ui.js shows the data, agent-commands.js gives it to agents.
 //
-//   board  {id, name, item, fed_by, places, per_row, pitch, label_height, earthing, phases, dwelling, inlet, main, loop, loop_n, allowed, declared, without, devices, lines}
+//   board  {id, name, item, fed_by, places, per_row, pitch, label_height, direction, tail, earthing, phases, dwelling, inlet, main, loop, loop_n, allowed, declared, without, devices, lines}
 //          item = ID of the symbol on the plan or null, fed_by = ID of a line of another board or null,
 //          places = DIN modules that fit into the enclosure, per_row = how many of them one rail takes,
-//          pitch = width of a module in mm, label_height = height of its stickers in mm
+//          pitch = width of a module in mm, label_height = height of its stickers in mm,
+//          direction = 'ceiling' or 'floor' for the cables of this board, without it the setting of the plan counts,
+//          tail = spare in the board for every cable that comes in, m, or 'auto' = by the size of the board, see suggestedTail().
+//          A plan from before 2027 says nothing about it, and its metres must not change by themselves, see tailOf()
 //          For circuit-calc.js: earthing and dwelling = keys of SUPPLY, loop and loop_n = measured impedance of the loops L-PE and L-N at the
 //          inlet of the board, Ω, allowed = power that the grid operator allows, kW, declared = rated power of all appliances of a house, kW
 //          phases = '1' or '3' that come in, inlet = rating of the breaker that stands before the board, A, e.g. at the meter: one in the board is a device
@@ -14,8 +17,9 @@
 //          from = ID of the device that feeds it, null at the inlet. The order of devices is the order in the board.
 //          A change-over switch also has reserve = ID of the device at its second input. A generator and an inverter are sources:
 //          they stand beside the board and take no modules. An inverter may be fed from the board, a generator is not.
-//   line   {id, number, name, device, laying, load, cos, cables}
+//   line   {id, number, name, device, laying, direction, load, cos, cables}
 //          laying = how its cables are laid, a key of LAYING; it decides how much current they stand.
+//          direction = 'ceiling' or 'floor' for its cables, without it as the board says, see cable-geometry.js
 //          load = design power, W, cos = its power factor, 1 when not given
 //          cables = IDs from cables_socket. IDs of deleted cables may stay here and are ignored.
 //
@@ -70,6 +74,7 @@ const boards = (() => {
     // Reference methods of IEC 60364-5-52, table B.52.1, for a cable with several cores: items 60, 42 and 40, 40, 57 and 20, 2.
     // Without a conduit a void counts as B2 below 5 cable diameters and as B1 from there on.
     const LAYING = {B2: 'В трубе, гофре или узкой пустоте', B1: 'Без трубы в пустоте от 5 диаметров кабеля', C: 'В штукатурке или по стене', A2: 'В утеплённой стене'};
+    const DIRECTIONS = {ceiling: 'По потолку', floor: 'По полу'}, PLACES = {...DIRECTIONS, wall: 'В стене'};
     // Letters of ГОСТ 2.710-81. It has none for residual current and arc fault devices: QD and QFD are customary, Q stands for any
     // switchgear of a power circuit, A for any device.
     const CODES = {breaker: 'QF', rcd: 'QD', rcbo: 'QFD', afdd: 'Q', spd: 'FV', voltage_relay: 'KV', switch: 'QS', contactor: 'KM', meter: 'PI', changeover: 'QS', generator: 'G', inverter: 'UZ', other: 'A'};
@@ -106,6 +111,7 @@ const boards = (() => {
                 try { put(board, {[field]: limited(field, board[field])}); } catch { delete board[field]; }
             }
             for (const [field, {values}] of Object.entries(SUPPLY)) if (!isKeyOf(values, board[field])) delete board[field];
+            if (!isKeyOf(DIRECTIONS, board.direction)) delete board.direction;
             putWithout(board, Array.isArray(board.without) ? board.without : []);
             for (const device of board.devices) {
                 for (const field of Object.keys(FIELDS).filter(field => field in device)) {
@@ -123,6 +129,7 @@ const boards = (() => {
                 line.name = String(line.name ?? '');
                 line.device = board.devices.some(({id, kind}) => id === line.device && kind !== 'spd') ? line.device : null;
                 if (!isKeyOf(LAYING, line.laying)) delete line.laying;
+                if (!isKeyOf(DIRECTIONS, line.direction)) delete line.direction;
                 for (const field of Object.keys(LOAD)) {
                     try { put(line, {[field]: limited(field, line[field])}); } catch { delete line[field]; }
                 }
@@ -251,13 +258,14 @@ const boards = (() => {
     }
 
     // Numbers of a board: [least, greatest, whole].
-    const LIMITS = {places: [1, 1000, true], per_row: [1, 48, true], pitch: [17, 18.5], label_height: [8, 45], inlet: [1, 6300], loop: [0.01, 2000], loop_n: [0.01, 2000], allowed: [0.1, 10000], declared: [0.1, 10000]};
+    const LIMITS = {places: [1, 1000, true], per_row: [1, 48, true], pitch: [17, 18.5], label_height: [8, 45], tail: [0.15, 5], inlet: [1, 6300], loop: [0.01, 2000], loop_n: [0.01, 2000], allowed: [0.1, 10000], declared: [0.1, 10000]};
     const isKeyOf = (values, key) => typeof key === 'string' && Object.hasOwn(values, key); // a list of one text would pass for the text
     const LOAD = {load: [1, 1000000], cos: [0.1, 1]}; // of a line
 
     function limited(field, value) {
         const [min, max, whole] = LIMITS[field] || LOAD[field];
         if (value === null || value === undefined || value === '') return null;
+        if (field === 'tail' && value === 'auto') return value;
         if (!(typeof value === 'number' && value >= min && value <= max && (!whole || Number.isInteger(value)))) {
             throw new Error(`"${field}" must be a ${whole ? 'whole ' : ''}number from ${min} to ${max}.`);
         }
@@ -265,13 +273,18 @@ const boards = (() => {
     }
 
     function setBoard({id, ...given}) {
-        const board = id ? getBoard(id) : {id: newId(), name: '', item: null, fed_by: null, devices: [], lines: []};
+        const board = id ? getBoard(id) : {id: newId(), name: '', item: null, fed_by: null, tail: 'auto', devices: [], lines: []};
         const next = {};
         if ('name' in given) next.name = String(given.name ?? '').trim();
         for (const field of Object.keys(LIMITS)) if (field in given) next[field] = limited(field, given[field]);
+        if ('tail' in given) next.tail ??= 'auto';
         for (const [field, {values}] of Object.entries(SUPPLY)) {
             if (given[field] && !isKeyOf(values, given[field])) throw new Error(`"${field}" must be one of ${Object.keys(values).join(', ')}.`);
             if (field in given) next[field] = given[field] || null;
+        }
+        if ('direction' in given) {
+            if (given.direction && !isKeyOf(DIRECTIONS, given.direction)) throw new Error(`"direction" must be one of ${Object.keys(DIRECTIONS).join(', ')}.`);
+            next.direction = given.direction || null;
         }
         if ('item' in given) {
             next.item = given.item || null;
@@ -289,7 +302,7 @@ const boards = (() => {
         const [main] = next.inlet && !board.inlet && !board.main ? protectionOf(board).breaker : [];
         if (main) board.main = main.id;
         for (const key of Object.keys(next)) {
-            if (key in LIMITS || key in SUPPLY) put(board, {[key]: next[key]});
+            if (key in LIMITS || key in SUPPLY || key === 'direction') put(board, {[key]: next[key]});
             else board[key] = next[key];
         }
         state.set(board.id, board);
@@ -720,6 +733,7 @@ const boards = (() => {
             if (device.kind === 'spd') throw new Error('A surge protection device has no lines.');
         }
         if (given.laying && !Object.hasOwn(LAYING, given.laying)) throw new Error(`"laying" must be one of ${Object.keys(LAYING).join(', ')}.`);
+        if (given.direction && !isKeyOf(DIRECTIONS, given.direction)) throw new Error(`"direction" must be one of ${Object.keys(DIRECTIONS).join(', ')}.`);
         const load = Object.fromEntries(Object.keys(LOAD).filter(field => field in given).map(field => [field, limited(field, given[field])]));
         const number = given.number ?? old?.number ?? nextNumber(board);
         if (!(Number.isInteger(number) && number > 0 && number < 10000)) throw new Error('"number" must be a whole number above 0.');
@@ -731,6 +745,7 @@ const boards = (() => {
         if ('name' in given) line.name = String(given.name ?? '').trim();
         if ('device' in given) line.device = given.device || null;
         if ('laying' in given) put(line, {laying: given.laying || null});
+        if ('direction' in given) put(line, {direction: given.direction || null});
         put(line, load);
         if (!old) board.lines.push(line);
         if ('cables' in given) {
@@ -913,21 +928,24 @@ const boards = (() => {
     }
 
     // For the core: IDs of everything a cable is joined to, and of the boxes and boards where it has a free point.
-    function itemsOf(cable) {
+    function itemsOf(cable, places = reached(cable)) {
         const joined = Object.keys(cable.items).map(itemOf);
-        return [...joined, ...[...reached(cable).keys()].filter(id => !joined.includes(id))];
+        return [...joined, ...[...places.keys()].filter(id => !joined.includes(id))];
     }
 
     // What this module needs to know about the drawing.
     function wiring() {
-        // When a height changes, the core counts again only the cables of the open sheet.
-        for (const cable of Object.values(CABLES_SOCKET)) cable.updateCablesLength();
+        cableGeometry.updateAll(); // when a height or a board changes, the core counts again only the cables of the open sheet
         const fed = new Set(Object.values(CABLES_SOCKET).filter(({type}) => isPower(type)).flatMap(({vertexes}) => vertexes.map(({id}) => id)));
+        // Only print asks where cables lie. It takes nearly as long as the metres, so it is looked up at the first question, for all of them in one pass.
+        let places;
+        const liesOn = id => (places ||= cableGeometry.inOnePass(() => new Map(Object.values(CABLES_SOCKET).map(cable => [cable.id, cableGeometry.liesOn(cable)])))).get(id);
         return {
             boxes: new Set(Object.keys(ITEMS).filter(id => BOXES.includes(ITEMS[id].props?.name))),
             cables: Object.values(CABLES_SOCKET).map(cable => [cable, [...reached(cable)]]).map(([cable, places]) => ({
                 id: cable.id, type: cable.type, title: global_tools[cable.type]?.title || cable.type,
                 length: (cable.length_cables || 0) + (cable.length_lifting || 0),
+                lies: () => liesOn(cable.id), // a key of PLACES
                 ends: itemsOf(cable),
                 branches: branchesOf(cable),
                 sockets: socketsOf(cable, fed),
@@ -947,10 +965,11 @@ const boards = (() => {
         return cables.length ? [] : [{type: 'wire_3_', title: ''}];
     }
 
-    // Finds the line of every cable. A power cable without a line of its own takes the line of the cables it meets in
-    // junction boxes, however many boxes lie between. If those belong to different lines, nobody can tell which it is.
-    function survey({cables, boxes} = wiring()) {
-        const owner = new Map(), conflicts = new Map(), met = new Map(), seen = new Set(), own = new Map();
+    // Which line every cable belongs to: {owner: cable -> {line, inherited}, conflicts: cable -> lines}. A power cable without a line of its own takes
+    // the line of the cables it meets in junction boxes, however many boxes lie between. If those belong to different lines, nobody can tell which it is.
+    // "joined" = all ends of the cables without a line that meet in these boxes, for each of them.
+    function assignLines(cables, boxes) {
+        const owner = new Map(), conflicts = new Map(), met = new Map(), seen = new Set(), own = new Map(), joined = new Map();
         for (const board of all()) for (const line of board.lines) for (const id of line.cables) own.set(id, line.id);
         for (const [id, line] of own) owner.set(id, {line, inherited: false});
         const power = cables.filter(({type}) => isPower(type));
@@ -971,13 +990,36 @@ const boards = (() => {
         };
         for (const start of power) {
             if (own.has(start.id) || seen.has(start.id)) continue;
-            const {group, found} = spread(start);
+            const {group, found} = spread(start), ends = new Set([...group].flatMap(({ends}) => ends));
             for (const {id} of group) {
                 seen.add(id);
+                joined.set(id, ends);
                 if (found.size > 1) conflicts.set(id, [...found]);
                 else if (found.size) owner.set(id, {line: [...found][0], inherited: true});
             }
         }
+        return {owner, conflicts, joined, power, spread};
+    }
+
+    const isBox = id => BOXES.includes(ITEMS[id]?.props?.name);
+
+    // The same from the drawing alone, without any metres: those depend on it. "drafts" = cables that are not drawn yet, as {id, type, ends}.
+    function owners(drafts = []) {
+        const drawn = Object.values(CABLES_SOCKET).map(cable => ({id: cable.id, type: cable.type, ends: itemsOf(cable)}));
+        return assignLines([...drawn, ...drafts], new Set(Object.keys(ITEMS).filter(isBox)));
+    }
+
+    // What feeds one cable with these ends: {line, boards: [the board of this line]}. Without a line these are the boards that it comes to, also through
+    // junction boxes. Only for a cable without a line of its own that comes to a box it takes a walk through all the others, which is what "known" does.
+    function feedOf(id, ends, known = owners) {
+        for (const board of all()) for (const line of board.lines) if (line.cables.includes(id)) return {line, boards: [board]};
+        const {owner, joined} = ends.some(isBox) ? known() : {}, found = findLine(owner?.get(id)?.line), reach = new Set(joined?.get(id) || ends);
+        return found ? {line: found.line, boards: [found.board]} : {line: null, boards: all().filter(({item}) => item && reach.has(item))};
+    }
+
+    // All lines with their cables and metres.
+    function survey({cables, boxes} = wiring()) {
+        const {owner, conflicts, power, spread} = assignLines(cables, boxes);
         const lines = new Map(all().flatMap(board => board.lines).map(line => [line.id, {cables: [], types: [], length: 0}]));
         for (const cable of cables) {
             const given = owner.get(cable.id);
@@ -1002,7 +1044,7 @@ const boards = (() => {
             const {item} = findLine(given.line).board;
             return Boolean(item) && !power.find(cable => cable.id === id)?.ends.includes(item) && through(id).includes(given.line);
         };
-        return {owner, conflicts, lines, through, isBehindBox, free: power.filter(({id}) => !owner.has(id) && !conflicts.has(id))};
+        return {cables, owner, conflicts, lines, through, isBehindBox, free: power.filter(({id}) => !owner.has(id) && !conflicts.has(id))};
     }
 
     // ---- texts and numbers for people ----
@@ -1018,6 +1060,11 @@ const boards = (() => {
     // Modules of different makers are 17.5 to 18 mm wide. A sticker that is a little narrower than its device does no harm.
     const pitchOf = board => board.pitch || 17.5;
     const labelHeightOf = board => board.label_height || 20;
+
+    // Spare for one cable in a board of this size, m. 1.2 is the number of the owner, 01.01.2027: "depending on the size of the board".
+    // The others are derived from it, and the owner has not confirmed them yet.
+    const suggestedTail = ({places}) => !places ? 1.2 : places <= 18 ? 0.8 : places <= 36 ? 1.2 : places <= 54 ? 1.5 : 1.8;
+    const tailOf = board => board.tail === 'auto' ? suggestedTail(board) : board.tail ?? null; // null = the plan does not say it
 
     const perRow = board => board.per_row || Math.min(board.places || 12, 12);
 
@@ -1083,6 +1130,14 @@ const boards = (() => {
 
     const lineTitle = line => `Л${line.number}` + (line.name ? ' ' + line.name : '');
 
+    // Where cables of a line lie, for print. Nothing as long as nobody has chosen a way in this board. It is not always what has been chosen: a cable to a lamp
+    // lies on the ceiling in any case, and one between neighbours can stay in the wall. What is not drawn yet will lie as chosen.
+    function placesOf(board, line, cables) {
+        if (!board.direction && !board.lines.some(({direction}) => direction)) return [];
+        const places = cables.length ? cables.map(({lies}) => lies()) : [line.direction || board.direction];
+        return Object.keys(PLACES).filter(place => places.includes(place)).map(place => PLACES[place]);
+    }
+
     const CSV_HEADER = ['Раздел', '№', 'Наименование', 'Параметры', 'Питание от', 'Модулей', 'Кабель', 'Длина, м', 'С запасом, м', 'Примечание'];
 
     // A line with several types of cable takes several rows, so that metres can be summed by type.
@@ -1098,17 +1153,17 @@ const boards = (() => {
             ...tree(board).map(({device}, i) => ['Аппараты', i + 1, label(device), ratings(device),
                 [device.from ? nameOf(device.from) : device.kind === 'generator' ? '' : inlet, device.reserve && 'II: ' + nameOf(device.reserve)].filter(Boolean).join('; '), String(widthOf(device) || '').replace('.', ','), '', '', '', device.note || '']),
             ...board.lines.flatMap(line => {
-                const {types} = lines.get(line.id);
-                const start = ['Линии', line.number, line.name, LAYING[line.laying] || '', nameOf(line.device), ''];
-                return types.length ? types.map(type => [...start, type.title, metres(type.length), metres(withReserve(type.length)), ''])
-                    : [[...start, '', '', '', 'Нет кабеля на плане']];
+                const {types, cables} = lines.get(line.id);
+                const start = cables => ['Линии', line.number, line.name, [LAYING[line.laying], ...placesOf(board, line, cables)].filter(Boolean).join('; '), nameOf(line.device), ''];
+                return types.length ? types.map(type => [...start(cables.filter(cable => cable.type === type.type)), type.title, metres(type.length), metres(withReserve(type.length)), ''])
+                    : [[...start([]), '', '', '', 'Нет кабеля на плане']];
             })
         ];
     }
 
     return {
-        FIELDS, KINDS, LAYING, SUPPLY, PROTECTION, SYMBOLS, SOCKETS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree, hasBreaker, hasRcd, isAfdd, aboveOf, earthingOf, phasesOf, isThreePhase, secondInletOf, besideMain, trunkOf, groupsOf, protectionOf, isRefused, undecided, protect,
-        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, survey, outgoing, placeOf, itemsOf, nextTo, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
+        FIELDS, KINDS, LAYING, DIRECTIONS, SUPPLY, PROTECTION, SYMBOLS, SOCKETS, CSV_HEADER, load, save, all, get: getBoard, findLine, findDevice, below, routes, upstream, sourcesOf, isSource, feeds, tree, hasBreaker, hasRcd, isAfdd, aboveOf, earthingOf, phasesOf, isThreePhase, secondInletOf, besideMain, trunkOf, groupsOf, protectionOf, isRefused, undecided, protect,
+        setBoard, setDevice, moveDevice, orderDevices, setLine, assign, follow, clashesIn, remove, unfilled, owners, feedOf, placesOf, survey, outgoing, placeOf, itemsOf, nextTo, reached, returnsTo, widthOf, leastWidth, pitchOf, labelHeightOf, suggestedTail, tailOf, perRow, pack, modules, title, codes, label, ratings, lineTitle, csvRows,
         set onchange(listener) { changed = listener; }
     };
 })();

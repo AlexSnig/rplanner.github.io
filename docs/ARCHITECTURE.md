@@ -16,6 +16,7 @@
 | Суми кабелів, підйоми в шлейфах, фільтри й вибір аркуша на телефоні | [wiring-layers.js](../files/js/v2/wiring-layers.js) |
 | Висоти приміщення та виробів, стяжка, опуск або підйом кабелю, межі прорізів | [mounting-heights.js](../files/js/v2/mounting-heights.js) |
 | Щити, живлення апаратів, лінії, кабелі ліній, модулі та CSV | [boards.js](../files/js/v2/boards.js) |
+| Довжина силових кабелів: стеля чи підлога, підйоми, запас на виробах і в щиті | [cable-geometry.js](../files/js/v2/cable-geometry.js) |
 | Перевірки щита за ДБН і ПУЕ | [board-checks.js](../files/js/v2/board-checks.js) |
 | Струм, втрата напруги, коротке замикання й потужність вводу | [circuit-calc.js](../files/js/v2/circuit-calc.js) |
 | Однолінійна схема, DIN-рейка, символи й поділ на аркуші | [board-diagram.js](../files/js/v2/board-diagram.js) |
@@ -41,7 +42,9 @@
 
 `index.html` підключає модулі форку як звичайні скрипти перед [ядром редактора](../files/js/v2/app/app.3.0___82___1723808709.min.js). Зберігайте порядок залежностей. Наприклад, `board-parts.js` читає `boards`, `boardChecks`, `boardDiagram` і `printLanguage` вже під час завантаження. До `project`, `plan`, `CABLES`, `ITEMS` та `cabling` звертайтеся лише у функціях, які виконуються після завантаження ядра.
 
-`legacy-plan.js`, `boards.js`, модулі `board-*.js`, `print-language.js`, `agent-search.js` і `agent-commands.js` також працюють у Node.js через `module.exports`. Залиште їх сумісними із CommonJS. Не додавайте до них `import` або `export`, а в корінь репозиторію — `package.json` із `"type": "module"`.
+`legacy-plan.js`, `boards.js`, `cable-geometry.js`, модулі `board-*.js`, `print-language.js`, `agent-search.js` і `agent-commands.js` також працюють у Node.js через `module.exports`. Залиште їх сумісними із CommonJS. Не додавайте до них `import` або `export`, а в корінь репозиторію — `package.json` із `"type": "module"`.
+
+Щоб знайти лінію кабелю за коробкою, `boards.owners()` обходить усі кабелі. Тому роботу, яка питає про багато кабелів підряд, загортайте в `cableGeometry.inOnePass()`: обхід буде один. У ядрі так зроблено в `CablesSocket.draw()` і `update_length()`. Усередині не можна змінювати кабелі, коробки чи лінії.
 
 Попри суфікс `.min.js`, ядро можна редагувати точково. Шукайте `class Cable`, `class Cabling`, `class CablesSocket`, `project.copy`, `project.restore` або `project.save`. Окремі рядки дуже довгі, тому обмежуйте вивід.
 
@@ -94,4 +97,4 @@ git log --oneline HEAD..upstream/v2
 - `files/css/planner_ui.css` містить стилі форку.
 - `files/js/equipment.js` відкриває `window.downloadCsv` для `boards-ui.js`.
 
-Якщо upstream замінив файл ядра, перенесіть виклики `lightingControls`, `wiringLayers`, `mountingHeights`, `boards`, `boardsUi`, `localProject`, `wallElevations` та `upgradePlannerPlan`. Перенесіть і дві правки читання плану: у `project.restore` аркуші `init` і `break_walls` спершу малюють аркуш нових стін, бо лише там ядро будує кімнати, а `project.load("local")` разом з аркушем кроку ставить його групу `plans`. Без них план після скасування чи відкриття міняється з першим автозбереженням. Звірте зі змінами у diff, перевірте шлях до нового файлу в `index.html` і виконайте [повну перевірку](TESTING.md).
+Якщо upstream замінив файл ядра, перенесіть виклики `lightingControls`, `wiringLayers`, `mountingHeights`, `cableGeometry`, `boards`, `boardsUi`, `localProject`, `wallElevations` та `upgradePlannerPlan`. Перенесіть і дві правки читання плану: у `project.restore` аркуші `init` і `break_walls` спершу малюють аркуш нових стін, бо лише там ядро будує кімнати, а `project.load("local")` разом з аркушем кроку ставить його групу `plans`. Без них план після скасування чи відкриття міняється з першим автозбереженням. Звірте зі змінами у diff, перевірте шлях до нового файлу в `index.html` і виконайте [повну перевірку](TESTING.md).

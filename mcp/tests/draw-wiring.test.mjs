@@ -328,6 +328,24 @@ test('mistakes name the entry, and nothing of the call is drawn', async () => {
   ]) await refused(() => call('draw_wiring', args), message);
 });
 
+test('lines can mix ceiling and floor routes in one draw_wiring call without touching existing cables', async () => {
+  const was = await records();
+  const seen = await call('draw_wiring', {
+    preview: true,
+    board: { item: shield },
+    routes: [
+      { key: 'ceil', type: 'wire_3_25', to: [sockets[0]], scheme: 'star' },
+      { key: 'flr', type: 'wire_3_25', to: [sockets[1]], scheme: 'star' },
+    ],
+    lines: [
+      { name: 'По потолку', direction: 'ceiling', cables: ['ceil'] },
+      { name: 'По полу', direction: 'floor', cables: ['flr'] },
+    ],
+  });
+  assert.deepEqual(seen.routes.map(({ key, way }) => [key, way]), [['ceil', 'ceiling'], ['flr', 'floor']]);
+  assert.deepEqual(await records(), was);
+});
+
 test('everything is drawn at once, and what the user has drawn stays', async () => {
   const was = await records();
   const drawn = await call('draw_wiring', whole()), now = await lines(), of = key => now.find(({ id }) => id === drawn.cables.find(({ keys }) => keys.includes(key)).id);

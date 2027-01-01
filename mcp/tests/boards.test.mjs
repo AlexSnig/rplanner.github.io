@@ -183,9 +183,9 @@ test('an agent fills a board in one step', async () => {
   assert.deepEqual(board.devices.map(({ id, depth }) => [id, depth]), devices.map((id, i) => [id, [0, 1, 1, 2, 2][i]]));
   assert.equal(board.devices[3].title, 'Автомат «QF1» C16 · 1P');
   assert.equal(other.fed_by, lines[1]);
-  // Board at 120 cm, socket at 30, wired along the floor: 1.2 + 0.3 of drops and 0.15 spare at both ends.
-  near(board.lines[0].length_with_lifting_m, await onPlan(feed) + 1.2 + 0.3 + 0.3);
-  near(board.lines[1].length_with_lifting_m, await onPlan(toGarage) + 1.2 + 1.2 + 0.3);
+  // Board at 120 cm, socket at 30, wired along the floor: 1.2 + 0.3 of drops. The spare is 0.15 at the socket, 0.8 in a board of 12 places and 1.2 in one of unknown size.
+  near(board.lines[0].length_with_lifting_m, await onPlan(feed) + 1.2 + 0.3 + 0.15 + 0.8);
+  near(board.lines[1].length_with_lifting_m, await onPlan(toGarage) + 1.2 + 1.2 + 0.8 + 1.2);
   assert.deepEqual((await call('get_overview')).boards.map(({ name, devices, lines }) => [name, devices, lines]), [['ЩО-1', 5, 2], ['Гараж', 0, 0]]);
 });
 
@@ -572,4 +572,57 @@ test('on a phone the window fits the screen', async () => {
   assert(scroll <= client, `${scroll} px of contents in ${client} px`);
   await page.click('#boards_close');
   await page.setViewportSize(desktop);
+});
+
+test('the way and the spare of a board and of a line are the same in every list, in the calculation and in the window', async () => {
+  await call('get_overview');
+  await call('import_plan', { name: 'boards.plan' });
+  const [bMain, bGarage] = await report();
+  assert.deepEqual([bMain, bGarage].map(({ direction, tail, tail_m, suggested_tail_m }) => [direction, tail, tail_m, suggested_tail_m]), [[null, null, 0.8, 0.8], [null, null, 1.2, 1.2]]);
+
+  // Assign "light" cable (symbol -> socketB) to a second line of main so we can override its direction to floor.
+  const lineA = bMain.lines[0], lineFeeder = bMain.lines[1];
+  const { lines: [lineBId] } = await call('set_board_lines', { board: bMain.id, lines: [{ name: 'Кухня', direction: 'floor', cables: [light] }] });
+  // main: 36 modules, ceiling default, 1.2 m tail; garage: 12 modules, floor default, 0.8 m tail.
+  await call('set_board', { id: bMain.id, places: 36, direction: 'ceiling', tail: 1.2 });
+  await call('set_board', { id: bGarage.id, places: 12, direction: 'floor', tail: 0.8 });
+
+  const after = await report();
+  const mainNow = after.find(({ id }) => id === bMain.id), garageNow = after.find(({ id }) => id === bGarage.id);
+  assert.deepEqual([mainNow.direction, mainNow.tail_m, mainNow.suggested_tail_m], ['ceiling', 1.2, 1.2]);
+  assert.deepEqual([garageNow.direction, garageNow.tail_m, garageNow.suggested_tail_m], ['floor', 0.8, 0.8]);
+
+  const byId = id => mainNow.lines.find(line => line.id === id);
+  // feed (wire_3_25): main ceiling (1.5 + 2.4) + main tail 1.2 + socketA 0.15 = +5.25 m
+  near(byId(lineA.id).length_with_lifting_m, await onPlan(feed) + 1.2 + 0.15 + 1.5 + 2.4);
+  // light (wire_3_15): line override floor (1.2 + 0.3) + main tail 1.2 + socketB 0.15 = +2.85 m
+  near(byId(lineBId).length_with_lifting_m, await onPlan(light) + 1.2 + 0.15 + 1.2 + 0.3);
+  // toGarage (wire_5_60): inherits main ceiling (1.5 + 1.5) + main tail 1.2 + garage tail 0.8 = +5.00 m
+  near(byId(lineFeeder.id).length_with_lifting_m, await onPlan(toGarage) + 1.2 + 0.8 + 1.5 + 1.5);
+
+  // get_quantities and get_line_calculations see the exact same updated lengths.
+  const qty = (await call('get_quantities')).lines.find(({ collection, type }) => collection === 'cables_socket' && type === 'wire_5_60');
+  near(qty.length_with_lifting_m, await onPlan(toGarage) + 1.2 + 0.8 + 1.5 + 1.5);
+  const calc = (await call('get_line_calculations')).boards.find(({ id }) => id === bMain.id).lines.find(({ id }) => id === lineBId);
+  near(calc.to_farthest_point_m, byId(lineBId).length_with_lifting_m);
+
+  // UI controls: suggestion button adapts to places and saves on click, line direction dropdown works and survives reload.
+  await openWindow();
+  assert.equal(await field('direction').inputValue(), 'ceiling');
+  assert.equal(await field('tail').inputValue(), '1.2');
+  assert.equal(await field('direction:' + lineBId).inputValue(), 'floor');
+  await field('places').fill('48');
+  await field('places').dispatchEvent('change');
+  await page.waitForFunction(() => document.querySelector('#boards_dialog [data-key="tail_suggest"]')?.textContent.includes('1,5'));
+  await field('tail_suggest').click();
+  await page.waitForFunction(() => document.querySelector('#boards_dialog [data-key="tail"]')?.placeholder === '1,5 по размеру');
+  await closeWindow();
+
+  await saved(page);
+  await page.reload();
+  await connected(page);
+  const reloaded = (await report()).find(({ id }) => id === bMain.id);
+  assert.deepEqual([reloaded.direction, reloaded.tail_m, reloaded.suggested_tail_m], ['ceiling', 1.5, 1.5]);
+  assert.equal(reloaded.lines.find(({ id }) => id === lineBId).direction, 'floor');
+  near(reloaded.lines.find(({ id }) => id === lineA.id).length_with_lifting_m, await onPlan(feed) + 1.5 + 0.15 + 1.5 + 2.4);
 });

@@ -122,8 +122,8 @@ const wiringLayers = (() => {
         frame = 0;
         if (plan !== 'cables') return;
         const wires = Object.values(CABLES_SOCKET);
-        // A box put over the end of a cable changes its length, and the core does not know that they belong together.
-        for (const wire of wires) wire.updateCablesLength();
+        // A box put over the end of a cable changes its length, and so does a setting of its board. The core does not know that they belong together.
+        cableGeometry.updateAll();
         const metres = value => value.toFixed(2).replace('.', ',');
         const length = wires.reduce((sum, w) => sum + w.length, 0);
         const full = wires.reduce((sum, w) => sum + w.length_cables + w.length_lifting, 0);
